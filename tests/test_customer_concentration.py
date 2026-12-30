@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
     insert_category,
     insert_charge,
@@ -16,6 +19,7 @@ from conftest import (
     insert_reservation,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward import customer_concentration
 from kitward.errors import NotFoundError, ValidationError
@@ -120,10 +124,8 @@ def _seed(store: Store) -> None:
 
 def test_customer_concentration_exact(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log", ())
-    report = customer_concentration.customer_concentration_report(store, FEB, MAR)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log", ())
-    assert before == after  # read-only
+    with unchanged(store, audit_count):
+        report = customer_concentration.customer_concentration_report(store, FEB, MAR)
 
     assert report["prior_starts_at"] == "2026-01-04T00:00:00Z"
     totals = report["totals"]
@@ -277,18 +279,26 @@ def test_validation(store: Store) -> None:
     with raises_code(ValidationError, "bad_time"):
         customer_concentration.customer_concentration_report(store, "2026-02-01T00:00:00.500Z", MAR)
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-    naive_effective = datetime(2026, 2, 1, tzinfo=OffsetLess())
-    with raises_code(ValidationError, "bad_time"):
-        customer_concentration.customer_concentration_report(
-            store, naive_effective, datetime(2026, 3, 1, tzinfo=UTC)
-        )
-    with raises_code(ValidationError, "bad_int"):
-        customer_concentration.customer_concentration_report(store, FEB, MAR, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        customer_concentration.customer_concentration_report(store, FEB, MAR, limit=True)
+    naive_effective = datetime(2026, 2, 1, tzinfo=OffsetlessTz())
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: customer_concentration.customer_concentration_report(
+                store, naive_effective, datetime(2026, 3, 1, tzinfo=UTC)
+            ),
+        ),
+        (
+            "bad_int",
+            lambda: customer_concentration.customer_concentration_report(
+                store, FEB, MAR, limit=10**5000
+            ),
+        ),
+        (
+            "bad_int",
+            lambda: customer_concentration.customer_concentration_report(
+                store, FEB, MAR, limit=True
+            ),
+        ),
+    )
     with pytest.raises(ValidationError):
         customer_concentration.customer_concentration_report(store, FEB, MAR, limit=0)

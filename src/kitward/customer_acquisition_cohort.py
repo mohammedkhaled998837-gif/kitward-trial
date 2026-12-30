@@ -23,8 +23,7 @@ def month_index(moment: datetime) -> int:
 
 def _customers(store: Store) -> list[dict[str, Any]]:
     return store.fetch_all(
-        "SELECT code AS customer_code, created_at AS registered_at FROM customers ORDER BY code",
-        (),
+        "SELECT code AS customer_code, created_at AS registered_at FROM customers ORDER BY code", ()
     )
 
 

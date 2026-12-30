@@ -52,9 +52,7 @@ def disposal_status(store: Store, asset_code: str) -> dict[str, Any]:
 
 
 def disposal_report(
-    store: Store,
-    starts_at: datetime | None = None,
-    ends_at: datetime | None = None,
+    store: Store, starts_at: datetime | None = None, ends_at: datetime | None = None
 ) -> dict[str, Any]:
     """Completed disposals in a half-open ``completed_at`` window (either
     bound optional), exact totals by kind, plus all pending disposals;

@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import raises_code
+from conftest import UTC, assert_validation_refusals, audit_count, audit_row, raises_code, unchanged
 from kitward import operator_activity
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-UTC = timezone.utc
 
 
 def _operator(store: Store, code: str, name: str, role: str, active: int) -> None:
@@ -22,18 +20,9 @@ def _operator(store: Store, code: str, name: str, role: str, active: int) -> Non
 
 
 def _audit(
-    store: Store,
-    actor: str,
-    action: str,
-    entity: str,
-    entity_id: int | str | None,
-    created_at: str,
+    store: Store, actor: str, action: str, entity: str, entity_id: int | str | None, created_at: str
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES (?, ?, ?, ?, '', ?)",
-        (actor, action, entity, entity_id, created_at),
-    )
+    audit_row(store, action, entity, entity_id, "", created_at, actor=actor)
 
 
 def _world(store: Store) -> None:
@@ -312,10 +301,9 @@ def test_rows_flatten_and_refuse_foreign_report(store: Store) -> None:
 
 def test_read_only(store: Store) -> None:
     _world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    operator_activity.operator_activity(store, "2026-03-02T00:00:00Z", "2026-03-06T00:00:00Z")
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after == {"n": 10}
+    with unchanged(store, audit_count) as before:
+        operator_activity.operator_activity(store, "2026-03-02T00:00:00Z", "2026-03-06T00:00:00Z")
+    assert before == 10
 
 
 @pytest.mark.parametrize(
@@ -339,7 +327,7 @@ def test_bad_windows_refused(store: Store, starts_at: object, ends_at: object, c
 
 def test_blank_filters_refused(store: Store) -> None:
     _world(store)
-    with raises_code(ValidationError, "blank"):
-        operator_activity.operator_activity(store, actor="  ")
-    with raises_code(ValidationError, "blank"):
-        operator_activity.operator_activity(store, action="")
+    assert_validation_refusals(
+        ("blank", lambda: operator_activity.operator_activity(store, actor="  ")),
+        ("blank", lambda: operator_activity.operator_activity(store, action="")),
+    )

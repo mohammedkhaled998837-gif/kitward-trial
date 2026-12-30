@@ -4,47 +4,15 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any
 
-import pytest
-
-from conftest import insert_category, insert_depot
+from conftest import asset_entry as entry
+from conftest import audit_count, make_asset, raises_code, unchanged
+from conftest import inspection_row as make_inspection
 from kitward import asset_condition
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-04-01T00:00:00Z"
-
-
-def make_asset(
-    store: Store,
-    code: str,
-    *,
-    replacement_cents: int = 100000,
-    created_at: str = "2025-01-01T00:00:00Z",
-    depot_code: str = "NORTH",
-    status: str = "available",
-) -> int:
-    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
-    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
-    category = store.fetch_one("SELECT id FROM categories WHERE code = 'POWER'")
-    category_id = int(category["id"]) if category else insert_category(store, "POWER")
-    cursor = store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?)",
-        (code, f"Asset {code}", category_id, depot_id, replacement_cents, status, created_at),
-    )
-    return int(cursor.lastrowid)
-
-
-def make_inspection(
-    store: Store, asset_id: int, result: str, created_at: str, *, damage_cents: int = 0
-) -> None:
-    store.connection.execute(
-        "INSERT INTO inspections(asset_id, result, damage_cents, created_at) VALUES (?, ?, ?, ?)",
-        (asset_id, result, damage_cents, created_at),
-    )
 
 
 def make_photo(
@@ -102,10 +70,6 @@ def make_returned_rental(store: Store, asset_id: int, returned_at: str) -> int:
         (reservation_id, returned_at),
     )
     return int(cursor.lastrowid)
-
-
-def entry(report: dict[str, Any], code: str) -> dict[str, Any]:
-    return next(asset for asset in report["assets"] if asset["asset_code"] == code)
 
 
 def seed_fleet(store: Store) -> None:
@@ -240,11 +204,7 @@ def test_window_boundary_and_late_photo_registration(store: Store) -> None:
     make_inspection(store, asset, "pass", AS_OF)
     # Taken in the window but registered after as_of: cannot rewrite it.
     make_photo(
-        store,
-        asset,
-        "inspection",
-        "2026-03-01T00:00:00Z",
-        registered_at="2026-04-02T00:00:00Z",
+        store, asset, "inspection", "2026-03-01T00:00:00Z", registered_at="2026-04-02T00:00:00Z"
     )
     result = asset_condition.asset_condition(store, "GEN-1", as_of=AS_OF)
     assert result["inspection_count"] == 1
@@ -279,11 +239,9 @@ def test_rejected_claim_and_zero_replacement_damage(store: Store) -> None:
 
 def test_rows_and_read_only(store: Store) -> None:
     seed_fleet(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = asset_condition.condition_report(store, as_of=AS_OF)
-    rows = asset_condition.condition_rows(report)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    with unchanged(store, audit_count):
+        report = asset_condition.condition_report(store, as_of=AS_OF)
+        rows = asset_condition.condition_rows(report)
     assert rows[0] == {
         "asset_code": "BAD-1",
         "depot_code": "SOUTH",
@@ -299,19 +257,16 @@ def test_rows_and_read_only(store: Store) -> None:
         "damage_cents": 15000,
         "missing_photo_sides": 1,
     }
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_report"):
         asset_condition.condition_rows({"assets": "nope"})
-    assert caught.value.code == "bad_report"
 
 
 def test_refusals(store: Store) -> None:
     seed_fleet(store)
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         asset_condition.asset_condition(store, "NOPE-1", as_of=AS_OF)
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         asset_condition.asset_condition(store, "FUTURE-1", as_of=AS_OF)
-    assert caught.value.code == "bad_time"
     for kwargs, code in [
         ({"window_days": 0}, "bad_int"),
         ({"window_days": 3651}, "bad_int"),
@@ -321,9 +276,8 @@ def test_refusals(store: Store) -> None:
         ({"as_of": "2026-04-01T00:00:00.5Z"}, "bad_time"),
         ({"as_of": datetime(2026, 4, 1)}, "bad_time"),
     ]:
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, code):
             asset_condition.condition_report(store, **kwargs)  # type: ignore[arg-type]
-        assert caught.value.code == code
 
 
 def test_empty_store_and_offset_equivalence(store: Store) -> None:

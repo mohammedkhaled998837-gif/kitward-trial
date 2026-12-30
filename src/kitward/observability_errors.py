@@ -86,8 +86,7 @@ def _resolve_dsn(dsn: str | None) -> str:
     chosen = secret.reveal()
     if len(chosen) > _MAX_DSN_LENGTH or any(character.isspace() for character in chosen):
         raise ValidationError(
-            "the configured Sentry DSN is not a single DSN",
-            code="bad_error_tracking",
+            "the configured Sentry DSN is not a single DSN", code="bad_error_tracking"
         )
     return chosen
 
@@ -119,8 +118,7 @@ def init_error_tracking(dsn: str | None = None) -> bool:
     except ImportError as exc:
         _sentry_enabled = False
         raise ValidationError(
-            "a Sentry DSN is configured but sentry-sdk is not installed",
-            code="bad_error_tracking",
+            "a Sentry DSN is configured but sentry-sdk is not installed", code="bad_error_tracking"
         ) from exc
     # sentry-sdk 3: tracing off is traces_sample_rate=None, and PII
     # collection is restricted via data_collection (send_default_pii
@@ -188,9 +186,7 @@ def capture_error(
         target = logger if logger is not None else logging.getLogger("kitward.observability")
         fields = {key: value for key, value in payload.items() if key != "event"}
         structlog.get_logger(target.name).error(
-            "error_captured",
-            **fields,
-            exc_info=(type(error), error, error.__traceback__),
+            "error_captured", **fields, exc_info=(type(error), error, error.__traceback__)
         )
     for hook in list(_error_hooks):
         try:

@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import BrokenTz, OffsetlessTz, WideTz
+from conftest import (
+    BrokenTz,
+    OffsetlessTz,
+    TextOffsetTz,
+    WideTz,
+    assert_validation_refusals,
+    raises_code,
+)
 from kitward.errors import NotFoundError, ValidationError
 from kitward.invoices import build_invoice, render_invoice_csv, render_invoice_text
 from kitward.store import Store
@@ -24,10 +31,7 @@ def seed(store: Store) -> None:
     with store.transaction() as conn:
         conn.executemany(
             "INSERT INTO depots(id, code, name, address, created_at) VALUES (?, ?, ?, ?, ?)",
-            [
-                (1, "NORTH", "North depot", "1 Yard Road", NOW),
-                (2, "SOUTH", "South depot", "", NOW),
-            ],
+            [(1, "NORTH", "North depot", "1 Yard Road", NOW), (2, "SOUTH", "South depot", "", NOW)],
         )
         conn.execute(
             "INSERT INTO customers(id, code, name, contact, created_at) "
@@ -227,9 +231,8 @@ def test_unknown_rental_and_bad_inputs_refused(store: Store) -> None:
     for bad_tax in (-1, 101, True, 2.5):
         with pytest.raises(ValidationError):
             build_invoice(store, 7, tax_percent=bad_tax, issued_at=ISSUED)  # type: ignore[arg-type]
-    with pytest.raises(ValidationError) as excinfo:
+    with raises_code(ValidationError, "bad_time"):
         build_invoice(store, 7, issued_at=datetime(2026, 1, 10, 9, 30))
-    assert excinfo.value.code == "bad_time"
     with pytest.raises(ValidationError):
         build_invoice(store, 7, issued_at=ISSUED, payment_terms_days=-1)
 
@@ -292,56 +295,46 @@ def test_render_csv_parse_back(store: Store) -> None:
 
 
 def test_renderers_refuse_malformed_invoice() -> None:
-    with pytest.raises(ValidationError) as excinfo:
+    with raises_code(ValidationError, "bad_invoice"):
         render_invoice_text({"invoice_number": "INV-2026-000001"})
-    assert excinfo.value.code == "bad_invoice"
     with pytest.raises(ValidationError):
         render_invoice_csv({})
 
 
 def test_invoice_huge_rental_id_is_a_typed_error(store: Store) -> None:
     seed(store)
-    with pytest.raises(ValidationError) as excinfo:
+    with raises_code(ValidationError, "bad_int"):
         build_invoice(store, 10**30, issued_at=ISSUED)
-    assert excinfo.value.code == "bad_int"
 
 
 def test_invoice_falsy_issued_at_is_refused_not_defaulted(store: Store) -> None:
     seed(store)
     for falsy in (0, "", False):
-        with pytest.raises(ValidationError) as excinfo:
+        with raises_code(ValidationError, "bad_time"):
             build_invoice(store, 7, issued_at=falsy)  # type: ignore[arg-type]
-        assert excinfo.value.code == "bad_time"
 
 
 def test_invoice_broken_tzinfo_issued_at_is_refused_typed(store: Store) -> None:
     seed(store)
 
-    class TextOffsetTz(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta:
-            return "UTC"  # type: ignore[return-value]
-
     for zone in (OffsetlessTz(), BrokenTz(), WideTz(), TextOffsetTz()):
         moment = datetime(2026, 1, 10, 9, 30, tzinfo=zone)
-        with pytest.raises(ValidationError) as excinfo:
+        with raises_code(ValidationError, "bad_time"):
             build_invoice(store, 7, issued_at=moment)
-        assert excinfo.value.code == "bad_time"
     # Instants whose UTC equivalent leaves the representable range.
     for moment in (
         datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-14))),
         datetime(1, 1, 1, 1, 0, tzinfo=timezone(timedelta(hours=14))),
     ):
-        with pytest.raises(ValidationError) as excinfo:
+        with raises_code(ValidationError, "bad_time"):
             build_invoice(store, 7, issued_at=moment)
-        assert excinfo.value.code == "bad_time"
 
 
 def test_invoice_fractional_issued_at_is_refused_not_truncated(store: Store) -> None:
     seed(store)
     fractional = datetime(2026, 1, 10, 9, 30, 0, 500000, tzinfo=timezone.utc)
-    with pytest.raises(ValidationError) as excinfo:
+    with raises_code(ValidationError, "bad_time"):
         build_invoice(store, 7, issued_at=fractional)
-    assert excinfo.value.code == "bad_time"
 
 
 def test_invoice_due_date_past_last_representable_day_is_typed(store: Store) -> None:
@@ -352,9 +345,8 @@ def test_invoice_due_date_past_last_representable_day_is_typed(store: Store) -> 
     assert build_invoice(store, 7, issued_at=ISSUED, payment_terms_days=0)["due_date"] == (
         "9999-12-31T08:00:00Z"
     )
-    with pytest.raises(ValidationError) as excinfo:
+    with raises_code(ValidationError, "bad_time"):
         build_invoice(store, 7, issued_at=ISSUED, payment_terms_days=14)
-    assert excinfo.value.code == "bad_time"
 
 
 def test_renderers_refuse_malformed_nested_invoice(store: Store) -> None:
@@ -370,12 +362,10 @@ def test_renderers_refuse_malformed_nested_invoice(store: Store) -> None:
     ):
         broken = dict(invoice)
         mutate(broken)
-        with pytest.raises(ValidationError) as excinfo:
-            render_invoice_text(broken)
-        assert excinfo.value.code == "bad_invoice"
-        with pytest.raises(ValidationError) as excinfo:
-            render_invoice_csv(broken)
-        assert excinfo.value.code == "bad_invoice"
+        assert_validation_refusals(
+            ("bad_invoice", lambda broken=broken: render_invoice_text(broken)),
+            ("bad_invoice", lambda broken=broken: render_invoice_csv(broken)),
+        )
 
 
 def test_render_text_customer_name_cannot_forge_invoice_rows(store: Store) -> None:
@@ -410,21 +400,16 @@ def test_renderers_refuse_absurd_integer_figures(store: Store) -> None:
     ):
         invoice = build_invoice(store, 7, issued_at=ISSUED)
         mutate(invoice)
-        with pytest.raises(ValidationError) as caught:
-            render_invoice_text(invoice)
-        assert caught.value.code == "bad_invoice"
-        with pytest.raises(ValidationError) as caught:
-            render_invoice_csv(invoice)
-        assert caught.value.code == "bad_invoice"
+        assert_validation_refusals(
+            ("bad_invoice", lambda invoice=invoice: render_invoice_text(invoice)),
+            ("bad_invoice", lambda invoice=invoice: render_invoice_csv(invoice)),
+        )
 
 
 def test_render_text_strips_terminal_control_sequences(store: Store) -> None:
     seed(store)
     with store.transaction() as conn:
-        conn.execute(
-            "UPDATE customers SET name = ? WHERE id = 1",
-            ("Acme\x1b[2J\x07Builders",),
-        )
+        conn.execute("UPDATE customers SET name = ? WHERE id = 1", ("Acme\x1b[2J\x07Builders",))
     text = render_invoice_text(build_invoice(store, 7, issued_at=ISSUED))
     assert "\x1b" not in text
     assert "\x07" not in text

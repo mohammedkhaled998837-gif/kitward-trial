@@ -5,7 +5,17 @@ from datetime import datetime, timedelta, timezone, tzinfo
 
 import pytest
 
-from conftest import CREATED, START, UTC, OffsetlessTz, at, audit_actions, seed_fleet, stamp
+from conftest import (
+    CREATED,
+    START,
+    UTC,
+    OffsetlessTz,
+    at,
+    audit_actions,
+    raises_code,
+    seed_fleet,
+    stamp,
+)
 from kitward import bookings, pricing, waitlist
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -32,13 +42,7 @@ def join(
     note: str = "",
 ) -> dict:
     return waitlist.join_waitlist(
-        store,
-        actor,
-        customer,
-        asset,
-        starts,
-        ends if ends is not None else at(days=2),
-        note=note,
+        store, actor, customer, asset, starts, ends if ends is not None else at(days=2), note=note
     )
 
 
@@ -124,9 +128,8 @@ def test_join_rejects_unknown_customer_and_asset(seeded: Store, actor: str) -> N
 
 
 def test_join_rejects_blocked_customer(seeded: Store, actor: str) -> None:
-    with pytest.raises(StateError) as raised:
+    with raises_code(StateError, "customer_blocked"):
         join(seeded, actor, customer="CUST-BAD")
-    assert raised.value.code == "customer_blocked"
 
 
 def test_join_rejects_bad_window_actor_and_codes(seeded: Store, actor: str) -> None:
@@ -152,9 +155,8 @@ def test_join_rejects_retired_asset_but_allows_lost(seeded: Store, actor: str) -
     with seeded.transaction() as conn:
         conn.execute("UPDATE assets SET status = 'retired' WHERE code = 'GEN-2'")
         conn.execute("UPDATE assets SET status = 'lost' WHERE code = 'DRILL-1'")
-    with pytest.raises(StateError) as raised:
+    with raises_code(StateError, "asset_unavailable"):
         join(seeded, actor, asset="GEN-2")
-    assert raised.value.code == "asset_unavailable"
     assert join(seeded, actor, asset="DRILL-1")["status"] == "waiting"
     assert [row["asset_code"] for row in waitlist.list_waitlist(seeded)] == ["DRILL-1"]
 
@@ -163,15 +165,14 @@ def test_join_rejects_subsecond_and_non_datetime_windows(seeded: Store, actor: s
     # Stored instants have second precision: a window inside one second
     # would collapse to zero length. That is a validation error, not a
     # raw schema-check failure.
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         join(
             seeded,
             actor,
             starts=START + timedelta(milliseconds=100),
             ends=START + timedelta(milliseconds=900),
         )
-    assert raised.value.code == "bad_time"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         waitlist.join_waitlist(
             seeded,
             actor,
@@ -180,10 +181,8 @@ def test_join_rejects_subsecond_and_non_datetime_windows(seeded: Store, actor: s
             "2026-02-02T09:00:00Z",  # type: ignore[arg-type]
             at(days=2),
         )
-    assert raised.value.code == "bad_time"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         waitlist.promote_waitlist(seeded, actor, now="soon")  # type: ignore[arg-type]
-    assert raised.value.code == "bad_time"
     assert waitlist.list_waitlist(seeded) == []
 
 
@@ -221,9 +220,8 @@ def test_leave_waitlist_cancels_and_audits(seeded: Store, actor: str) -> None:
         "waitlist.joined",
         "waitlist.cancelled",
     ]
-    with pytest.raises(StateError) as raised:
+    with raises_code(StateError, "bad_transition"):
         waitlist.leave_waitlist(seeded, actor, entry["id"])
-    assert raised.value.code == "bad_transition"
     with pytest.raises(NotFoundError):
         waitlist.leave_waitlist(seeded, actor, 9999)
 
@@ -241,10 +239,7 @@ def test_list_waitlist_fifo_order_and_filters(seeded: Store, actor: str) -> None
         first_customer_last["id"],
     ]
     gen1 = waitlist.list_waitlist(seeded, asset_code="GEN-1")
-    assert [row["id"] for row in gen1] == [
-        second_customer_first["id"],
-        first_customer_last["id"],
-    ]
+    assert [row["id"] for row in gen1] == [second_customer_first["id"], first_customer_last["id"]]
     cancelled = waitlist.list_waitlist(seeded, status="cancelled")
     assert [row["id"] for row in cancelled] == [other_asset["id"]]
     assert waitlist.list_waitlist(seeded, asset_code="GEN-404") == []
@@ -375,11 +370,7 @@ def test_promoted_order_is_fifo(seeded: Store, actor: str) -> None:
     second = join(seeded, actor, customer="CUST-2", asset="GEN-1")
     third = join(seeded, actor, asset="DRILL-1")
     promoted = waitlist.promote_waitlist(seeded, actor, now=SWEEP_AT)
-    assert [row["id"] for row in promoted] == [
-        first["id"],
-        second["id"],
-        third["id"],
-    ]
+    assert [row["id"] for row in promoted] == [first["id"], second["id"], third["id"]]
 
 
 def test_same_asset_offers_are_drafts_first_confirm_wins(seeded: Store, actor: str) -> None:
@@ -393,9 +384,8 @@ def test_same_asset_offers_are_drafts_first_confirm_wins(seeded: Store, actor: s
 
     confirmed = bookings.confirm_reservation(seeded, actor, promoted[0]["reservation_id"])
     assert confirmed["status"] == "confirmed"
-    with pytest.raises(ConflictError) as raised:
+    with raises_code(ConflictError, "booking_conflict"):
         bookings.confirm_reservation(seeded, actor, promoted[1]["reservation_id"])
-    assert raised.value.code == "booking_conflict"
 
 
 def test_customer_blocked_since_joining_is_skipped(seeded: Store, actor: str) -> None:
@@ -432,22 +422,14 @@ def test_sweep_is_one_transaction(
         waitlist.promote_waitlist(seeded, actor, now=SWEEP_AT)
 
     # The first promotion rolled back with the rest of the sweep.
-    assert [row["status"] for row in waitlist.list_waitlist(seeded)] == [
-        "waiting",
-        "waiting",
-    ]
+    assert [row["status"] for row in waitlist.list_waitlist(seeded)] == ["waiting", "waiting"]
     assert seeded.fetch_one("SELECT COUNT(*) AS n FROM reservations") == {"n": 0}
     assert seeded.fetch_one("SELECT COUNT(*) AS n FROM notifications") == {"n": 0}
 
 
 def test_promote_defaults_to_current_time(seeded: Store, actor: str) -> None:
     far_future = datetime(2099, 1, 4, 9, 0, tzinfo=UTC)
-    join(
-        seeded,
-        actor,
-        starts=far_future,
-        ends=far_future + timedelta(days=1),
-    )
+    join(seeded, actor, starts=far_future, ends=far_future + timedelta(days=1))
     promoted = waitlist.promote_waitlist(seeded, actor)
     assert len(promoted) == 1
     with pytest.raises(ValidationError):
@@ -459,13 +441,7 @@ def test_promote_defaults_to_current_time(seeded: Store, actor: str) -> None:
 
 def test_expired_window_expires_with_notification(seeded: Store, actor: str) -> None:
     stale = join(seeded, actor, starts=at(days=-10), ends=at(days=-8))
-    ends_exactly_now = join(
-        seeded,
-        actor,
-        asset="GEN-2",
-        starts=at(days=-2),
-        ends=START,
-    )
+    ends_exactly_now = join(seeded, actor, asset="GEN-2", starts=at(days=-2), ends=START)
     fresh = join(seeded, actor, asset="DRILL-1")
 
     promoted = waitlist.promote_waitlist(seeded, actor, now=START - timedelta(days=1))
@@ -562,23 +538,20 @@ def test_notifications_listing_and_marking_read(seeded: Store, actor: str) -> No
 
 
 def test_leave_waitlist_huge_id_is_typed(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         waitlist.leave_waitlist(seeded, actor, 10**30)
-    assert caught.value.code == "bad_int"
 
 
 def test_join_refuses_fractional_instants(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         join(seeded, actor, starts=START + timedelta(microseconds=500_000))
-    assert caught.value.code == "bad_time"
     assert waitlist.list_waitlist(seeded) == []
 
 
 def test_promote_fractional_now_does_not_offer_started_window(seeded: Store, actor: str) -> None:
     entry = join(seeded, actor)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         waitlist.promote_waitlist(seeded, actor, now=START + timedelta(microseconds=500_000))
-    assert caught.value.code == "bad_time"
     assert waitlist.list_waitlist(seeded)[0]["status"] == "waiting"
     assert entry["status"] == "waiting"
 
@@ -593,9 +566,8 @@ def test_promote_sweep_rerun_promotes_nothing_twice(seeded: Store, actor: str) -
 
 
 def test_leave_absurd_digit_count_is_typed_not_raw(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         waitlist.leave_waitlist(seeded, actor, 10**5000)
-    assert caught.value.code == "bad_int"
 
 
 def test_join_note_none_is_refused_not_defaulted(seeded: Store, actor: str) -> None:
@@ -629,16 +601,13 @@ class _BrokenOffset(tzinfo):
 def test_broken_tzinfo_is_typed_not_raw(seeded: Store, actor: str) -> None:
     broken_offsets = (_BrokenOffset(RuntimeError("broken")), _BrokenOffset("UTC"))
     for broken in (*broken_offsets, _BrokenOffset(timedelta(hours=24)), OffsetlessTz()):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             join(seeded, actor, starts=START.replace(tzinfo=broken))
-        assert caught.value.code == "bad_time"
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             waitlist.promote_waitlist(seeded, actor, now=SWEEP_AT.replace(tzinfo=broken))
-        assert caught.value.code == "bad_time"
     edge = datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-14)))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         join(seeded, actor, starts=edge)
-    assert caught.value.code == "bad_time"
 
 
 def test_mark_read_absurd_id_is_typed_not_raw(seeded: Store, actor: str) -> None:

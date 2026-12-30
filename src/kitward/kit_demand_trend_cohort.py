@@ -18,10 +18,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from kitward.category_demand_trend_cohort import month_segments
 from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import month_second_segments as month_segments
 
 
 @dataclass(frozen=True)

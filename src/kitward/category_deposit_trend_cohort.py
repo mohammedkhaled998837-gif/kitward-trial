@@ -14,22 +14,23 @@ from typing import Any
 
 from kitward.asset_revenue_trend_cohort import split as _split
 from kitward.depot_deposit_trend import _REFUND_MARKER, _SUM_KEYS, _add_flow, _blank_month
+from kitward.depot_deposit_trend_cohort import deposit_flows
 from kitward.scoped_trend_support import finish_nested_seen_counts
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 __all__ = ["aggregates"]
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
 ) -> dict[str, Any]:
     """Per-category monthly custody shares in scope, plus reconciliation:
     three set-based queries (lines, deposits taken, deposit refunds);
     out-of-depot and line-less shares are totalled beside."""
+    start_text, end_text, segments = cohort
     blank = {str(segment["month"]): segment for segment in segments}
     monthly: dict[tuple[int, str], dict[str, Any]] = {}
     seen: dict[tuple[int, str], dict[str, set[int]]] = {}
@@ -66,36 +67,7 @@ def aggregates(
                 str(row["status"]),
             )
         )
-    flows = [
-        (
-            "taken",
-            store.fetch_all(
-                """
-                SELECT rt.id AS rental_id, rv.customer_id,
-                       rt.deposit_held_cents AS amount_cents,
-                       substr(rt.checked_out_at, 1, 7) AS month
-                FROM rentals rt
-                JOIN reservations rv ON rv.id = rt.reservation_id
-                WHERE rt.checked_out_at >= ? AND rt.checked_out_at < ?
-                  AND rt.deposit_held_cents > 0 ORDER BY rt.id
-                """,
-                (start_text, end_text),
-            ),
-        ),
-        (
-            "refunded",
-            store.fetch_all(
-                """
-                SELECT p.rental_id, p.customer_id, p.amount_cents,
-                       substr(p.created_at, 1, 7) AS month
-                FROM payments p
-                WHERE p.kind = 'refund' AND lower(p.note) LIKE ?
-                  AND p.created_at >= ? AND p.created_at < ? ORDER BY p.id
-                """,
-                (_REFUND_MARKER, start_text, end_text),
-            ),
-        ),
-    ]
+    flows = deposit_flows(store, start_text, end_text)
     window_rows = {"taken": 0, "refunded": 0}
     for flow, rows in flows:
         for row in rows:

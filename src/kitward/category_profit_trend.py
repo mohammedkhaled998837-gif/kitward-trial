@@ -65,8 +65,8 @@ from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import scoped_report as _scoped_report
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.validation import require_code
 
 __all__ = [
@@ -77,21 +77,16 @@ __all__ = [
 ]
 
 
-def category_profit_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    life_years: int = 10,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("life_years", "category_code", "limit")
+def category_profit_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly profit trend per category; read-only. Fractional, naive
     or offset-less instants and reversed/empty/over-ten-year windows
     are refused. ``category_code`` lists only that category (unknown
     is ``category_not_found``; ``unattributed`` names the write-off /
     no-line row when it exists) at its fleet rank; totals cover every
     category."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    life_years, category_code, limit = call.life_years, call.category_code, call.limit
     life = _checked(life_years, field="life_years", low=1, high=50)
     checked_limit = None if limit is None else _checked(limit, field="limit", low=1, high=1000)
     start, end = _moment(starts_at, field="starts_at"), _moment(ends_at, field="ends_at")

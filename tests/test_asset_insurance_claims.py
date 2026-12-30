@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import assert_validation_refusals, audit_count, raises_code, seed_fleet
+from conftest import parse_instant as instant
 from kitward import asset_insurance_claims as claims
 from kitward import insurance
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
-
-
-def instant(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
 @pytest.fixture()
@@ -58,12 +54,6 @@ def fleet(store: Store) -> Store:
         25000,
     )
     return store
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def file_gen1(store: Store, **overrides: Any) -> dict[str, Any]:
@@ -220,19 +210,24 @@ def test_reject_pays_nothing_and_is_terminal(fleet: Store) -> None:
 def test_settle_refusals_write_nothing(fleet: Store) -> None:
     claim = file_gen1(fleet)
     before = audit_count(fleet)
-    with raises_code(ValidationError, "approved_exceeds_claimed"):
-        claims.settle_claim(fleet, ACTOR, claim["id"], 200001, at=instant("2027-02-01T00:00:00Z"))
-    with raises_code(ValidationError, "bad_outcome"):
-        claims.settle_claim(fleet, ACTOR, claim["id"], 100, rejected=True)
-    with raises_code(ValidationError, "bad_outcome"):
-        claims.settle_claim(fleet, ACTOR, claim["id"])
-    with raises_code(ValidationError, "bad_money"):
-        claims.settle_claim(fleet, ACTOR, claim["id"], -1)
-    with raises_code(ValidationError, "bad_money"):
-        claims.settle_claim(fleet, ACTOR, claim["id"], 10**30)
-    with raises_code(ValidationError, "bad_time"):
-        # Settled the second before it was filed.
-        claims.settle_claim(fleet, ACTOR, claim["id"], 100000, at=instant("2027-01-05T08:59:59Z"))
+    assert_validation_refusals(
+        (
+            "approved_exceeds_claimed",
+            lambda: claims.settle_claim(
+                fleet, ACTOR, claim["id"], 200001, at=instant("2027-02-01T00:00:00Z")
+            ),
+        ),
+        ("bad_outcome", lambda: claims.settle_claim(fleet, ACTOR, claim["id"], 100, rejected=True)),
+        ("bad_outcome", lambda: claims.settle_claim(fleet, ACTOR, claim["id"])),
+        ("bad_money", lambda: claims.settle_claim(fleet, ACTOR, claim["id"], -1)),
+        ("bad_money", lambda: claims.settle_claim(fleet, ACTOR, claim["id"], 10**30)),
+        (
+            "bad_time",
+            lambda: claims.settle_claim(
+                fleet, ACTOR, claim["id"], 100000, at=instant("2027-01-05T08:59:59Z")
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "insurance_claim_not_found"):
         claims.settle_claim(fleet, ACTOR, 999999, 100)
     with raises_code(ValidationError, "bad_int"):
@@ -318,12 +313,7 @@ def test_summary_exact_totals_and_by_policy(fleet: Store) -> None:
             "approved_cents": 180000,
             "payout_cents": 130000,
         },
-        "rejected": {
-            "count": 1,
-            "claimed_cents": 100000,
-            "approved_cents": 0,
-            "payout_cents": 0,
-        },
+        "rejected": {"count": 1, "claimed_cents": 100000, "approved_cents": 0, "payout_cents": 0},
     }
     assert summary["by_policy"] == [
         {
@@ -370,10 +360,7 @@ def test_bad_filing_inputs_write_nothing(fleet: Store) -> None:
         ({"claimed_cents": True}, "bad_money"),
         ({"incident_at": datetime(2026, 12, 20)}, "bad_time"),  # naive
         ({"incident_at": "2026-12-20"}, "bad_time"),  # no offset
-        (
-            {"incident_at": instant("2026-12-20T10:00:00Z").replace(microsecond=1)},
-            "bad_time",
-        ),
+        ({"incident_at": instant("2026-12-20T10:00:00Z").replace(microsecond=1)}, "bad_time"),
         # Filed the second before the incident happened.
         ({"filed_at": instant("2026-12-20T09:59:59Z")}, "bad_time"),
         ({"reference": "x" * 101}, "too_long"),

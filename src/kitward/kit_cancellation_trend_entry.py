@@ -46,10 +46,7 @@ def kit_entries(
         trend = _trend(months, labels)
         released, known = _total(months, "released_seconds"), _total(months, "notice_known")
         whole = _total(months, "whole")
-        entry: dict[str, Any] = {
-            **_kit_entry_head(kit, members),
-            "months_touched": len(labels),
-        }
+        entry: dict[str, Any] = {**_kit_entry_head(kit, members), "months_touched": len(labels)}
         entry.update({status: _total(months, status) for status in _STATUSES})
         entry.update(
             whole_bookings=whole,

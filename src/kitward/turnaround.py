@@ -22,10 +22,11 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from kitward.asset_report_support import asset_row
 from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
-from kitward.validation import optional_text, require_actor, require_code
+from kitward.validation import optional_text, require_actor, require_aware, require_code
 
 __all__ = [
     "list_turnaround",
@@ -66,19 +67,11 @@ def _checked_row(row: dict[str, Any]) -> dict[str, Any]:
 def _aware(moment: datetime | None, *, field: str) -> datetime:
     if moment is None:
         return utc_now()
-    if not isinstance(moment, datetime) or moment.tzinfo is None or moment.utcoffset() is None:
-        raise ValidationError(
-            f"{field} must be an aware datetime with an explicit offset", code="bad_time"
-        )
-    return moment
+    return require_aware(moment, field=field, whole_second=False)
 
 
 def _asset(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="asset code")
-    row = store.fetch_one("SELECT * FROM assets WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no asset with code {cleaned!r}", code="asset_not_found")
-    return row
+    return asset_row(store, code, "SELECT * FROM assets WHERE code = ?", field="asset code")
 
 
 def open_queue_row(store: Store, asset_id: int) -> dict[str, Any] | None:

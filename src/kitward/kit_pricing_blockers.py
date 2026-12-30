@@ -15,11 +15,9 @@ writes.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from kitward import selection
-from kitward.kit_availability import first_blocker_record
+from kitward.kit_availability import first_blockers
 from kitward.store import Store
 
 
@@ -27,58 +25,11 @@ def blockers(
     store: Store, asset_ids: list[int], starts_text: str, ends_text: str
 ) -> dict[int, dict[str, Any]]:
     """First window blocker per asset, in priority order, set-based."""
-    if not asset_ids:
-        return {}
-    ids = json.dumps(asset_ids)
-    blocking: dict[int, dict[str, Any]] = {}
-
-    def record(rows: list[dict[str, Any]], kind: str) -> None:
-        first_blocker_record(blocking, rows, kind)
-
-    record(
-        store.fetch_all(
-            "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "
-            "r.checked_out_at AS starts_at, r.due_at AS ends_at "
-            "FROM rentals AS r "
-            "JOIN reservation_lines AS rl ON rl.reservation_id = r.reservation_id "
-            "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
-            "AND r.status = 'out' AND r.checked_out_at < ? "
-            "ORDER BY rl.asset_id, r.checked_out_at, r.id",
-            (ids, ends_text),
-        ),
-        "rental_out",
+    return first_blockers(
+        store,
+        asset_ids,
+        rental=("<", ends_text),
+        start_op="<",
+        start_bound=ends_text,
+        end_bound=starts_text,
     )
-    record(
-        store.fetch_all(
-            "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "
-            "r.starts_at AS starts_at, r.ends_at AS ends_at "
-            "FROM reservation_lines AS rl "
-            "JOIN reservations AS r ON r.id = rl.reservation_id "
-            "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
-            "AND r.status IN (?, ?) AND r.starts_at < ? AND ? < r.ends_at "
-            "ORDER BY rl.asset_id, r.starts_at, r.id",
-            (ids, *selection.BLOCKING_RESERVATION_STATUSES, ends_text, starts_text),
-        ),
-        "booking",
-    )
-    record(
-        store.fetch_all(
-            "SELECT asset_id, id, status, starts_at, ends_at FROM maintenance_orders "
-            "WHERE asset_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN (?, ?) AND starts_at < ? AND ? < ends_at "
-            "ORDER BY asset_id, starts_at, id",
-            (ids, *selection.BLOCKING_MAINTENANCE_STATUSES, ends_text, starts_text),
-        ),
-        "maintenance",
-    )
-    record(
-        store.fetch_all(
-            "SELECT asset_id, id, status, starts_at, ends_at FROM transfers "
-            "WHERE asset_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN (?, ?) AND starts_at < ? AND ? < ends_at "
-            "ORDER BY asset_id, starts_at, id",
-            (ids, *selection.BLOCKING_TRANSFER_STATUSES, ends_text, starts_text),
-        ),
-        "transfer",
-    )
-    return blocking

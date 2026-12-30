@@ -57,7 +57,7 @@ from kitward.errors import KitwardError, ValidationError
 from kitward.quotes_availability import blocking_by_asset as _blocking_by_asset
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant
-from kitward.validation import reject_unknown_fields, require_code
+from kitward.validation import checked_codes, reject_unknown_fields, require_aware, require_code
 
 # Named input limit, not a validity standard: an entered validity
 # period runs from one hour to one year of hours.
@@ -108,24 +108,18 @@ def _checked_codes(codes: Sequence[str] | None, *, field: str) -> list[str]:
     built from a mapping (see :func:`compare_quotes`) makes that mistake
     easy, so it is refused as what it is instead.
     """
-    if codes is None:
-        return []
-    if isinstance(codes, str) or not isinstance(codes, Sequence):
-        raise ValidationError(f"{field} must be a list of codes, not one code", code="bad_code")
-    return [require_code(code, field=field) for code in codes]
+    return checked_codes(
+        codes, field=field, wording="must be a list of codes, not one code", bare_bytes=False
+    )
 
 
 def _checked_moment(moment: datetime, *, field: str) -> datetime:
-    if not isinstance(moment, datetime) or moment.tzinfo is None or moment.utcoffset() is None:
-        raise ValidationError(
-            f"{field} must be a timezone-aware datetime",
-            code="bad_time",
-        )
-    if moment.microsecond:
-        # Stored instants are whole seconds; truncating would move the
-        # quoted-at instant the validity window is measured from.
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    return moment
+    return require_aware(
+        moment,
+        field=field,
+        aware_message=f"{field} must be a timezone-aware datetime",
+        fractional_message=f"{field} must be a whole second",
+    )
 
 
 def quote_reservation(

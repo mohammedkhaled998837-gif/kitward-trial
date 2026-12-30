@@ -32,21 +32,19 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
-from kitward.customer_segments_support import (
-    aware_evaluation_instant as _evaluation_instant,
-)
+from kitward.customer_segments_support import aware_evaluation_instant as _evaluation_instant
 from kitward.customer_wallet_cohort import Wallet as _Wallet
 from kitward.customer_wallet_cohort import load as _load
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import rounded as _rounded
 from kitward.validation import require_code
 
 __all__ = ["Instant", "customer_wallet", "wallet_report", "wallet_rows"]
 
-Instant = datetime | str
 
 _BANDS = ("owing_exposed", "owing_covered", "in_credit", "settled", "dormant")
 
@@ -129,11 +127,7 @@ def _row(customer: dict[str, Any], wallet: _Wallet, moment: datetime) -> dict[st
 
 
 def wallet_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    window_days: int = 90,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, window_days: int = 90, limit: int | None = None
 ) -> dict[str, Any]:
     """Ranked customer wallets at ``as_of``, largest exposure first.
 
@@ -184,11 +178,7 @@ def wallet_report(
 
 
 def customer_wallet(
-    store: Store,
-    customer_code: str,
-    *,
-    as_of: Instant | None = None,
-    window_days: int = 90,
+    store: Store, customer_code: str, *, as_of: Instant | None = None, window_days: int = 90
 ) -> dict[str, Any]:
     """One customer's wallet, keeping its fleet rank."""
     code = require_code(customer_code, field="customer_code")

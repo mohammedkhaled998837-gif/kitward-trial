@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
 from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
     audit_count,
+    audit_row,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_payment,
     raises_code,
+    unchanged,
 )
 from kitward.discount_effectiveness import (
     discount_effectiveness_report,
@@ -66,19 +72,12 @@ def _booking(
             )
 
 
-def _audit(store: Store, action: str, entity: str, entity_id: int, detail: str, at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES ('tester', ?, ?, ?, ?, ?)",
-        (action, entity, entity_id, detail, at),
-    )
+_audit = audit_row
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     acme = insert_customer(store, "ACME")
     beta = insert_customer(store, "BETA")
     gamma = insert_customer(store, "GAMMA")
@@ -264,9 +263,8 @@ def _seed(store: Store) -> None:
 
 def test_effectiveness_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = discount_effectiveness_report(store, START, END)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = discount_effectiveness_report(store, START, END)
     totals = report["totals"]
     assert totals["reservations"] == 10
     assert totals["customers"] == 3
@@ -460,16 +458,18 @@ def test_empty_and_validation(store: Store) -> None:
     assert report["discount_codes"]["uses"] == 0
     assert report["reasons"] == []
     assert report["reservations"] == []
-    with raises_code(ValidationError, "bad_window"):
-        discount_effectiveness_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        discount_effectiveness_report(store, "2020-01-01T00:00:00Z", "2031-01-01T00:00:00Z")
-    with raises_code(ValidationError, "bad_int"):
-        discount_effectiveness_report(store, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        discount_effectiveness_report(store, START, END, limit=True)
-    with raises_code(ValidationError, "bad_time"):
-        discount_effectiveness_report(store, "2026-02-01T00:00:00.5Z", END)
+    assert_validation_refusals(
+        ("bad_window", lambda: discount_effectiveness_report(store, END, START)),
+        (
+            "bad_window",
+            lambda: discount_effectiveness_report(
+                store, "2020-01-01T00:00:00Z", "2031-01-01T00:00:00Z"
+            ),
+        ),
+        ("bad_int", lambda: discount_effectiveness_report(store, START, END, limit=10**5000)),
+        ("bad_int", lambda: discount_effectiveness_report(store, START, END, limit=True)),
+        ("bad_time", lambda: discount_effectiveness_report(store, "2026-02-01T00:00:00.5Z", END)),
+    )
     with raises_code(NotFoundError, "customer_not_found"):
         discount_effectiveness_report(store, START, END, customer_code="NOWHERE")
     with raises_code(NotFoundError, "depot_not_found"):
@@ -483,13 +483,9 @@ def test_empty_and_validation(store: Store) -> None:
     with raises_code(ValidationError, "bad_report"):
         discount_effectiveness_rows({"reservations": [{"reservation_id": 1}]})
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
     with raises_code(ValidationError, "bad_time"):
         discount_effectiveness_report(
             store,
-            datetime(2026, 2, 1, tzinfo=OffsetLess()),
+            datetime(2026, 2, 1, tzinfo=OffsetlessTz()),
             datetime(2026, 3, 1, tzinfo=timezone.utc),
         )

@@ -7,13 +7,13 @@ use live here so each operation validates its inputs exactly one way.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
 from kitward.errors import ValidationError
 from kitward.store import Store, utc_now
-
-UTC = timezone.utc
+from kitward.timeparse import UTC as UTC
+from kitward.validation import checked_instant as _checked_instant
 
 READING_SOURCES: tuple[str, ...] = ("manual", "return", "service", "fuel", "other")
 
@@ -34,28 +34,15 @@ READING_SELECT = (
 def checked_instant(value: datetime | None, *, field: str) -> datetime:
     if value is None:
         return utc_now()
-    if not isinstance(value, datetime) or value.tzinfo is None:
-        raise ValidationError(f"{field} must be a timezone-aware datetime", code="bad_time")
-    if value.microsecond:
-        raise ValidationError(
-            f"{field} must be a whole second; fractional seconds are not stored",
-            code="bad_time",
-        )
-    # A tzinfo whose utcoffset() is None is naive in effect, and a broken
-    # one (raising, non-timedelta, a day or more) must refuse typed
-    # rather than crash or be read as UTC/local wall time.
-    try:
-        offset = value.utcoffset()
-    except Exception as exc:
-        raise ValidationError(f"{field} must carry a UTC offset", code="bad_time") from exc
-    if not isinstance(offset, timedelta) or not -timedelta(hours=24) < offset < timedelta(hours=24):
-        raise ValidationError(f"{field} must carry a UTC offset", code="bad_time")
-    try:
-        return value.astimezone(UTC)
-    except OverflowError as exc:
-        raise ValidationError(
-            f"{field} is outside the representable range", code="bad_time"
-        ) from exc
+    checked = _checked_instant(
+        value,
+        field=field,
+        aware_message=f"{field} must be a timezone-aware datetime",
+        fractional_message=f"{field} must be a whole second; fractional seconds are not stored",
+        offset_message=f"{field} must carry a UTC offset",
+        fractional_first=True,
+    )
+    return checked.astimezone(UTC)
 
 
 def checked_bound(value: datetime | None, *, field: str) -> datetime | None:

@@ -186,8 +186,7 @@ def rate_change_impact(
         selected = [e for e in report["changes"] if e["change_id"] == wanted]
         if not selected:
             raise NotFoundError(
-                f"asset {code!r} has no recorded rate change {wanted}",
-                code="rate_change_not_found",
+                f"asset {code!r} has no recorded rate change {wanted}", code="rate_change_not_found"
             )
         report = {**report, "changes": selected}
     return report

@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from fractions import Fraction
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
 from kitward.asset_damage_trend import _trend
-from kitward.category_demand_trend import _percent, _rounded
 from kitward.depot_damage_trend_cohort import blank as _blank
-from kitward.scoped_trend_support import month_ints as _month_ints
+from kitward.scoped_trend_support import damage_entry_fields, damage_entry_months
 from kitward.scoped_trend_support import per_unit as _per_unit
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 
@@ -64,49 +62,18 @@ def depot_entries(
         net = _total(months, "net_cents")
         entry: dict[str, Any] = {**shape, "months_touched": len(labels)}
         entry.update(
-            charges=_total(months, "charges"),
-            share_of_damaged_percent=_percent(damaged, fleet_damaged),
-            share_of_net_percent=_percent(net, fleet_net) if fleet_net > 0 else None,
-            gross_cents=_total(months, "gross_cents"),
-            credits_cents=_total(months, "credits_cents"),
-            net_cents=net,
-            average_net_per_damaged_cents=_per_unit(net, damaged),
-            average_net_per_return_cents=(
-                _rounded(Fraction(net, int(trend["returns"]))) if trend["returns"] else None
-            ),
-            max_net_cents=max(int(month["max_net_cents"]) for month in months),
-            severe=_total(months, "severe"),
-            customers=len(set().union(*(month["customers"] for month in months))),
-            assets=len(set().union(*(month["assets"] for month in months))),
-            lines=_total(months, "lines"),
-            **open_damage.get(code, {"open_damaged": 0, "open_net_cents": 0}),
-            **trend,
+            damage_entry_fields(
+                months,
+                trend,
+                fleet_damaged,
+                fleet_net,
+                open_damage.get(code, {"open_damaged": 0, "open_net_cents": 0}),
+                _per_unit(net, damaged),
+                lines_first=False,
+                with_assets=True,
+            )
         )
-        entry["months"] = [
-            {
-                "label": labels[pos],
-                **_month_ints(months[pos], ("returns", "damaged")),
-                "clean": int(months[pos]["returns"]) - int(months[pos]["damaged"]),
-                "damage_rate_percent": _percent(
-                    int(months[pos]["damaged"]), int(months[pos]["returns"])
-                ),
-                **_month_ints(
-                    months[pos],
-                    (
-                        "charges",
-                        "gross_cents",
-                        "credits_cents",
-                        "net_cents",
-                        "max_net_cents",
-                        "severe",
-                    ),
-                ),
-                "customers": len(months[pos]["customers"]),
-                "assets": len(months[pos]["assets"]),
-                "lines": int(months[pos]["lines"]),
-            }
-            for pos in range(len(labels))
-        ]
+        entry["months"] = damage_entry_months(months, labels, lines_in_head=False, with_assets=True)
         entry["reasons"] = reasons(entry)
         entries.append(entry)
     return _rank_entries(

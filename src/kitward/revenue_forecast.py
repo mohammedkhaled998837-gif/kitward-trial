@@ -51,22 +51,20 @@ it does. Treat the result as a planning signal, not a promise.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
 from kitward import quote_followup
+from kitward.asset_report_support import WEEK as _WEEK
 from kitward.errors import ValidationError
 from kitward.revenue_forecast_accuracy_scoring import weighted as _weighted
 from kitward.store import Store, utc_now
+from kitward.timeparse import UTC as UTC
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant, format_instant, parse_instant
 from kitward.trend_support import percent as _percent
 from kitward.validation import require_int
-
-Instant = datetime | str
-
-UTC = timezone.utc
-_WEEK = timedelta(days=7)
 
 
 def _instant(value: Instant, *, field: str) -> datetime:
@@ -118,11 +116,7 @@ def _conversion_history(
 
 
 def revenue_forecast(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    horizon_weeks: int = 4,
-    history_weeks: int = 8,
+    store: Store, *, as_of: Instant | None = None, horizon_weeks: int = 4, history_weeks: int = 8
 ) -> dict[str, Any]:
     """Weekly committed and expected revenue over the horizon.
 

@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import timezone
 from typing import Any
 
 import pytest
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
-    audit_count,
-    insert_asset,
-    insert_category,
-    insert_depot,
-    insert_maintenance_order,
+    OffsetlessTz,
+    assert_count_values,
+    assert_empty_trend,
+    assert_fields,
+    assert_month_fields,
+    assert_partial_offset_totals,
+    assert_rows_sum,
+    assert_trend_filter_limit_refusals,
+    assert_trend_rows_refuse_foreign,
+    entry_codes,
+    maintenance_span,
     raises_code,
+    read_only,
+    seed_trend_registry,
+    trend_bad_windows,
+    trend_world,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.kit_maintenance_trend import (
@@ -24,23 +36,8 @@ from kitward.kit_maintenance_trend import (
 from kitward.store import Store
 
 UTC = timezone.utc
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
 GEN_DONE = (0, 0, 1, 1, 2, 2)
 SAW_DONE = (2, 2, 1, 1, 0, 0)
-
-
-def insert_kit(store: Store, code: str, asset_ids: list[int]) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO kits(code, name, created_at) VALUES (?, ?, ?)",
-        (code, f"Kit {code}", START),
-    )
-    kit_id = int(cursor.lastrowid or 0)
-    for asset_id in asset_ids:
-        store.connection.execute(
-            "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit_id, asset_id)
-        )
-    return kit_id
 
 
 def seed_world(store: Store) -> None:
@@ -53,65 +50,66 @@ def seed_world(store: Store) -> None:
     still open past its booked end at 1 July, and one un-kitted
     asset order sits outside every figure.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, power)
-    idle = insert_asset(store, "IDLE-1", north, power)
-    insert_kit(store, "KIT-A", [gen, drill])
-    insert_kit(store, "KIT-B", [saw, drill])
-    insert_kit(store, "KIT-EMPTY", [])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER",),
+        (),
+        (
+            ("GEN-1", "NORTH", "POWER"),
+            ("DRILL-1", "NORTH", "POWER"),
+            ("SAW-1", "SOUTH", "POWER"),
+            ("IDLE-1", "NORTH", "POWER"),
+        ),
+        (("KIT-A", ("GEN-1", "DRILL-1")), ("KIT-B", ("SAW-1", "DRILL-1")), ("KIT-EMPTY", ())),
+    )
+    _north, _power, gen, drill, saw, idle = (
+        ids["NORTH"],
+        ids["POWER"],
+        ids["GEN-1"],
+        ids["DRILL-1"],
+        ids["SAW-1"],
+        ids["IDLE-1"],
+    )
     for month in range(1, 7):
         for asset, done_count in ((gen, GEN_DONE[month - 1]), (saw, SAW_DONE[month - 1])):
             for index in range(2):
                 done = index < done_count
-                insert_maintenance_order(
+                maintenance_span(
                     store,
                     asset,
                     f"2026-{month:02d}-10T00:00:00Z",
+                    f"2026-{month:02d}-12T00:00:00Z",
                     "done" if done else "cancelled",
                     10000 if done else 3000,
-                    ends_at=f"2026-{month:02d}-12T00:00:00Z",
                 )
-        insert_maintenance_order(
+        maintenance_span(
             store,
             drill,
             f"2026-{month:02d}-15T00:00:00Z",
+            f"2026-{month:02d}-16T00:00:00Z",
             "done",
             5000,
-            ends_at=f"2026-{month:02d}-16T00:00:00Z",
         )
-    insert_maintenance_order(
-        store, gen, "2026-06-20T00:00:00Z", "scheduled", 4000, ends_at="2026-06-22T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, idle, "2026-01-05T00:00:00Z", "done", 99999, ends_at="2026-01-06T00:00:00Z"
-    )
+    maintenance_span(store, gen, "2026-06-20T00:00:00Z", "2026-06-22T00:00:00Z", "scheduled", 4000)
+    maintenance_span(store, idle, "2026-01-05T00:00:00Z", "2026-01-06T00:00:00Z", "done", 99999)
     store.connection.commit()
+
+
+world = trend_world(seed_world)
 
 
 def by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {entry["kit_code"]: entry for entry in report["kits"]}
 
 
-def test_worsening_and_improving_kits_exact(store: Store) -> None:
-    seed_world(store)
-    before = audit_count(store)
-    report = kit_maintenance_trend_report(store, START, END)
-    assert audit_count(store) == before
+def test_worsening_and_improving_kits_exact(world: Store) -> None:
+    with read_only(world):
+        report = kit_maintenance_trend_report(world, START, END)
     entries = by_code(report)
     kit_a, kit_b, empty = entries["KIT-A"], entries["KIT-B"], entries["KIT-EMPTY"]
 
-    assert [m["done_cost_cents"] for m in kit_a["months"]] == [
-        5000,
-        5000,
-        15000,
-        15000,
-        25000,
-        25000,
-    ]
+    assert_month_fields(kit_a["months"], done_cost_cents=[5000, 5000, 15000, 15000, 25000, 25000])
     assert kit_a["orders"] == 19 and kit_a["done"] == 12 and kit_a["cancelled"] == 6
     assert kit_a["scheduled"] == 1 and kit_a["open_orders"] == 1 and kit_a["resolved"] == 18
     assert kit_a["completion_rate_percent"] == 66.67
@@ -139,14 +137,7 @@ def test_worsening_and_improving_kits_exact(store: Store) -> None:
     assert kit_a["active_months"] == 6 and kit_a["months_with_done"] == 6
     assert kit_a["reasons"] == ["cost_worsening", "high_cancellation", "open_overdue"]
 
-    assert [m["done_cost_cents"] for m in kit_b["months"]] == [
-        25000,
-        25000,
-        15000,
-        15000,
-        5000,
-        5000,
-    ]
+    assert_month_fields(kit_b["months"], done_cost_cents=[25000, 25000, 15000, 15000, 5000, 5000])
     assert kit_b["orders"] == 18 and kit_b["done"] == 12 and kit_b["cancelled"] == 6
     assert kit_b["done_cost_cents"] == 90000 and kit_b["open_cost_cents"] == 0
     assert kit_b["slope_cents_per_month"] == -4571.43
@@ -178,9 +169,9 @@ def test_worsening_and_improving_kits_exact(store: Store) -> None:
     assert totals["fleet_slope_cents_per_month"] == 0.0
     assert totals["fastest_worsening_kit"] == "KIT-A"
     assert totals["highest_cost_kit"] == "KIT-A"
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["strong_improvement"] == 1
-    assert totals["direction_counts"]["no_orders"] == 1
+    assert_count_values(
+        totals, "direction_counts", strong_worsening=1, strong_improvement=1, no_orders=1
+    )
     assert [m["done_cost_cents"] for m in report["months"]] == [30000] * 6
     assert [m["distinct_done_cost_cents"] for m in report["months"]] == [25000] * 6
     assert [m["orders"] for m in report["months"]] == [6, 6, 6, 6, 6, 7]
@@ -188,51 +179,47 @@ def test_worsening_and_improving_kits_exact(store: Store) -> None:
     assert all(m["complete"] for m in report["months"])
 
 
-def test_kit_filter_limit_single_and_rows(store: Store) -> None:
-    seed_world(store)
-    only_b = kit_maintenance_trend_report(store, START, END, kit_code="KIT-B")
-    assert [e["kit_code"] for e in only_b["kits"]] == ["KIT-B"]
+def test_kit_filter_limit_single_and_rows(world: Store) -> None:
+    only_b = kit_maintenance_trend_report(world, START, END, kit_code="KIT-B")
+    assert entry_codes(only_b, "kits", "kit_code") == ["KIT-B"]
     assert only_b["kits"][0]["rank"] == 2
     assert only_b["totals"]["orders"] == 37
     assert only_b["totals"]["done_cost_cents"] == 180000
-    limited = kit_maintenance_trend_report(store, START, END, limit=1)
-    assert [e["kit_code"] for e in limited["kits"]] == ["KIT-A"]
+    limited = kit_maintenance_trend_report(world, START, END, limit=1)
+    assert entry_codes(limited, "kits", "kit_code") == ["KIT-A"]
     assert limited["totals"]["done_cost_cents"] == 180000
 
-    single = kit_maintenance_trend(store, "KIT-B", START, END)
+    single = kit_maintenance_trend(world, "KIT-B", START, END)
     assert single["rank"] == 2 and single["fleet_done_cost_cents"] == 180000
     with raises_code(NotFoundError, "kit_not_found"):
-        kit_maintenance_trend(store, "NOPE", START, END)
+        kit_maintenance_trend(world, "NOPE", START, END)
 
-    rows = kit_maintenance_trend_rows(kit_maintenance_trend_report(store, START, END))
+    rows = kit_maintenance_trend_rows(kit_maintenance_trend_report(world, START, END))
     assert len(rows) == 18
-    assert sum(int(row["orders"]) for row in rows) == 37
-    assert sum(int(row["done_cost_cents"]) for row in rows) == 180000
+    assert_rows_sum(rows, "orders", 37)
+    assert_rows_sum(rows, "done_cost_cents", 180000)
     assert rows[0]["kit_code"] == "KIT-A" and rows[0]["label"] == "2026-01"
-    with raises_code(ValidationError, "bad_report"):
-        kit_maintenance_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_maintenance_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_maintenance_trend_rows, "kits", "kit_code", "X")
 
 
 def test_open_overdue_before_window_and_no_done_cost(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", north, power)
-    old = insert_asset(store, "OLD-1", north, power, status="retired")
-    insert_kit(store, "KIT-A", [gen, old])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH",),
+        ("POWER",),
+        (),
+        (("GEN-1", "NORTH", "POWER"), ("OLD-1", "NORTH", "POWER", "retired")),
+        (("KIT-A", ("GEN-1", "OLD-1")),),
+    )
+    gen = ids["GEN-1"]
     # Open since December, booked to end 20 December: overdue at the
     # window end, but its start is outside the cohort months.
-    insert_maintenance_order(
-        store, gen, "2025-12-18T00:00:00Z", "in_progress", 9000, ends_at="2025-12-20T00:00:00Z"
+    maintenance_span(
+        store, gen, "2025-12-18T00:00:00Z", "2025-12-20T00:00:00Z", "in_progress", 9000
     )
     # Two ordered months, nothing finished: no done cost to trend.
-    insert_maintenance_order(
-        store, gen, "2026-01-10T00:00:00Z", "cancelled", 3000, ends_at="2026-01-12T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen, "2026-02-10T00:00:00Z", "scheduled", 5000, ends_at="2026-02-25T00:00:00Z"
-    )
+    maintenance_span(store, gen, "2026-01-10T00:00:00Z", "2026-01-12T00:00:00Z", "cancelled", 3000)
+    maintenance_span(store, gen, "2026-02-10T00:00:00Z", "2026-02-25T00:00:00Z", "scheduled", 5000)
     store.connection.commit()
     report = kit_maintenance_trend_report(store, START, "2026-03-01T00:00:00Z")
     entry = by_code(report)["KIT-A"]
@@ -247,74 +234,45 @@ def test_open_overdue_before_window_and_no_done_cost(store: Store) -> None:
     assert entry["open_overdue"] == 2
     assert entry["open_overdue_max_seconds"] == 71 * 86400
     assert entry["unrentable_components"] == 1
-    assert entry["reasons"] == [
-        "no_done_cost",
-        "severe_downtime",
-        "open_overdue",
-        "unrentable_component",
-    ]
+    assert_fields(
+        entry, reasons=["no_done_cost", "severe_downtime", "open_overdue", "unrentable_component"]
+    )
     assert report["totals"]["highest_cost_kit"] is None
     assert report["totals"]["distinct_open_overdue"] == 2
 
 
-def test_partial_months_and_offset_equivalence(store: Store) -> None:
-    seed_world(store)
-    report = kit_maintenance_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
-    assert [m["label"] for m in report["months"]] == ["2026-01", "2026-02", "2026-03"]
-    assert [m["complete"] for m in report["months"]] == [False, True, False]
+def test_partial_months_and_offset_equivalence(world: Store) -> None:
     # Late-January drill, February all, early-March starts.
-    assert report["totals"]["distinct_orders"] == 10
-    assert report["totals"]["distinct_done_cost_cents"] == 50000
-    offset = kit_maintenance_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+    assert_partial_offset_totals(
+        kit_maintenance_trend_report,
+        world,
+        START,
+        END,
+        distinct_orders=10,
+        distinct_done_cost_cents=50000,
     )
-    plain = kit_maintenance_trend_report(store, START, END)
-    assert offset["totals"] == plain["totals"]
 
 
 def test_empty_store(store: Store) -> None:
-    report = kit_maintenance_trend_report(store, START, END)
-    assert report["kits"] == []
-    assert report["totals"]["orders"] == 0
-    assert report["totals"]["distinct_orders"] == 0
-    assert report["totals"]["completion_rate_percent"] is None
-    assert report["totals"]["fastest_worsening_kit"] is None
-    assert report["totals"]["highest_cost_kit"] is None
+    assert_empty_trend(
+        kit_maintenance_trend_report,
+        store,
+        START,
+        END,
+        "kits",
+        orders=0,
+        distinct_orders=0,
+        completion_rate_percent=None,
+        fastest_worsening_kit=None,
+        highest_cost_kit=None,
+    )
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
-@pytest.mark.parametrize(
-    "starts,ends,code",
-    [
-        ("2026-01-01T00:00:00.5Z", END, "bad_time"),
-        (datetime(2026, 1, 1), END, "bad_time"),
-        (datetime(2026, 1, 1, tzinfo=_Offsetless()), END, "bad_time"),
-        (END, START, "bad_window"),
-        (START, START, "bad_window"),
-        ("2020-01-01T00:00:00Z", "2031-01-01T00:00:00Z", "bad_window"),
-    ],
-)
+@pytest.mark.parametrize("starts,ends,code", trend_bad_windows(START, END, OffsetlessTz()))
 def test_validation(store: Store, starts: Any, ends: Any, code: str) -> None:
     with raises_code(ValidationError, code):
         kit_maintenance_trend_report(store, starts, ends)
 
 
-def test_validation_filters_and_limit(store: Store) -> None:
-    seed_world(store)
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_maintenance_trend_report(store, START, END, kit_code="NOPE")
-    for limit in (0, -1, True):
-        with raises_code(ValidationError, "bad_int"):
-            kit_maintenance_trend_report(store, START, END, limit=limit)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        kit_maintenance_trend_report(store, START, END, limit=10**5000)
+def test_validation_filters_and_limit(world: Store) -> None:
+    assert_trend_filter_limit_refusals(kit_maintenance_trend_report, world, START, END, "kit")

@@ -8,40 +8,27 @@ trailing weeks the history weeks start 2026-02-02, 02-09, 02-16 and
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import insert_asset, insert_category, insert_customer, insert_depot
+from conftest import (
+    UTC,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_category,
+    insert_customer,
+    insert_depot,
+    raises_code,
+    unchanged,
+)
+from conftest import forecast_reservation_row as _reservation
 from kitward import forecast
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)  # Wednesday of horizon week
-
-
-def _reservation(
-    store: Store,
-    customer_id: int,
-    asset_ids: list[int],
-    starts_at: str,
-    ends_at: str,
-    *,
-    status: str = "confirmed",
-) -> None:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-        "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-        (customer_id, starts_at, ends_at, status),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    for asset_id in asset_ids:
-        store.connection.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
 
 
 def _seed(store: Store) -> None:
@@ -54,8 +41,7 @@ def _seed(store: Store) -> None:
     EMPTY: no assets, no demand.
     """
     depot = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     pump = insert_category(store, "PUMP")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
@@ -280,10 +266,8 @@ def test_category_filter_and_unknown_category(store: Store) -> None:
         store, as_of=AS_OF, trailing_weeks=4, horizon_weeks=1, category_code="LIFT"
     )
     assert [entry["category_code"] for entry in report["categories"]] == ["LIFT"]
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "category_not_found", exit_status=1):
         forecast.demand_forecast(store, as_of=AS_OF, category_code="NOPE")
-    assert caught.value.code == "category_not_found"
-    assert caught.value.exit_status == 1
 
 
 @pytest.mark.parametrize(
@@ -298,26 +282,20 @@ def test_category_filter_and_unknown_category(store: Store) -> None:
     ],
 )
 def test_week_counts_are_validated(store: Store, kwargs: dict[str, object]) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int", exit_status=2):
         forecast.demand_forecast(store, as_of=AS_OF, **kwargs)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_int"
-    assert caught.value.exit_status == 2
 
 
 @pytest.mark.parametrize(
-    "as_of",
-    [datetime(2026, 3, 4, 12, 0), "2026-03-04 12:00", "not a time", 20260304],
+    "as_of", [datetime(2026, 3, 4, 12, 0), "2026-03-04 12:00", "not a time", 20260304]
 )
 def test_as_of_must_be_an_aware_instant(store: Store, as_of: object) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time", exit_status=2):
         forecast.demand_forecast(store, as_of=as_of)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_time"
-    assert caught.value.exit_status == 2
 
 
 def test_forecast_is_read_only(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    forecast.demand_forecast(store, as_of=AS_OF, trailing_weeks=4, horizon_weeks=4)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after == {"n": 0}
+    with unchanged(store, audit_count) as before:
+        forecast.demand_forecast(store, as_of=AS_OF, trailing_weeks=4, horizon_weeks=4)
+    assert before == 0

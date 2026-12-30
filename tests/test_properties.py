@@ -13,17 +13,17 @@ from __future__ import annotations
 
 import random
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
+from conftest import UTC
 from kitward import bookings, customers, pricing, registry
 from kitward.errors import ConflictError
 from kitward.money import format_money, parse_money, percent_of, split_evenly
 from kitward.store import Store
 from kitward.timeparse import billable_days, late_days, overlaps, parse_instant
 
-UTC = timezone.utc
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)  # a Monday
 MONEY_SHAPE = re.compile(r"^-?\d+\.\d{2}$")
 
@@ -168,9 +168,7 @@ def test_late_days_monotonic_and_grace_boundary() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _random_quote_inputs(
-    rng: random.Random,
-) -> tuple[datetime, datetime, list[int], list[int]]:
+def _random_quote_inputs(rng: random.Random) -> tuple[datetime, datetime, list[int], list[int]]:
     starts = BASE + timedelta(days=rng.randint(0, 13), hours=rng.randint(0, 23))
     ends = starts + timedelta(hours=rng.randint(1, 24 * 21), seconds=rng.choice((0, 1, 3599)))
     assets = rng.randint(1, 5)
@@ -239,11 +237,7 @@ def test_discounts_never_raise_and_uplift_never_lowers_a_quote() -> None:
         assert by_discount == sorted(by_discount, reverse=True)
         by_uplift = [
             pricing.quote_window(
-                starts,
-                ends,
-                rates,
-                deposits,
-                pricing.PricingRule(weekend_uplift_percent=percent),
+                starts, ends, rates, deposits, pricing.PricingRule(weekend_uplift_percent=percent)
             )["rental_cents"]
             for percent in range(0, 201, 10)
         ]

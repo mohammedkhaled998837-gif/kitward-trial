@@ -13,9 +13,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
 from kitward.store import Store
-
-CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
+from kitward.trend_support import grouped_rows
 
 
 def cohort_rows(
@@ -99,7 +99,4 @@ def line_rows(
         """,
         (start_text, end_text, rental_id),
     )
-    by_rental: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_rental.setdefault(int(row["rental_id"]), []).append(row)
-    return by_rental
+    return grouped_rows(rows, "rental_id")

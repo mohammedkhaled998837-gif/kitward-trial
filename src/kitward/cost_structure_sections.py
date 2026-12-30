@@ -15,11 +15,7 @@ from kitward.cost_structure_support import COMPONENTS, UNATTRIBUTED, percent, ro
 
 
 def components(
-    amounts: dict[str, int],
-    counts: dict[str, int],
-    total_cost: int,
-    net: int,
-    gross: int,
+    amounts: dict[str, int], counts: dict[str, int], total_cost: int, net: int, gross: int
 ) -> tuple[list[dict[str, Any]], float | None]:
     """Ranked cost components beside their concentration (HHI)."""
     result: list[dict[str, Any]] = []
@@ -72,11 +68,7 @@ def rollup(
     for row in maintenance_rows:
         bucket = rows.setdefault(
             str(row[f"{key}_code"]),
-            {
-                f"{key}_code": row[f"{key}_code"],
-                "maintenance_cents": 0,
-                "maintenance_orders": 0,
-            },
+            {f"{key}_code": row[f"{key}_code"], "maintenance_cents": 0, "maintenance_orders": 0},
         )
         bucket["maintenance_cents"] += int(row["cost"])
         bucket["maintenance_orders"] += 1
@@ -105,9 +97,7 @@ def rollup(
 
 
 def by_kind(
-    maintenance_rows: list[dict[str, Any]],
-    credit_rows: list[dict[str, Any]],
-    total_cost: int,
+    maintenance_rows: list[dict[str, Any]], credit_rows: list[dict[str, Any]], total_cost: int
 ) -> list[dict[str, Any]]:
     """Maintenance kinds and credit kinds ranked together by amount."""
     kind_totals: dict[str, dict[str, Any]] = {}

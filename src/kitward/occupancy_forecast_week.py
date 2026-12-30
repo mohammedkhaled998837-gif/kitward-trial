@@ -11,60 +11,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import WEEK as _WEEK
 from kitward.timeparse import format_instant
+from kitward.trend_support import merged_seconds as _merged_seconds
+from kitward.trend_support import peak_concurrent as _peak_concurrent
 from kitward.trend_support import percent as _percent
+from kitward.trend_support import rounded_places as _rounded
 
-_WEEK = timedelta(days=7)
 _SECONDS_PER_DAY = 24 * 60 * 60
 _SECONDS_PER_WEEK = 7 * _SECONDS_PER_DAY
 
 Interval = tuple[datetime, datetime]
 
 
-def _rounded(value: Fraction, places: str) -> float:
-    decimal = Decimal(value.numerator) / Decimal(value.denominator)
-    return float(decimal.quantize(Decimal(places), rounding=ROUND_HALF_UP))
-
-
 def _days(seconds: int) -> float:
     return _rounded(Fraction(seconds, _SECONDS_PER_DAY), "0.0001")
-
-
-def _merged_seconds(intervals: list[Interval]) -> int:
-    """Union length of half-open intervals, in whole seconds."""
-    total = 0
-    current_start: datetime | None = None
-    current_end: datetime | None = None
-    for start, end in sorted(intervals):
-        if current_start is None or current_end is None or start > current_end:
-            if current_start is not None and current_end is not None:
-                total += int((current_end - current_start).total_seconds())
-            current_start, current_end = start, end
-        elif end > current_end:
-            current_end = end
-    if current_start is not None and current_end is not None:
-        total += int((current_end - current_start).total_seconds())
-    return total
-
-
-def _peak_concurrent(intervals: list[Interval]) -> int:
-    """Most intervals covering one instant; touching never overlaps."""
-    events: list[tuple[datetime, int]] = []
-    for start, end in intervals:
-        events.append((start, 1))
-        events.append((end, -1))
-    # Ends sort before starts at the same instant (half-open).
-    events.sort(key=lambda event: (event[0], event[1]))
-    peak = 0
-    live = 0
-    for _moment, delta in events:
-        live += delta
-        peak = max(peak, live)
-    return peak
 
 
 def _status(occupied_seconds: int, fleet_size: int, peak_booked: int) -> str:

@@ -3,21 +3,19 @@
 Three stories over the trend reports added after the fifth
 scenario suite: the demand trends reading one February's booked
 lines five ways; the profit trends over the same February, where
-charges recorded outside the month leave maintenance and capital
-wear as the whole story; and the utilisation trends over a later
+charges dated by their February events meet the maintenance cost;
+and the utilisation trends over a later
 quiet month, where exposure splits exactly into idle time.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
-    cli_ok,
+    Capsys,
+    add_customer_cli,
+    create_kit_cli,
     hire_cli,
     report_cli,
     return_rental_cli,
@@ -33,7 +31,7 @@ JANUARY_2027 = window_cli_args("2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z")
 DAY = 86_400
 
 
-def _february_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+def _february_ledger(db: str, capsys: Capsys) -> None:
     """Two February hires and one completed maintenance order.
 
     CUST-1 hires the whole kit (generator and drill) for two days
@@ -41,25 +39,13 @@ def _february_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     generator alone for three days. Booked demand is therefore
     five generator-days and two drill-days, seven asset-days in
     all. Completed maintenance on the generator starting in
-    February costs 75.00. Charges stamp when recorded, outside
-    February, so February money reports see no revenue.
+    February costs 75.00. Charges are dated by their event: kit
+    rental 280.00 plus damage 20.00 and cleaning 5.00, then the
+    generator alone for 300.00, so February revenue is 605.00.
     """
     seed_cli(db, capsys, assets=FLEET)
-    cli_ok(db, capsys, "customer", "add", "--code", "CUST-2", "--name", "Beta Sites")
-    cli_ok(
-        db,
-        capsys,
-        "kit",
-        "create",
-        "--code",
-        "KIT-1",
-        "--name",
-        "Site kit",
-        "--asset",
-        "GEN-1",
-        "--asset",
-        "DRILL-1",
-    )
+    add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
+    create_kit_cli(db, capsys, "KIT-1", "Site kit", "GEN-1", "DRILL-1")
 
     _, rental_one = hire_cli(
         db,
@@ -72,12 +58,7 @@ def _february_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
         deposit="700.00",
     )
     return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-02-04T09:00:00Z",
-        damage="20.00",
-        cleaning="5.00",
+        db, capsys, str(rental_one), at="2026-02-04T09:00:00Z", damage="20.00", cleaning="5.00"
     )
     # Returned assets sit in turnaround until marked ready.
     ok(db, capsys, "turnaround", "ready", "GEN-1", "--at", "2026-02-04T09:00:00Z")
@@ -107,10 +88,7 @@ def _february_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     ok(db, capsys, "maintenance", "complete", str(order["id"]), "--cost", "75.00")
 
 
-def test_demand_trends_read_the_same_booked_lines(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_demand_trends_read_the_same_booked_lines(db: str, capsys: Capsys) -> None:
     _february_ledger(db, capsys)
 
     # Demand is gross booked line time clipped to February: five
@@ -148,54 +126,54 @@ def test_demand_trends_read_the_same_booked_lines(
     assert category["categories"][0]["demand_seconds"] == 7 * DAY
 
 
-def test_profit_trends_in_the_maintenance_month(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_profit_trends_in_the_event_month(db: str, capsys: Capsys) -> None:
     _february_ledger(db, capsys)
 
-    # Charges were recorded outside February and the assets were
-    # registered after it, so February revenue and exposure
-    # depreciation are both exactly zero: the 75.00 maintenance
-    # order is the whole loss in the asset, depot and category
-    # views. The kit and customer views model wear differently,
-    # below.
+    # Charges are dated by their February events, so February
+    # revenue is 605.00 against the 75.00 maintenance order; the
+    # assets were registered after February, so exposure
+    # depreciation is exactly zero. Kit charges split evenly
+    # across the two lines: the generator carries 452.50 of
+    # revenue (140.00 + 12.50 + 300.00), the drill 152.50. The
+    # kit and customer views model wear differently, below.
     asset = report_cli(db, capsys, "asset-profit-trend", *FEBRUARY)
     totals = asset["totals"]
-    assert totals["net_revenue_cents"] == 0
+    assert totals["net_revenue_cents"] == 60_500
     assert totals["maintenance_cents"] == 7_500
     assert totals["depreciation_cents"] == 0
-    assert totals["operating_profit_cents"] == -7_500
-    assert totals["profit_cents"] == -7_500
+    assert totals["operating_profit_cents"] == 53_000
+    assert totals["profit_cents"] == 53_000
     by_code = {row["asset_code"]: row for row in asset["assets"]}
-    assert by_code["GEN-1"]["profit_cents"] == -7_500
-    assert by_code["DRILL-1"]["profit_cents"] == 0
-    assert sum(month["profit_cents"] for month in asset["fleet_months"]) == -7_500
+    assert by_code["GEN-1"]["profit_cents"] == 37_750
+    assert by_code["DRILL-1"]["profit_cents"] == 15_250
+    assert sum(month["profit_cents"] for month in asset["fleet_months"]) == 53_000
 
     depot = report_cli(db, capsys, "depot-profit-trend", *FEBRUARY)
-    assert depot["totals"]["net_revenue_cents"] == 0
-    assert depot["totals"]["operating_profit_cents"] == -7_500
+    assert depot["totals"]["net_revenue_cents"] == 60_500
+    assert depot["totals"]["operating_profit_cents"] == 53_000
     assert depot["depots"][0]["depot_code"] == "MAIN"
-    assert depot["depots"][0]["operating_profit_cents"] == -7_500
+    assert depot["depots"][0]["operating_profit_cents"] == 53_000
 
     category = report_cli(db, capsys, "category-profit-trend", *FEBRUARY)
-    assert category["totals"]["net_revenue_cents"] == 0
+    assert category["totals"]["net_revenue_cents"] == 60_500
     assert category["totals"]["maintenance_cents"] == 7_500
     assert category["totals"]["depreciation_cents"] == 0
-    assert category["totals"]["profit_cents"] == -7_500
+    assert category["totals"]["profit_cents"] == 53_000
     assert category["categories"][0]["category_code"] == "TOOLS"
-    assert category["categories"][0]["profit_cents"] == -7_500
+    assert category["categories"][0]["profit_cents"] == 53_000
 
     # The kit view wears its components for the window itself:
     # 5,450.00 of replacement over 28 February days at ten 365-day
-    # years is 41.81, on top of the same maintenance.
+    # years is 41.81; both rentals touch kit components, so the
+    # whole 605.00 less the 75.00 maintenance and that wear is
+    # 488.19.
     kit = report_cli(db, capsys, "kit-profit-trend", *FEBRUARY)
-    assert kit["totals"]["window_net_cents"] == 0
+    assert kit["totals"]["window_net_cents"] == 60_500
     assert kit["totals"]["kit_maintenance_cents"] == 7_500
     assert kit["totals"]["kit_depreciation_cents"] == 4_181
-    assert kit["totals"]["kit_profit_cents"] == -11_681
+    assert kit["totals"]["kit_profit_cents"] == 48_819
     assert kit["kits"][0]["kit_code"] == "KIT-1"
-    assert kit["kits"][0]["profit_cents"] == -11_681
+    assert kit["kits"][0]["profit_cents"] == 48_819
 
     # The customer view charges capital wear for hire time
     # instead: replacement value straight-line over ten 365-day
@@ -204,21 +182,18 @@ def test_profit_trends_in_the_maintenance_month(
     # CUST-2 held the 5,000.00 generator for three (410.96, 411).
     customer = report_cli(db, capsys, "customer-profit-trend", *FEBRUARY)
     totals = customer["totals"]
-    assert totals["net_revenue_cents"] == 0
+    assert totals["net_revenue_cents"] == 60_500
     assert totals["writeoff_cents"] == 0
     assert totals["depreciation_cents"] == 710
-    assert totals["profit_cents"] == -710
+    assert totals["profit_cents"] == 59_790
     by_code = {row["customer_code"]: row for row in customer["customers"]}
     assert by_code["CUST-1"]["depreciation_cents"] == 299
-    assert by_code["CUST-1"]["profit_cents"] == -299
+    assert by_code["CUST-1"]["profit_cents"] == 30_201
     assert by_code["CUST-2"]["depreciation_cents"] == 411
-    assert by_code["CUST-2"]["profit_cents"] == -411
+    assert by_code["CUST-2"]["profit_cents"] == 29_589
 
 
-def test_utilisation_trends_over_a_quiet_month(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_utilisation_trends_over_a_quiet_month(db: str, capsys: Capsys) -> None:
     _february_ledger(db, capsys)
 
     # By January 2027 both assets are long registered and nothing

@@ -14,10 +14,9 @@ from typing import Any
 from kitward.depot_profit_trend_cohort import UNATTRIBUTED as _UNATTRIBUTED
 from kitward.depot_profit_trend_support import change_percent as _change_percent
 from kitward.scoped_trend_support import money_trend_fn, money_walk_fn
+from kitward.trend_support import UTILIZATION_DIRECTIONS as DIRECTIONS
 
 __all__ = ["DIRECTIONS", "reasons", "trend", "walk"]
-
-DIRECTIONS = ("improving", "stable", "declining", "insufficient_data")
 
 
 trend = money_trend_fn(

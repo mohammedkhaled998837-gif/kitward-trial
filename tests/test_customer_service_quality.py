@@ -2,28 +2,32 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime
 from typing import Any
 
 import pytest
 
-from conftest import insert_customer, insert_reservation, raises_code, seed_fleet
+from conftest import (
+    UTC,
+    OffsetlessTz,
+    assert_validation_refusals,
+    audit_count,
+    insert_customer,
+    insert_reservation,
+    raises_code,
+    rental_row,
+    seed_fleet,
+    unchanged,
+)
 from kitward import customer_service_quality, customer_surveys
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 STARTS = "2026-02-01T00:00:00Z"
 ENDS = "2026-03-01T00:00:00Z"
 
 
-def make_rental(
-    store: Store,
-    customer_id: int,
-    *,
-    quoted_cents: int,
-    returned_at: str,
-) -> int:
+def make_rental(store: Store, customer_id: int, *, quoted_cents: int, returned_at: str) -> int:
     reservation_id = insert_reservation(
         store,
         customer_id,
@@ -32,13 +36,14 @@ def make_rental(
         ends_at="2026-02-04T09:00:00Z",
         quoted_cents=quoted_cents,
     )
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-        "'2026-02-04T09:00:00Z', ?, 'returned', '2026-02-02T09:00:00Z')",
-        (reservation_id, returned_at),
+    return rental_row(
+        store,
+        reservation_id,
+        checked_out_at="2026-02-02T09:00:00Z",
+        due_at="2026-02-04T09:00:00Z",
+        returned_at=returned_at,
+        status="returned",
     )
-    return int(cursor.lastrowid or 0)
 
 
 def add_charge(store: Store, rental_id: int, kind: str, amount_cents: int) -> None:
@@ -98,16 +103,9 @@ def world(store: Store) -> dict[str, Any]:
     return {"first": first, "second": second, "bad": bad}
 
 
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
-
-
 def test_report_exact_scores_and_totals(store: Store, world: dict[str, Any]) -> None:
-    before = audit_count(store)
-    report = customer_service_quality.service_quality_report(store, STARTS, ENDS)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = customer_service_quality.service_quality_report(store, STARTS, ENDS)
     by_code = {entry["customer_code"]: entry for entry in report["customers"]}
     assert [entry["customer_code"] for entry in report["customers"]] == [
         "CUST-2",
@@ -242,24 +240,16 @@ def test_empty_store_and_offset_equivalence(store: Store) -> None:
 def test_validation_matrix(store: Store) -> None:
     seed_fleet(store)
     report = customer_service_quality.service_quality_report
-    with raises_code(ValidationError, "bad_window"):
-        report(store, ENDS, STARTS)
-    with raises_code(ValidationError, "bad_window"):
-        report(store, STARTS, STARTS)
-    with raises_code(ValidationError, "bad_time"):
-        report(store, "2026-02-01T00:00:00.500Z", ENDS)
-    with raises_code(ValidationError, "bad_time"):
-        report(store, datetime(2026, 2, 1), ENDS)
+    assert_validation_refusals(
+        ("bad_window", lambda: report(store, ENDS, STARTS)),
+        ("bad_window", lambda: report(store, STARTS, STARTS)),
+        ("bad_time", lambda: report(store, "2026-02-01T00:00:00.500Z", ENDS)),
+        ("bad_time", lambda: report(store, datetime(2026, 2, 1), ENDS)),
+    )
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-    with raises_code(ValidationError, "bad_time"):
-        report(store, datetime(2026, 2, 1, tzinfo=OffsetLess()), ENDS)
-    with raises_code(ValidationError, "bad_int"):
-        report(store, STARTS, ENDS, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        report(store, STARTS, ENDS, limit=True)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        report(store, STARTS, ENDS, limit=10**5000)
+    assert_validation_refusals(
+        ("bad_time", lambda: report(store, datetime(2026, 2, 1, tzinfo=OffsetlessTz()), ENDS)),
+        ("bad_int", lambda: report(store, STARTS, ENDS, limit=0)),
+        ("bad_int", lambda: report(store, STARTS, ENDS, limit=True)),
+        ("bad_int", lambda: report(store, STARTS, ENDS, limit=10**5000)),
+    )

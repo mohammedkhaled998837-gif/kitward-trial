@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import raises_code, seed_registry_fleet, set_asset_status
+from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    seed_registry_fleet,
+    set_asset_status,
+)
 from kitward import price_history, registry
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 REGISTERED = "2026-01-01T00:00:00Z"
 MARCH = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 JUNE = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
@@ -25,12 +31,6 @@ def fleet(store: Store, actor: str) -> Store:
     with store.transaction() as conn:
         conn.execute("UPDATE assets SET created_at = ?", (REGISTERED,))
     return store
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def two_changes(store: Store, actor: str) -> None:
@@ -165,22 +165,31 @@ def test_retired_and_lost_assets_refuse_changes(fleet: Store, actor: str, status
 
 def test_change_instants_must_be_monotonic_and_not_future(fleet: Store, actor: str) -> None:
     two_changes(fleet, actor)
-    with raises_code(ValidationError, "bad_time"):
-        price_history.record_rate_change(fleet, actor, "GEN-1", 9500, "backdated", at=MARCH)
-    with raises_code(ValidationError, "bad_time"):
-        price_history.record_rate_change(
-            fleet, actor, "GEN-1", 9500, "before registration", at="2025-12-31T23:59:59Z"
-        )
-    with raises_code(ValidationError, "bad_time"):
-        price_history.record_rate_change(
-            fleet, actor, "GEN-1", 9500, "scheduled", at="2999-01-01T00:00:00Z"
-        )
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: price_history.record_rate_change(
+                fleet, actor, "GEN-1", 9500, "backdated", at=MARCH
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: price_history.record_rate_change(
+                fleet, actor, "GEN-1", 9500, "before registration", at="2025-12-31T23:59:59Z"
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: price_history.record_rate_change(
+                fleet, actor, "GEN-1", 9500, "scheduled", at="2999-01-01T00:00:00Z"
+            ),
+        ),
+    )
     assert registry.get_asset(fleet, "GEN-1")["daily_rate_cents"] == 9000
 
 
 @pytest.mark.parametrize(
-    "at",
-    [datetime(2026, 3, 1, 9, 0), "2026-03-01 09:00", "2026-03-01T09:00:00.500Z", 42],
+    "at", [datetime(2026, 3, 1, 9, 0), "2026-03-01 09:00", "2026-03-01T09:00:00.500Z", 42]
 )
 def test_malformed_change_instants_are_refused(fleet: Store, actor: str, at: object) -> None:
     with raises_code(ValidationError, "bad_time"):

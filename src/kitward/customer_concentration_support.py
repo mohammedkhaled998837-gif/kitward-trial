@@ -7,18 +7,16 @@ by the report assembly in :mod:`kitward.customer_concentration`.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from functools import partial
 from typing import Any
 
 from kitward.scoped_trend_support import scoped_moment
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 from kitward.trend_support import threshold_band
-
-Instant = datetime | str
 
 TOP_COUNTS = (1, 3, 5)
 

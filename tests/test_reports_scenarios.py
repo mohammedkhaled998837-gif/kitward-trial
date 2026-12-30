@@ -14,21 +14,18 @@ the figures are the ledger's, whenever the test runs.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-import pytest
-
-from conftest import cli_ok as ok
 from conftest import (
+    Capsys,
     confirm_reservation_cli,
     create_reservation_cli,
     hire_cli,
-    pay_rental_cli,
     refund_deposit_cli,
     return_rental_cli,
     run_cli_json,
     seed_cli,
 )
+from conftest import cli_ok as ok
 
 FLEET = (
     ("GEN-1", "Generator", "100.00", "500.00", "5000.00"),
@@ -37,10 +34,7 @@ FLEET = (
 WIDE = ("--from", "2020-01-01T00:00:00Z", "--to", "2030-01-01T00:00:00Z")
 
 
-def test_money_reports_agree_to_the_cent(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_money_reports_agree_to_the_cent(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     ok(db, capsys, "customer", "add", "--code", "CUST-2", "--name", "Beta Sites")
 
@@ -56,15 +50,25 @@ def test_money_reports_agree_to_the_cent(
         deposit="500.00",
     )
     returned = return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-02-05T10:00:00Z",
-        damage="20.00",
-        cleaning="5.00",
+        db, capsys, str(rental_one), at="2026-02-05T10:00:00Z", damage="20.00", cleaning="5.00"
     )
     assert returned["late_days"] == 1
-    pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "125.00", "card")
+    ok(
+        db,
+        capsys,
+        "rental",
+        "pay",
+        "--customer",
+        "CUST-1",
+        "--rental",
+        str(rental_one),
+        "--amount",
+        "125.00",
+        "--method",
+        "card",
+        "--at",
+        "2026-02-05T11:00:00Z",
+    )
     refund_deposit_cli(db, capsys, str(rental_one), "200.00")
 
     # CUST-2: one day at 40.00 plus a 10.00 non-taxable charge, paid in
@@ -89,10 +93,27 @@ def test_money_reports_agree_to_the_cent(
         "other",
         "--amount",
         "10.00",
+        "--at",
+        "2026-02-03T10:00:00Z",
         "--note",
         "Fuel top-up",
     )
-    pay_rental_cli(db, capsys, "CUST-2", str(rental_two), "50.00", "card")
+    ok(
+        db,
+        capsys,
+        "rental",
+        "pay",
+        "--customer",
+        "CUST-2",
+        "--rental",
+        str(rental_two),
+        "--amount",
+        "50.00",
+        "--method",
+        "card",
+        "--at",
+        "2026-02-03T11:00:00Z",
+    )
     refund_deposit_cli(db, capsys, str(rental_two), "200.00")
 
     # Revenue: 375.00 across six charges, both splits summing back.
@@ -146,12 +167,18 @@ def test_money_reports_agree_to_the_cent(
     assert rows["CUST-2"]["balance_cents"] == 0
     assert rows["CUST-2"]["deposit_held_cents"] == 0
 
-    # The 200.00 was due 4 February; on 8 March it is 32 days past due.
+    # Aging at 8 March counts only movements up to then, and each
+    # charge ages from its own date when that is after the due date
+    # (case 9): the unpaid 75.00 of the 200.00 rental charge due
+    # 4 February is 32 days old, while the late, damage and cleaning
+    # charges recorded 5 February (125.00) are 30 whole days old.
     aging = ok(db, capsys, "report", "aging", "--as-of", "2026-03-08T09:00:00Z")
     assert [row["customer_code"] for row in aging["customers"]] == ["CUST-1"]
-    assert aging["customers"][0]["days_31_60_cents"] == 20_000
+    assert aging["customers"][0]["days_31_60_cents"] == 7_500
+    assert aging["customers"][0]["days_1_30_cents"] == 12_500
     assert aging["totals"]["balance_cents"] == 20_000
-    assert aging["totals"]["days_31_60_cents"] == 20_000
+    assert aging["totals"]["days_31_60_cents"] == 7_500
+    assert aging["totals"]["days_1_30_cents"] == 12_500
 
     # Custody: 700.00 taken, 400.00 refunded, 300.00 awaiting refund
     # since the 5 February return — 30 whole days on 8 March.
@@ -196,10 +223,7 @@ def test_money_reports_agree_to_the_cent(
     assert unrefunded["total_cents"] == 0
 
 
-def test_failed_inspection_drops_condition_score(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_failed_inspection_drops_condition_score(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     # Inspections are stamped when recorded, so judge condition from
     # tomorrow, when the failure is inside the trailing window.
@@ -250,35 +274,20 @@ def test_failed_inspection_drops_condition_score(
     assert listed["assets"] == []
 
 
-def test_booked_week_reads_as_trend_and_forecasts(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_booked_week_reads_as_trend_and_forecasts(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
 
     # Both assets confirmed for the whole week of Monday 23 February.
     for asset in ("GEN-1", "DRILL-1"):
         reservation = create_reservation_cli(
-            db,
-            capsys,
-            "CUST-1",
-            "2026-02-23T00:00:00Z",
-            "2026-03-02T00:00:00Z",
-            asset,
+            db, capsys, "CUST-1", "2026-02-23T00:00:00Z", "2026-03-02T00:00:00Z", asset
         )
         confirm_reservation_cli(db, capsys, str(reservation["id"]))
 
     # Utilization trend over two complete weeks: nothing, then the
     # whole fleet for the whole week — 100%, nothing idle.
     trend = ok(
-        db,
-        capsys,
-        "report",
-        "utilization-trend",
-        "--at",
-        "2026-03-02T00:00:00Z",
-        "--weeks",
-        "2",
+        db, capsys, "report", "utilization-trend", "--at", "2026-03-02T00:00:00Z", "--weeks", "2"
     )
     assert trend["totals"]["booked_seconds"] == 1_209_600
     assert trend["totals"]["capacity_seconds"] == 2_419_200
@@ -351,11 +360,7 @@ def test_booked_week_reads_as_trend_and_forecasts(
     )
     assert revenue_forecast["conversion"]["basis"] == "none"
     assert revenue_forecast["conversion"]["yield_percent"] is None
-    assert [week["forecast_cents"] for week in revenue_forecast["weeks"]] == [
-        0,
-        20_000,
-        0,
-    ]
+    assert [week["forecast_cents"] for week in revenue_forecast["weeks"]] == [0, 20000, 0]
     assert revenue_forecast["weeks"][2]["open_quoted_cents"] == 10_000
     assert revenue_forecast["weeks"][2]["expected_open_cents"] == 0
     assert revenue_forecast["totals"]["committed_cents"] == 20_000

@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import blank_month_fn as _blank_month_fn
@@ -26,7 +27,6 @@ from kitward.trend_support import cohort_month as _cohort_month
 from kitward.trend_support import grouped_cohort_head as _grouped_cohort_head
 from kitward.trend_support import grouped_rows as _grouped_rows
 
-STATUSES = ("draft", "confirmed", "fulfilled", "cancelled", "expired")
 LOST = ("cancelled", "expired")
 SHORT_NOTICE_SECONDS = 48 * 3600
 
@@ -42,10 +42,7 @@ blank_month = _blank_month_fn(
 
 
 def cohort(
-    store: Store,
-    starts: datetime,
-    ends: datetime,
-    month_index: dict[tuple[int, int], int],
+    store: Store, starts: datetime, ends: datetime, month_index: dict[tuple[int, int], int]
 ) -> dict[str, list[dict[str, Any]]]:
     """Cohort figures per asset-month, by reservation creation month."""
     rows = store.fetch_all(

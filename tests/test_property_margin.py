@@ -10,9 +10,12 @@ from typing import Any
 
 import pytest
 
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset, insert_category,
+from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, fraction_2dp as _round,
+    insert_asset, insert_category,
     insert_charge, insert_customer, insert_depot, insert_maintenance_order, insert_payment,
-    insert_returned_rental, raises_code)
+    insert_returned_rental, raises_code,
+    stamp as _stamp,
+)
 from kitward import margin_analysis
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -32,7 +35,6 @@ ASSETS = [("GEN-1", "NORTH", "POWER"), ("SAW-1", "SOUTH", "LIFT"), ("gen-2", "SO
     ("OLD-1", "EAST", "LIFT")]
 LINES = {1: [0], 2: [1], 3: [0, 1], 4: [], 5: [2, 3], 6: [3]}
 def _at(day: int, hour: int = 0) -> datetime: return BASE + timedelta(days=day, hours=hour)
-def _stamp(moment: datetime) -> str: return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 def _seed(store: Store) -> None:
     depots = {c: insert_depot(store, c, active=c != "EAST") for c in ("EAST", "NORTH", "SOUTH")}
     cats = {c: insert_category(store, c) for c in ("EMPTYCAT", "LIFT", "POWER")}
@@ -52,10 +54,6 @@ def _seed(store: Store) -> None:
     for cents, day in [*WRITEOFFS, (777777, 69)]:
         kind = "writeoff" if day != 69 else "payment"
         insert_payment(store, alpha, 1, kind, cents, _stamp(_at(day, 9)))
-def _round(value: Fraction) -> float:
-    scaled = value * 100
-    units = (abs(scaled.numerator) * 2 + scaled.denominator) // (2 * scaled.denominator)
-    return (-units if scaled < 0 else units) / 100
 def _pct(part: int, total: int) -> float | None:
     return None if total <= 0 else _round(Fraction(part * 100, total))
 def _change(current: int, prior: int) -> float | None:
@@ -169,9 +167,8 @@ def _check(report: dict[str, Any], start: datetime, end: datetime, target: int,
                 "operating_profit_cents", "writeoff_cents")
             assert all(sum(row[k] for row in rows) == report["totals"][k] for k in keys)
 def _refuses(store: Store, code: str, start: Any, end: Any, **kwargs: Any) -> None:
-    with raises_code(ValidationError, code) as caught:
+    with raises_code(ValidationError, code, short=True):
         _report(store, start, end, **kwargs)
-    assert len(str(caught.value)) < 300
 def test_seeded_sweep_exact_model(store: Store) -> None:
     _seed(store)
     rng, before = random.Random(20261227), audit_count(store)

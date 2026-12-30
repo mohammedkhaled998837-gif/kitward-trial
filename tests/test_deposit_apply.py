@@ -14,38 +14,23 @@ from typing import Any
 
 import pytest
 
-from conftest import (
-    at,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
-    insert_returned_rental,
-    raises_code,
-    stamp,
-)
+from conftest import raises_code, returned_rental_world
 from kitward import ledger, reports
 from kitward.errors import ConflictError
 from kitward.store import Store
 
 
+def _second_refund_refused(store: Store, amount_cents: int) -> None:
+    with raises_code(ConflictError, "deposit_exceeded") as caught:
+        ledger.refund_deposit(store, "tester", 1, amount_cents, method="cash")
+    assert "60.00" in str(caught.value)
+    assert "already applied to the balance" in str(caught.value)
+
+
 @pytest.fixture()
 def world(store: Store) -> dict[str, int]:
     """One returned rental (id 1) for CUST-1, 100.00 deposit held."""
-    depot_id = insert_depot(store, "NORTH")
-    category_id = insert_category(store, "POWER")
-    asset_id = insert_asset(store, "GEN-1", depot_id, category_id)
-    customer_id = insert_customer(store, "CUST-1")
-    insert_returned_rental(
-        store,
-        1,
-        customer_id,
-        [asset_id],
-        checked_out_at=stamp(at()),
-        due_at=stamp(at(days=2)),
-        deposit_held_cents=10_000,
-    )
-    return {"customer_id": customer_id, "rental_id": 1}
+    return returned_rental_world(store, deposit_held_cents=10_000)
 
 
 def test_apply_deposit_moves_held_and_balance_together(store: Store, world: dict[str, int]) -> None:
@@ -65,10 +50,7 @@ def test_apply_deposit_moves_held_and_balance_together(store: Store, world: dict
     assert statement["payments_cents"] == 8_000
 
     # The applied 60.00 cannot also be refunded.
-    with raises_code(ConflictError, "deposit_exceeded") as caught:
-        ledger.refund_deposit(store, "tester", 1, 6_000, method="cash")
-    assert "60.00" in str(caught.value)
-    assert "already applied to the balance" in str(caught.value)
+    _second_refund_refused(store, 6_000)
 
 
 def test_hand_recorded_deposit_payment_blocks_second_refund(
@@ -81,10 +63,7 @@ def test_hand_recorded_deposit_payment_blocks_second_refund(
     statement = ledger.rental_statement(store, 1)
     assert statement["deposit_applied_cents"] == 6_000
     assert statement["deposit_remaining_cents"] == 0
-    with raises_code(ConflictError, "deposit_exceeded") as caught:
-        ledger.refund_deposit(store, "tester", 1, 1, method="cash")
-    assert "60.00" in str(caught.value)
-    assert "already applied to the balance" in str(caught.value)
+    _second_refund_refused(store, 1)
     # Nothing was recorded by the refused refund.
     assert ledger.rental_statement(store, 1)["deposit_refunded_cents"] == 4_000
 
@@ -135,13 +114,7 @@ def test_applied_deposit_is_not_still_held_and_correction_frees_it(
     # Correcting the deposit payment puts the balance back up and
     # returns the 60.00 to refundable custody.
     ledger.record_payment(
-        store,
-        "tester",
-        "CUST-1",
-        6_000,
-        kind="refund",
-        rental_id=1,
-        note="payment correction",
+        store, "tester", "CUST-1", 6_000, kind="refund", rental_id=1, note="payment correction"
     )
     assert ledger.customer_balance_cents(store, "CUST-1") == 6_000
     statement = ledger.rental_statement(store, 1)
@@ -160,13 +133,7 @@ def test_correction_releases_linked_apply_but_not_later_apply(
     # Correcting an earlier cash payment releases nothing applied later.
     ledger.record_payment(store, "tester", "CUST-1", 2_000, rental_id=1, method="cash")
     ledger.record_payment(
-        store,
-        "tester",
-        "CUST-1",
-        2_000,
-        kind="refund",
-        rental_id=1,
-        note="payment correction",
+        store, "tester", "CUST-1", 2_000, kind="refund", rental_id=1, note="payment correction"
     )
     ledger.apply_deposit_to_balance(store, "tester", 1, 6_000)
     statement = ledger.rental_statement(store, 1)
@@ -174,13 +141,7 @@ def test_correction_releases_linked_apply_but_not_later_apply(
     assert statement["deposit_remaining_cents"] == 4_000
     # Correcting the linked apply frees it again.
     ledger.record_payment(
-        store,
-        "tester",
-        "CUST-1",
-        6_000,
-        kind="refund",
-        rental_id=1,
-        note="payment correction",
+        store, "tester", "CUST-1", 6_000, kind="refund", rental_id=1, note="payment correction"
     )
     statement = ledger.rental_statement(store, 1)
     assert statement["deposit_applied_cents"] == 0

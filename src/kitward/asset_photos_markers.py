@@ -15,6 +15,7 @@ from typing import Any
 
 from kitward import markers
 from kitward.errors import ValidationError
+from kitward.markers import asset_marker_rows
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 
@@ -84,17 +85,7 @@ def photos(store: Store, *, asset_id: int | None = None) -> list[dict[str, Any]]
     One set-based query for the whole register, so listing and the
     pair report always agree on what evidence exists.
     """
-    rows = store.fetch_all(
-        "SELECT al.id, al.actor, al.detail, al.created_at, al.entity_id AS asset_id, "
-        "a.code AS asset_code, a.name AS asset_name, a.status AS asset_status, "
-        "c.code AS category_code, d.code AS depot_code "
-        "FROM audit_log al JOIN assets a ON a.id = al.entity_id "
-        "JOIN categories c ON c.id = a.category_id "
-        "JOIN depots d ON d.id = a.depot_id "
-        "WHERE al.entity = 'asset' AND al.action = ? "
-        "AND (? IS NULL OR al.entity_id = ?) ORDER BY al.id",
-        (REGISTERED_ACTION, asset_id, asset_id),
-    )
+    rows = asset_marker_rows(store, (REGISTERED_ACTION,), asset_id)
     result: list[dict[str, Any]] = []
     for row in rows:
         parsed = parse_marker(row)

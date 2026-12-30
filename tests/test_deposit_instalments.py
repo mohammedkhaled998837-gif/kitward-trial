@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 
 from conftest import (
     START,
+    Capsys,
     at,
     cli_ok,
     confirm_ok,
     confirm_reservation_cli,
     create_reservation_cli,
+    raises_code,
     run_cli,
     run_cli_json,
     seed_cli,
@@ -46,9 +47,8 @@ def test_plan_defaults_to_reservation_deposit_and_splits_exactly(store: Store, a
     assert plan["deposit_held_cents"] == 0
     assert plan["remaining_before_checkout_cents"] == 50_000
     assert plan["status"] == "on_track"
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "deposit_plan_exists"):
         deposit_instalments.create_plan(store, actor, reservation_id, 2, START)
-    assert caught.value.code == "deposit_plan_exists"
 
 
 def test_payments_are_on_account_not_held_and_never_overpay(store: Store, actor: str) -> None:
@@ -66,9 +66,8 @@ def test_payments_are_on_account_not_held_and_never_overpay(store: Store, actor:
     assert status["status"] == "in_arrears"
     assert status["arrears_cents"] == 25_000 - 7_500
     assert ledger.customer_balance_cents(store, "CUST-1") == 0
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "exceeds_deposit_plan"):
         deposit_instalments.record_payment(store, actor, reservation_id, 42_501)
-    assert caught.value.code == "exceeds_deposit_plan"
     cairo = deposit_instalments.plan_status(
         store, reservation_id, as_of=START, timezone_name="Africa/Cairo"
     )
@@ -85,9 +84,8 @@ def test_checkout_blocked_until_plan_covered_then_converts_to_held(
         store, actor, reservation_id, 2, START - timedelta(days=7), interval_days=7
     )
     deposit_instalments.record_payment(store, actor, reservation_id, 30_000, method="cash")
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "deposit_instalments_outstanding") as caught:
         rentals.checkout(store, actor, reservation_id, START, deposit_held_cents=10_000)
-    assert caught.value.code == "deposit_instalments_outstanding"
     assert "100.00" in caught.value.message  # exact shortfall
     rental = rentals.checkout(store, actor, reservation_id, START, deposit_held_cents=20_000)
     assert rental["deposit_held_cents"] == 50_000
@@ -152,16 +150,13 @@ def test_no_plan_and_corrupt_plan_are_not_empty(store: Store, actor: str) -> Non
     deposit_instalments.create_plan(store, actor, reservation_id, 2, START)
     with store.transaction() as conn:
         conn.execute("UPDATE deposit_instalments SET amount_cents = 1 WHERE number = 1")
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "deposit_plan_read_failed", exit_status=2):
         deposit_instalments.plan_status(store, reservation_id)
-    assert caught.value.code == "deposit_plan_read_failed"
-    assert caught.value.exit_status == 2
     with pytest.raises(EnvironmentError_):
         rentals.checkout(store, actor, reservation_id, START, deposit_held_cents=50_000)
 
 
-def test_cli_deposit_plan_flow(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_deposit_plan_flow(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     draft = create_reservation_cli(
         db, capsys, "CUST-1", "2026-03-10T09:00:00+02:00", "2026-03-12T09:00:00+02:00", "DRILL-1"

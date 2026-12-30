@@ -2,33 +2,33 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_charge,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward import damage_analytics
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = "2026-01-01T00:00:00Z"
 END = "2026-04-01T00:00:00Z"
 
 
 def seed_world(store: Store) -> dict[str, int]:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     ids = {
         "GEN-1": insert_asset(store, "GEN-1", north, power),
         "GEN-2": insert_asset(store, "GEN-2", south, power),
@@ -98,9 +98,8 @@ def by_code(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
 
 def test_damage_report_exact(store: Store) -> None:
     seed_world(store)
-    before = audit_count(store)
-    report = damage_analytics.damage_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = damage_analytics.damage_report(store, START, END)
 
     totals = report["totals"]
     assert totals["inspections"] == 5
@@ -143,12 +142,7 @@ def test_damage_report_exact(store: Store) -> None:
     }
 
     assets = by_code(report["assets"], "asset_code")
-    assert [row["asset_code"] for row in report["assets"]] == [
-        "GEN-2",
-        "GEN-1",
-        "SAW-1",
-        "IDLE-1",
-    ]
+    assert [row["asset_code"] for row in report["assets"]] == ["GEN-2", "GEN-1", "SAW-1", "IDLE-1"]
     gen1 = assets["GEN-1"]
     assert gen1["rank"] == 2
     assert gen1["inspections"] == 3
@@ -204,15 +198,8 @@ def test_damage_report_exact(store: Store) -> None:
     assert months["2026-03"]["rentals_returned"] == 3
     assert sum(row["charge_net_cents"] for row in report["by_month"]) == 64777
 
-    assert [row["asset_code"] for row in report["repeat_assets"]] == [
-        "GEN-2",
-        "GEN-1",
-        "SAW-1",
-    ]
-    assert [row["customer_code"] for row in report["repeat_customers"]] == [
-        "CUST-1",
-        "CUST-2",
-    ]
+    assert [row["asset_code"] for row in report["repeat_assets"]] == ["GEN-2", "GEN-1", "SAW-1"]
+    assert [row["customer_code"] for row in report["repeat_customers"]] == ["CUST-1", "CUST-2"]
 
 
 def test_filters_and_limit(store: Store) -> None:
@@ -240,10 +227,10 @@ def test_single_asset_and_rows(store: Store) -> None:
     rows = damage_analytics.damage_rows(damage_analytics.damage_report(store, START, END))
     assert rows[0]["asset_code"] == "GEN-2"
     assert rows[0]["charge_net_cents"] == 35000
-    with raises_code(ValidationError, "bad_report"):
-        damage_analytics.damage_rows({"assets": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        damage_analytics.damage_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: damage_analytics.damage_rows({"assets": "nope"})),
+        ("bad_report", lambda: damage_analytics.damage_rows({})),
+    )
 
 
 def test_offset_equivalence_and_empty(store: Store) -> None:
@@ -263,14 +250,15 @@ def test_offset_equivalence_and_empty(store: Store) -> None:
 
 def test_validation_matrix(store: Store) -> None:
     seed_world(store)
-    with raises_code(ValidationError, "bad_window"):
-        damage_analytics.damage_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        damage_analytics.damage_report(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        damage_analytics.damage_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        damage_analytics.damage_report(store, datetime(2026, 1, 1), END)
+    assert_validation_refusals(
+        ("bad_window", lambda: damage_analytics.damage_report(store, END, START)),
+        ("bad_window", lambda: damage_analytics.damage_report(store, START, START)),
+        (
+            "bad_time",
+            lambda: damage_analytics.damage_report(store, "2026-01-01T00:00:00.500Z", END),
+        ),
+        ("bad_time", lambda: damage_analytics.damage_report(store, datetime(2026, 1, 1), END)),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         damage_analytics.damage_report(store, START, END, depot_code="EAST")
     with raises_code(NotFoundError, "category_not_found"):

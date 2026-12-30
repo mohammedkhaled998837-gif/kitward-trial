@@ -2,18 +2,16 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_kit, raises_code, run_cli_json, seed_cli)
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
+from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_kit, raises_code, run_cli_json, seed_cli,
+    UTC, stamp,
+    ymd_h as D,
+    unchanged, round_half_away as rnd, percent_2dp as pct, fraction_2dp as two,
+)
 from kitward import kit_profitability as kp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to whole, halves away from zero
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-def pct(part, total): return None if total <= 0 else rnd(Fraction(part * 10000, total)) / 100
-def two(fr): return rnd(fr * 100) / 100
+KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 # code, depot, category, status, daily rate, replacement
 ASSETS = [("GEN-1", "NORTH", "POWER", "available", 10001, 900001), ("GEN-2", "SOUTH", "POWER", "available", 8000, 600000), ("DRILL-1", "NORTH", "HAND", "available", 4000, 120001), ("SAW-1", "SOUTH", "HAND", "retired", 5000, 0),
     ("PUMP-1", "EAST", "POWER", "lost", 6000, 333333), ("MIX-1", "NORTH", "HAND", "maintenance", 7000, 1), ("LOOSE-1", "SOUTH", "POWER", "available", 9000, 500000)]
@@ -105,22 +103,24 @@ def model(start, end, life=10, kit_code=None, limit=None):
         "window_gross_cents": win_gross, "window_credits_cents": win_credits, "window_net_revenue_cents": win_gross - win_credits, "window_writeoff_cents": win_writeoff, "unattributed_net_cents": unattributed})
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": seconds, "life_years": life, "kits": ordered[:limit] if limit is not None else ordered, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys(("profitable", "loss_making", "break_even", "empty", "truncated", "filtered", "unattributed", "writeoff", "never_whole", "unrentable", "no_revenue", "payback", "no_payback"), 0)
-    fixed = [(D(2026, 2, 1, 0), D(2026, 4, 1, 0)), (D(2026, 1, 1, 0), D(2026, 2, 1, 0)), (D(2025, 12, 1, 0), D(2026, 5, 1, 0)), (D(2026, 3, 1, 0), D(2026, 3, 2, 0)), (D(2024, 1, 1, 0), D(2024, 4, 1, 0))]
-    cases = [(s, e, life, kit, lim) for s, e in fixed for life, kit, lim in ((10, None, None), (1, "KIT-A", 1), (100, "KIT-EMPTY", 1000))]
-    for _ in range(160):
-        start = D(2025, 10, 1, 0) + timedelta(days=rng.randrange(0, 240), hours=rng.randrange(0, 24))
-        cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365))), rng.choice((1, 5, 10, 100)), rng.choice((None, None, "KIT-C", "KIT-Z")), rng.choice((None, 1, 2, 1000))))
-    for start, end, life, kit, limit in cases:
-        got = kp.kit_profitability_report(store, stamp(start), stamp(end), life_years=life, kit_code=kit, limit=limit)
-        assert got == model(start, end, life, kit, limit); full = model(start, end, life, kit)
-        for entry in full["kits"]:
-            seen[entry["band"]] += 1; seen["writeoff"] += "writeoff_present" in entry["flags"]; seen["never_whole"] += "never_hired_whole" in entry["flags"]
-            seen["unrentable"] += entry["has_unrentable_component"]; seen["no_revenue"] += "no_revenue" in entry["flags"]; seen["payback"] += entry["payback_years"] is not None
-            seen["no_payback"] += entry["payback_years"] is None and not entry["empty"]
-        seen["truncated"] += limit is not None and len(got["kits"]) < len(full["kits"]); seen["filtered"] += kit is not None; seen["unattributed"] += full["totals"]["unattributed_net_cents"] != 0
-    assert audit_count(store) == before; assert all(seen[k] >= 3 for k in seen), seen
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys(("profitable", "loss_making", "break_even", "empty", "truncated", "filtered", "unattributed", "writeoff", "never_whole", "unrentable", "no_revenue", "payback", "no_payback"), 0)
+        fixed = [(D(2026, 2, 1, 0), D(2026, 4, 1, 0)), (D(2026, 1, 1, 0), D(2026, 2, 1, 0)), (D(2025, 12, 1, 0), D(2026, 5, 1, 0)), (D(2026, 3, 1, 0), D(2026, 3, 2, 0)), (D(2024, 1, 1, 0), D(2024, 4, 1, 0))]
+        cases = [(s, e, life, kit, lim) for s, e in fixed for life, kit, lim in ((10, None, None), (1, "KIT-A", 1), (100, "KIT-EMPTY", 1000))]
+        for _ in range(160):
+            start = D(2025, 10, 1, 0) + timedelta(days=rng.randrange(0, 240), hours=rng.randrange(0, 24))
+            cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365))), rng.choice((1, 5, 10, 100)), rng.choice((None, None, "KIT-C", "KIT-Z")), rng.choice((None, 1, 2, 1000))))
+        for start, end, life, kit, limit in cases:
+            got = kp.kit_profitability_report(store, stamp(start), stamp(end), life_years=life, kit_code=kit, limit=limit)
+            assert got == model(start, end, life, kit, limit); full = model(start, end, life, kit)
+            for entry in full["kits"]:
+                seen[entry["band"]] += 1; seen["writeoff"] += "writeoff_present" in entry["flags"]; seen["never_whole"] += "never_hired_whole" in entry["flags"]
+                seen["unrentable"] += entry["has_unrentable_component"]; seen["no_revenue"] += "no_revenue" in entry["flags"]; seen["payback"] += entry["payback_years"] is not None
+                seen["no_payback"] += entry["payback_years"] is None and not entry["empty"]
+            seen["truncated"] += limit is not None and len(got["kits"]) < len(full["kits"]); seen["filtered"] += kit is not None; seen["unattributed"] += full["totals"]["unattributed_net_cents"] != 0
+    assert all(seen[k] >= 3 for k in seen), seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = kp.kit_profitability_report(store, "2026-02-01T00:00:00Z", "2026-04-01T00:00:00Z")
     assert empty["kits"] == [] and empty["totals"]["kit_count"] == 0 and empty["totals"]["margin_percent"] is None and empty["totals"]["window_net_revenue_cents"] == 0
@@ -152,10 +152,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     with raises_code(ValidationError, "bad_window"): kp.kit_profitability_report(store, stamp(start), stamp(start + timedelta(days=3660, seconds=1)))
     for bad in ("2026-02-01T00:00:00.500Z", "2026-02-01T00:00:00", "2026-02-01", "", "x" * 5000, 20260201, datetime(2026, 2, 1), datetime(2026, 2, 1, tzinfo=OffsetlessTz()), datetime(2026, 2, 1, 0, 0, 0, 500000, tzinfo=UTC)):
         for args in ((bad, stamp(end)), (stamp(start), bad)):
-            with raises_code(ValidationError, "bad_time") as caught: kp.kit_profitability_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); store = Store.open(db)
+            with raises_code(ValidationError, "bad_time", short=True): kp.kit_profitability_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); store = Store.open(db)
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     kit = store.connection.execute("INSERT INTO kits(code, name, created_at) VALUES ('KIT-CLI', 'Kit KIT-CLI', '2026-01-01T00:00:00Z')").lastrowid
     store.connection.execute("INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit, asset))

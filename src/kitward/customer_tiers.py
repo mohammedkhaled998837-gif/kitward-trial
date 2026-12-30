@@ -50,14 +50,10 @@ from kitward.errors import NotFoundError
 from kitward.reports import Instant
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.validation import require_code, require_int
+from kitward.trend_support import single_entry
+from kitward.validation import require_int
 
-__all__ = [
-    "customer_tier",
-    "tier_report",
-    "tier_rows",
-    "validate_tiers",
-]
+__all__ = ["customer_tier", "tier_report", "tier_rows", "validate_tiers"]
 
 
 def _history(store: Store, as_of_text: str) -> list[dict[str, Any]]:
@@ -143,10 +139,7 @@ def tier_report(
     each still needs.
     """
     threshold = require_int(
-        upgrade_threshold_percent,
-        field="upgrade_threshold_percent",
-        minimum=1,
-        maximum=100,
+        upgrade_threshold_percent, field="upgrade_threshold_percent", minimum=1, maximum=100
     )
     ladder = validate_tiers(tiers)["tiers"]
     # stored_moment, not the reports helper: fractional seconds and a
@@ -218,16 +211,20 @@ def customer_tier(
 
     A mistyped code must not read as an untiered customer with no
     history, so it is ``customer_not_found`` rather than an empty
-    placement.
-    """
-    code = require_code(customer_code, field="customer code")
-    report = tier_report(
-        store, tiers, as_of=as_of, upgrade_threshold_percent=upgrade_threshold_percent
+    placement."""
+    return single_entry(
+        customer_code,
+        field="customer code",
+        report=lambda: tier_report(
+            store, tiers, as_of=as_of, upgrade_threshold_percent=upgrade_threshold_percent
+        ),
+        list_key="customers",
+        code_key="customer_code",
+        header=("as_of",),
+        missing=lambda code: NotFoundError(
+            f"customer {code!r} does not exist", code="customer_not_found"
+        ),
     )
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {"as_of": report["as_of"], **row}
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
 
 
 tier_rows = _customer_rows_fn(

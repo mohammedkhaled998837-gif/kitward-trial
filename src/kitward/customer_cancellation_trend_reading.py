@@ -13,19 +13,11 @@ from typing import Any
 from kitward.scoped_trend_support import maybe_rounded as maybe
 from kitward.scoped_trend_support import pooled_rate as pooled_rate
 from kitward.scoped_trend_support import pooled_rate_trend_fn, rate_direction_fn, rate_reason_tail
+from kitward.trend_support import IMPROVING_DIRECTIONS
 
 __all__ = ["DIRECTIONS", "direction", "maybe", "pooled_rate", "reasons", "trend"]
 
-DIRECTIONS = (
-    "strong_worsening",
-    "worsening",
-    "stable",
-    "improving",
-    "strong_improving",
-    "insufficient_data",
-    "no_cancellations",
-    "no_bookings",
-)
+DIRECTIONS = (*IMPROVING_DIRECTIONS, "no_cancellations", "no_bookings")
 
 
 direction = rate_direction_fn("no_bookings", "no_cancellations")

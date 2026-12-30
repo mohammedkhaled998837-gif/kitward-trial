@@ -2,68 +2,53 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import (
     INVOICE_TREND_MONEY_KEYS,
+    assert_direction_counts,
+    assert_invoice_partial_offset_empty_credit,
     assert_invoice_trend_validation,
     assert_payment_totals_reconcile,
-    audit_count,
+    assert_trend_rows_refuse_foreign,
     by_code,
-    credit_only_invoice_entry,
-    empty_trend_report,
+    entry_codes,
     hire_in_month,
-    insert_asset,
-    insert_category,
     insert_charge,
-    insert_customer,
-    insert_depot,
-    insert_kit,
     insert_payment,
     month_field,
     raises_code,
+    read_only,
+    seed_kit_trend_registry,
     seed_monthly_invoice_hires,
 )
-from kitward.errors import NotFoundError, ValidationError
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
+from kitward.errors import NotFoundError
 from kitward.kit_invoice_trend import (
     kit_invoice_trend,
     kit_invoice_trend_report,
     kit_invoice_trend_rows,
 )
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, tool, status="retired")
-    loose = insert_asset(store, "LOOSE-1", south, tool)
-    insert_kit(store, "POWER-KIT", [gen, drill])
-    insert_kit(store, "GEN-KIT", [gen])
-    insert_kit(store, "SAW-KIT", [saw])
-    insert_kit(store, "EMPTY-KIT", [])
+    _power, customer, gen, drill, saw, loose = seed_kit_trend_registry(
+        store,
+        depots=("NORTH", "SOUTH"),
+        drill_category="POWER",
+        saw_depot="SOUTH",
+        loose_depot="SOUTH",
+    )
 
     # Whole POWER-KIT hires: totals grow 22k -> 88k at 10% tax, April short.
     seed_monthly_invoice_hires(
-        store,
-        customer,
-        [gen, drill],
-        1,
-        (20000, 40000, 60000, 80000),
-        held=10000,
-        shortfall=4000,
+        store, customer, [gen, drill], 1, (20000, 40000, 60000, 80000), held=10000, shortfall=4000
     )
     insert_payment(store, customer, 1, "refund", 5000, "2026-01-12T09:00:00Z", "deposit refund")
 
@@ -92,11 +77,10 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = kit_invoice_trend_report(world, START, END, tax_percent=10)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = kit_invoice_trend_report(world, START, END, tax_percent=10)
     assert report["tax_percent"] == 10
-    assert month_field(report["kits"], "kit_code") == [
+    assert entry_codes(report, "kits", "kit_code") == [
         "POWER-KIT",
         "GEN-KIT",
         "SAW-KIT",
@@ -115,12 +99,7 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert month_field(power["months"], "invoice_count") == [3, 2, 2, 2]
     assert month_field(power["months"], "whole_invoice_count") == [1, 1, 1, 1]
     assert month_field(power["months"], "partial_invoice_count") == [1, 0, 0, 0]
-    assert month_field(power["months"], "cumulative_total_cents") == [
-        33001,
-        77001,
-        143001,
-        231001,
-    ]
+    assert month_field(power["months"], "cumulative_total_cents") == [33001, 77001, 143001, 231001]
     assert power["subtotal_cents"] == 210001
     assert power["tax_cents"] == 21000
     assert power["total_cents"] == 231001
@@ -191,12 +170,7 @@ def test_fleet_months_and_reconciliation(world: Store) -> None:
     assert_payment_totals_reconcile(
         totals, "distinct_", "unkitted_", "unattributed_", keys=INVOICE_TREND_MONEY_KEYS
     )
-    assert totals["direction_counts"] == {
-        "growing": 2,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 1,
-    }
+    assert_direction_counts(totals, growing=2, stable=0, declining=1, insufficient_data=1)
     untaxed = kit_invoice_trend_report(world, START, END)
     assert untaxed["totals"]["tax_cents"] == 0
     assert untaxed["totals"]["window_total_cents"] == 318778
@@ -210,14 +184,22 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     with raises_code(NotFoundError, "kit_not_found"):
         kit_invoice_trend_report(world, START, END, kit_code="NOPE-KIT")
 
-    limited = kit_invoice_trend_report(world, START, END, tax_percent=10, limit=2)
-    assert month_field(limited["kits"], "kit_code") == ["POWER-KIT", "GEN-KIT"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["total_cents"] == 462002
+    assert_trend_limited(
+        kit_invoice_trend_report,
+        world,
+        START,
+        END,
+        "kits",
+        "kit_code",
+        ["POWER-KIT", "GEN-KIT"],
+        tax_percent=10,
+        limit=2,
+        totals={"total_cents": 462002},
+    )
 
-    single = kit_invoice_trend(world, "GEN-KIT", START, END, tax_percent=10)
-    assert single["kit"]["kit_code"] == "GEN-KIT"
-    assert single["kit"]["rank"] == 2
+    single = assert_trend_single(
+        kit_invoice_trend, world, "GEN-KIT", START, END, "kit", "kit_code", 2, tax_percent=10
+    )
     assert single["tax_percent"] == 10
 
     rows = kit_invoice_trend_rows(kit_invoice_trend_report(world, START, END, tax_percent=10))
@@ -227,37 +209,23 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["total_cents"] == 33001
     assert sum(r["total_cents"] for r in rows) == 462002
     assert sum(r["balance_due_cents"] for r in rows) == 6000
-    with raises_code(ValidationError, "bad_report"):
-        kit_invoice_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_invoice_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_invoice_trend_rows, "kits", "kit_code", "X")
 
 
 def test_partial_months_offset_empty_and_credit(tmp_path: Path, world: Store) -> None:
-    partial = kit_invoice_trend_report(
-        world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z", tax_percent=10
-    )
-    assert month_field(partial["months"], "complete") == [False, False]
     # January returns on the 10th fall before the window; February's count.
-    assert partial["totals"]["window_total_cents"] == 86655
-    assert partial["totals"]["window_invoice_count"] == 4
-    offset = kit_invoice_trend_report(
-        world, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00", tax_percent=10
+    assert_invoice_partial_offset_empty_credit(
+        tmp_path,
+        world,
+        kit_invoice_trend_report,
+        START,
+        END,
+        "kits",
+        partial_total=86655,
+        partial_count=4,
+        offset_total=350656,
+        kit_code="GEN-KIT",
     )
-    assert offset["totals"]["window_total_cents"] == 350656
-
-    empty = empty_trend_report(tmp_path, kit_invoice_trend_report, START, END, tax_percent=10)
-    assert empty["kits"] == []
-    assert empty["totals"]["total_cents"] == 0
-    # A credit-only hire owes no tax and is owed no tax credit.
-    entry = credit_only_invoice_entry(
-        tmp_path, kit_invoice_trend_report, START, END, "kits", kit_code="GEN-KIT"
-    )
-    assert entry["subtotal_cents"] == -5000
-    assert entry["tax_cents"] == 0
-    assert entry["total_cents"] == -5000
-    assert entry["balance_due_cents"] == -5000
-    assert entry["reasons"] == ["single_active_month", "overpaid", "credits_present"]
 
 
 def test_validation(world: Store) -> None:

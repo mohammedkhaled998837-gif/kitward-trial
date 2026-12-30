@@ -9,12 +9,11 @@ live in kitward.cli_parser_reports3.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
 
 from kitward.cli_parser_reports2_tail import register_report2_tail
-from kitward.cli_parser_support import add_report_pair
+from kitward.cli_parser_support import SubParsers, add_report_pair
 
 _Option = str | tuple[str, int | None] | tuple[str, int | None, str]
 
@@ -128,11 +127,7 @@ _REPORTS: tuple[tuple[tuple[str, str], tuple[_Option, ...]], ...] = (
 )
 
 
-def register_report2(
-    report: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _instant: Callable[[str], datetime],
-) -> None:
+def register_report2(report: SubParsers, *, _instant: Callable[[str], datetime]) -> None:
     for names, options in _REPORTS:
         add_report_pair(report, names, _instant, *options)
     register_report2_tail(report, _instant=_instant)

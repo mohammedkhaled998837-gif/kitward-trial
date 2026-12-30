@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
-from conftest import CREATED, raises_code, seed_fleet, set_asset_status, stamp
+from conftest import (
+    OffsetlessTz,
+    assert_month_fields,
+    assert_trend_rows_refuse_foreign,
+    raises_code,
+    seed_fleet,
+    set_asset_status,
+)
+from conftest import explicit_kit_reservation_row as _reservation
 from kitward import kit_utilization_trend
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -14,27 +22,6 @@ WEEK = 7 * DAY
 # Monday 2026-02-02 00:00 UTC; four complete weeks end 2026-03-02.
 FIRST = datetime(2026, 2, 2, tzinfo=timezone.utc)
 AS_OF = FIRST + timedelta(days=30)  # Wednesday of the following week
-
-
-def _reservation(
-    store: Store,
-    reservation_id: int,
-    asset_ids: list[int],
-    starts: datetime,
-    ends: datetime,
-    status: str = "confirmed",
-) -> None:
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (reservation_id, stamp(starts), stamp(ends), status, CREATED),
-        )
-        conn.executemany(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            [(reservation_id, asset_id) for asset_id in asset_ids],
-        )
 
 
 def _seed_world(store: Store) -> None:
@@ -73,12 +60,7 @@ def test_exact_weekly_trend_and_slopes(store: Store) -> None:
         6 * DAY,
         8 * DAY,
     ]
-    assert [week["utilization_percent"] for week in kit_a["weeks"]] == [
-        14.29,
-        28.57,
-        42.86,
-        57.14,
-    ]
+    assert [week["utilization_percent"] for week in kit_a["weeks"]] == [14.29, 28.57, 42.86, 57.14]
     assert [week["delta_percentage_points"] for week in kit_a["weeks"]] == [
         None,
         14.29,
@@ -93,19 +75,9 @@ def test_exact_weekly_trend_and_slopes(store: Store) -> None:
         3 * DAY,
         4 * DAY,
     ]
-    assert [week["whole_kit_percent"] for week in kit_a["weeks"]] == [
-        14.29,
-        28.57,
-        42.86,
-        57.14,
-    ]
+    assert [week["whole_kit_percent"] for week in kit_a["weeks"]] == [14.29, 28.57, 42.86, 57.14]
     assert all(week["partial_seconds"] == 0 for week in kit_a["weeks"])
-    assert [week["idle_seconds"] for week in kit_a["weeks"]] == [
-        6 * DAY,
-        5 * DAY,
-        4 * DAY,
-        3 * DAY,
-    ]
+    assert [week["idle_seconds"] for week in kit_a["weeks"]] == [6 * DAY, 5 * DAY, 4 * DAY, 3 * DAY]
     for week in kit_a["weeks"]:
         assert week["whole_kit_seconds"] + week["partial_seconds"] + week["idle_seconds"] == WEEK
     assert [week["whole_kit_reservations"] for week in kit_a["weeks"]] == [1, 1, 1, 1]
@@ -136,12 +108,7 @@ def test_exact_weekly_trend_and_slopes(store: Store) -> None:
         3 * DAY,
         4 * DAY,
     ]
-    assert [week["utilization_percent"] for week in kit_b["weeks"]] == [
-        7.14,
-        14.29,
-        21.43,
-        28.57,
-    ]
+    assert [week["utilization_percent"] for week in kit_b["weeks"]] == [7.14, 14.29, 21.43, 28.57]
     assert kit_b["whole_kit_seconds"] == 0
     assert kit_b["partial_seconds"] == 10 * DAY
     assert kit_b["utilization_percent"] == 17.86
@@ -162,12 +129,7 @@ def test_exact_weekly_trend_and_slopes(store: Store) -> None:
     assert all(week["utilization_percent"] is None for week in empty["weeks"])
 
     fleet = report["fleet_weeks"]
-    assert [week["component_booked_seconds"] for week in fleet] == [
-        3 * DAY,
-        6 * DAY,
-        9 * DAY,
-        12 * DAY,
-    ]
+    assert_month_fields(fleet, component_booked_seconds=[3 * DAY, 6 * DAY, 9 * DAY, 12 * DAY])
     assert [week["utilization_percent"] for week in fleet] == [10.71, 21.43, 32.14, 42.86]
     assert [week["active_kits"] for week in fleet] == [2, 2, 2, 2]
 
@@ -268,10 +230,9 @@ def test_filter_limit_single_and_rows(store: Store) -> None:
         "partial_reservations": 0,
     }
     assert [row["kit_code"] for row in rows] == ["KIT-A"] * 4 + ["KIT-B"] * 4 + ["KIT-EMPTY"] * 4
-    with raises_code(ValidationError, "bad_report"):
-        kit_utilization_trend.kit_utilization_trend_rows({"kits": [{"kit_code": "KIT-A"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_utilization_trend.kit_utilization_trend_rows({})
+    assert_trend_rows_refuse_foreign(
+        kit_utilization_trend.kit_utilization_trend_rows, "kits", "kit_code", "KIT-A"
+    )
 
 
 def test_single_week_retired_and_offset_equivalence(store: Store) -> None:
@@ -317,26 +278,13 @@ def test_empty_store_and_read_only(store: Store) -> None:
     assert before == after
 
 
-class _Offsetless(tzinfo):
-    """A tzinfo whose offset is unknown: naive in effect."""
-
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-
 def test_validation_matrix(store: Store) -> None:
     seed_fleet(store, kits=True)
     with raises_code(ValidationError, "bad_time"):
         kit_utilization_trend.kit_utilization_trend_report(store, as_of=datetime(2026, 3, 4))
     with raises_code(ValidationError, "bad_time"):
         kit_utilization_trend.kit_utilization_trend_report(
-            store, as_of=datetime(2026, 3, 4, tzinfo=_Offsetless())
+            store, as_of=datetime(2026, 3, 4, tzinfo=OffsetlessTz())
         )
     with raises_code(ValidationError, "bad_time"):
         kit_utilization_trend.kit_utilization_trend_report(store, as_of="2026-03-04T00:00:00.500Z")

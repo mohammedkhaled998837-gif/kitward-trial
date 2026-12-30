@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
     audit_count,
     ensure_depot_category,
     insert_asset,
@@ -18,8 +20,6 @@ from conftest import (
 from kitward import price_history, price_optimization
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-UTC = timezone.utc
 
 
 def _hire(
@@ -221,10 +221,7 @@ def elasticity_world(store: Store) -> Store:
 
 def test_modelled_suggestions_are_exact(elasticity_world: Store) -> None:
     report = price_optimization.price_optimization_report(
-        elasticity_world,
-        window_days=28,
-        elasticity_window_days=28,
-        as_of="2026-03-29T00:00:00Z",
+        elasticity_world, window_days=28, elasticity_window_days=28, as_of="2026-03-29T00:00:00Z"
     )
     assert [e["asset_code"] for e in report["assets"]] == ["DRILL-1", "GEN-1", "SAW-1"]
     entries = _by_code(report)
@@ -348,10 +345,7 @@ def test_perverse_and_zero_demand_elasticity(store: Store) -> None:
     assert gone_entry["action"] == "decrease"
     assert gone_entry["suggested_change_percent"] == -20
     assert gone_entry["suggested_daily_rate_cents"] == 10000
-    assert gone_entry["reasons"] == [
-        "elasticity_cannot_price_zero_demand",
-        "no_bookings_in_window",
-    ]
+    assert gone_entry["reasons"] == ["elasticity_cannot_price_zero_demand", "no_bookings_in_window"]
 
 
 def test_empty_store_and_validation(store: Store) -> None:
@@ -386,9 +380,14 @@ def test_empty_store_and_validation(store: Store) -> None:
         price_optimization.price_optimization_report(store, depot_code="NOPE")
     with raises_code(NotFoundError, "category_not_found"):
         price_optimization.price_optimization_report(store, category_code="NOPE")
-    with raises_code(ValidationError, "bad_code"):
-        price_optimization.price_optimization_report(store, depot_code="bad code!")
-    with raises_code(ValidationError, "bad_report"):
-        price_optimization.price_optimization_rows({})
-    with raises_code(ValidationError, "bad_report"):
-        price_optimization.price_optimization_rows({"assets": [{"asset_code": "X-1"}]})
+    assert_validation_refusals(
+        (
+            "bad_code",
+            lambda: price_optimization.price_optimization_report(store, depot_code="bad code!"),
+        ),
+        ("bad_report", lambda: price_optimization.price_optimization_rows({})),
+        (
+            "bad_report",
+            lambda: price_optimization.price_optimization_rows({"assets": [{"asset_code": "X-1"}]}),
+        ),
+    )

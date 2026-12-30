@@ -30,9 +30,8 @@ from kitward import depreciation
 from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import aware_instant, format_instant, require_window
+from kitward.trend_support import Instant as Instant
 from kitward.validation import require_int
-
-Instant = datetime | str
 
 MAX_STEP_DAYS = 3650
 MAX_POINTS = 1000
@@ -55,8 +54,7 @@ def _sample_points(start: datetime, end: datetime, step_days: int) -> list[datet
         points.append(cursor)
         if len(points) > MAX_POINTS:
             raise ValidationError(
-                f"series would exceed {MAX_POINTS} points; widen step_days",
-                code="bad_window",
+                f"series would exceed {MAX_POINTS} points; widen step_days", code="bad_window"
             )
     points.append(end)
     return points

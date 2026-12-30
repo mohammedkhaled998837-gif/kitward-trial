@@ -14,12 +14,12 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import structlog
 
-UTC = timezone.utc
+from kitward.timeparse import UTC as UTC
 
 ROOT_LOGGER = "kitward"
 BASE_FIELDS = frozenset({"timestamp", "level", "logger", "message", "event"})

@@ -4,7 +4,7 @@
 from __future__ import annotations  # noqa: I001
 import random
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -14,19 +14,17 @@ from conftest import (
     BrokenTz, OffsetlessTz, WideTz, insert_asset, insert_category, insert_charge,
     insert_customer, insert_depot, insert_reservation, insert_returned_rental,
     raises_code, run_cli_json,
+    UTC, audit_count as _audit, stamp,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.seasonality import seasonality_report, seasonality_rows
 from kitward.store import Store
-UTC = timezone.utc
 DAY = 86400
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 def dt(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 def rounded(value: Fraction) -> float:
     quotient = Decimal(value.numerator) / Decimal(value.denominator)
     return float(quotient.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
@@ -180,10 +178,6 @@ def _model(starts: datetime, ends: datetime, category: str | None = None,
             "totals": {"booked_seconds": total_booked, "revenue_cents": total_revenue,
                        "booked_seconds_per_day": rounded(Fraction(total_booked * DAY, window)),
                        "revenue_cents_per_day": rounded(Fraction(total_revenue * DAY, window))}}
-def _audit(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 def test_seeded_sweep_exact_model(store: Store) -> None:
     _seed(store)
     audit = _audit(store)
@@ -275,9 +269,8 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
         ((start, end), {"depot_code": "bad code"}, "bad_code", None),
     ]
     for bounds, filters, code, field in cases:
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, code) as caught:
             seasonality_report(store, bounds[0], bounds[1], **filters)  # type: ignore[arg-type]
-        assert caught.value.code == code, (bounds, filters)
         assert len(str(caught.value)) < 300
         if field is not None:
             assert field in str(caught.value)

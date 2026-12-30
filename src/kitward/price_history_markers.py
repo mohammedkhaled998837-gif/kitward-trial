@@ -13,8 +13,8 @@ import json
 from datetime import datetime
 from typing import Any
 
+from kitward import markers
 from kitward.errors import StateError, ValidationError
-from kitward.markers import stored_moment
 from kitward.store import Store
 from kitward.timeparse import format_instant
 
@@ -27,27 +27,15 @@ DETAIL_KEYS = frozenset(
 
 
 def instant(value: datetime | str, *, field: str) -> datetime:
-    """An aware instant at second precision, from a datetime or ISO text.
-
-    Fractional seconds are refused rather than truncated: stored
-    instants have second precision, and silently moving a change to a
-    neighbouring second could put it on the wrong side of a booking.
-    An offset-less tzinfo is naive in effect and a broken or full-day
-    offset is no offset at all; both refuse typed via the shared
-    marker helper, and the refused value is never rendered, so a huge
-    garbage instant cannot produce a huge message.
-    """
-    if value is None:
-        # stored_moment would default to now; a missing instant here is
-        # a refusal (an unreadable marker), never "today".
-        raise ValidationError(
-            f"{field} must be an aware datetime or ISO-8601 text", code="bad_time"
-        )
-    if isinstance(value, str) and len(value.strip()) > 64:
-        # No ISO-8601 instant is this long; refuse before the parser
-        # can embed the whole refused text in its message.
-        raise ValidationError(f"{field} is not an ISO-8601 instant", code="bad_time")
-    return stored_moment(value, field=field)
+    """An aware instant at second precision, from a datetime or ISO text."""
+    result = markers.checked_moment(
+        value,
+        field=field,
+        none_message=f"{field} must be an aware datetime or ISO-8601 text",
+        long_text_message=f"{field} is not an ISO-8601 instant",
+    )
+    assert result is not None  # a missing instant is a refusal, never today
+    return result
 
 
 def parse_marker(row: dict[str, Any], asset_code: str) -> dict[str, Any]:

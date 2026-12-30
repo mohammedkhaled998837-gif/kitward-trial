@@ -8,37 +8,29 @@ proposal report is assembled from. Nothing here writes.
 
 from __future__ import annotations
 
-import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from kitward.blocks import BLOCKING_BOOKINGS, BLOCKING_MAINTENANCE, BLOCKING_TRANSFERS
 from kitward.errors import NotFoundError, ValidationError
+from kitward.maintenance_forecast_support import checked_instant as _checked_instant_or_now
 from kitward.store import Store
+from kitward.timeparse import _FRACTIONAL as _FRACTIONAL
+from kitward.timeparse import UTC as UTC
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
+from kitward.validation import MAX_ID as _SIGNED_64_MAX
 from kitward.validation import require_int
-
-UTC = timezone.utc
-Instant = datetime | str
 
 MAX_DURATION_HOURS = 24 * 31
 MAX_BUFFER_HOURS = 24 * 7
 MAX_PROPOSALS = 20
-_SIGNED_64_MAX = 2**63 - 1
-_FRACTIONAL = re.compile(r"\.\d")
 
 
 def checked_instant(value: Instant, *, field: str) -> datetime:
-    if isinstance(value, str):
-        if _FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return parse_instant(value, field=field)
-    if not isinstance(value, datetime) or value.tzinfo is None:
+    if value is None:
         raise ValidationError(f"{field} must be a timezone-aware datetime", code="bad_time")
-    if value.microsecond:
-        # Stored instants have second precision; never truncate silently.
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    return value.astimezone(UTC)
+    return _checked_instant_or_now(value, field=field)
 
 
 def checked_buffer(buffer_hours: int) -> timedelta:
@@ -53,8 +45,7 @@ def checked_workday(
 ) -> tuple[int, int] | None:
     if (workday_start_hour is None) != (workday_end_hour is None):
         raise ValidationError(
-            "workday_start_hour and workday_end_hour must be given together",
-            code="bad_workday",
+            "workday_start_hour and workday_end_hour must be given together", code="bad_workday"
         )
     if workday_start_hour is None or workday_end_hour is None:
         return None
@@ -82,19 +73,13 @@ def checked_exclusion(
         )
     if int(row["asset_id"]) != int(asset["id"]):
         raise ValidationError(
-            f"maintenance order {order_id} belongs to another asset",
-            code="exclude_mismatch",
+            f"maintenance order {order_id} belongs to another asset", code="exclude_mismatch"
         )
     return order_id
 
 
 def holds(
-    store: Store,
-    asset_id: int,
-    start: datetime,
-    end: datetime,
-    *,
-    exclude_order_id: int | None,
+    store: Store, asset_id: int, start: datetime, end: datetime, *, exclude_order_id: int | None
 ) -> list[dict[str, Any]]:
     """Every live hold overlapping ``[start, end)``, unclipped, one query."""
     start_text, end_text = format_instant(start), format_instant(end)
@@ -210,10 +195,7 @@ def earliest_fit(
 
 
 def free_gaps(
-    hold_list: list[dict[str, Any]],
-    earliest: datetime,
-    latest: datetime,
-    buffer: timedelta,
+    hold_list: list[dict[str, Any]], earliest: datetime, latest: datetime, buffer: timedelta
 ) -> list[tuple[datetime, datetime]]:
     """Free intervals inside the horizon, holds expanded by the buffer."""
     gaps: list[tuple[datetime, datetime]] = []

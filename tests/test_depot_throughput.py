@@ -2,51 +2,33 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import timedelta
 
 import pytest
 
 from conftest import (
     START,
+    assert_depot_rows,
+    assert_depot_window_validation,
+    assert_offset_window_equivalent,
     audit_count,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     insert_transfer,
     raises_code,
     stamp,
 )
+from conftest import staffing_rental_row as _rental
 from kitward import depot_throughput
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 END = START + timedelta(days=10)
-
-
-def _rental(
-    store: Store,
-    reservation_id: int,
-    *,
-    checkout_days: float,
-    due_days: float,
-    returned_days: float | None,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            stamp(START + timedelta(days=checkout_days)),
-            stamp(START + timedelta(days=due_days)),
-            stamp(START + timedelta(days=returned_days)) if returned_days is not None else None,
-            "returned" if returned_days is not None else "out",
-            stamp(START + timedelta(days=checkout_days)),
-        ),
-    )
-    return int(cursor.lastrowid or 0)
 
 
 def _reservation(
@@ -106,8 +88,7 @@ def _inspection(store: Store, asset_id: int, result: str, days: float) -> None:
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     east = insert_depot(store, "EAST", active=0)
     insert_depot(store, "WEST")
     category = insert_category(store, "POWER")
@@ -123,11 +104,7 @@ def world(store: Store) -> Store:
     first_rental = _rental(store, first, checkout_days=0, due_days=5, returned_days=5)
     # Cross-depot hire, back a day late; it counts in both depots.
     second = _reservation(
-        store,
-        customer,
-        [(gen2, 10_000), (drill, 4_000)],
-        created_days=-2,
-        start_days=0,
+        store, customer, [(gen2, 10_000), (drill, 4_000)], created_days=-2, start_days=0
     )
     second_rental = _rental(store, second, checkout_days=0, due_days=2, returned_days=3)
     # SAW-1 out on day 1, back on its due day.
@@ -145,14 +122,7 @@ def world(store: Store) -> Store:
         start_days=12,
         status="confirmed",
     )
-    _reservation(
-        store,
-        customer,
-        [(gen1, 10_000)],
-        created_days=2,
-        start_days=12,
-        status="draft",
-    )
+    _reservation(store, customer, [(gen1, 10000)], created_days=2, start_days=12, status="draft")
 
     _job(store, first_rental, "delivery", scheduled_days=1, status="done", completed_days=1)
     _job(store, first_rental, "collection", scheduled_days=5, status="done", completed_days=5)
@@ -248,12 +218,7 @@ def test_throughput_exact_figures(world: Store) -> None:
     assert audit_count(world) == before  # read-only
     assert report["window_seconds"] == 864_000
     assert report["window_days"] == 10.0
-    assert [row["depot_code"] for row in report["depots"]] == [
-        "NORTH",
-        "SOUTH",
-        "EAST",
-        "WEST",
-    ]
+    assert [row["depot_code"] for row in report["depots"]] == ["NORTH", "SOUTH", "EAST", "WEST"]
     assert report["depot_count"] == 4
     assert report["rated_count"] == 3
     assert report["unrated_count"] == 1
@@ -428,21 +393,18 @@ def test_single_depot_keeps_rank(world: Store) -> None:
 
 
 def test_rows_flatten_and_refuse_foreign(world: Store) -> None:
-    rows = depot_throughput.throughput_rows(depot_throughput.throughput_report(world, START, END))
-    assert [row["depot_code"] for row in rows] == ["NORTH", "SOUTH", "EAST", "WEST"]
-    assert rows[0]["reasons"] == "throughput_above_fleet;backlog_present"
-    assert rows[3]["rank"] is None
-    with raises_code(ValidationError, "bad_report"):
-        depot_throughput.throughput_rows({"depots": [{"depot_code": "NORTH"}]})
-    with raises_code(ValidationError, "bad_report"):
-        depot_throughput.throughput_rows({})
+    assert_depot_rows(
+        depot_throughput.throughput_report,
+        depot_throughput.throughput_rows,
+        world,
+        START,
+        END,
+        "throughput_above_fleet;backlog_present",
+    )
 
 
 def test_offset_text_equivalent(world: Store) -> None:
-    by_text = depot_throughput.throughput_report(
-        world, "2026-02-02T11:00:00+02:00", "2026-02-12T11:00:00+02:00"
-    )
-    assert by_text == depot_throughput.throughput_report(world, START, END)
+    assert_offset_window_equivalent(depot_throughput.throughput_report, world, START, END)
 
 
 def test_no_movements_is_unrated_but_ranked(store: Store) -> None:
@@ -468,37 +430,10 @@ def test_empty_store(store: Store) -> None:
     assert report["totals"]["average_hire_days"] is None
 
 
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-    def dst(self, dt: datetime | None) -> None:
-        return None
-
-
 def test_validation_matrix(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        depot_throughput.throughput_report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_throughput.throughput_report(world, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_throughput.throughput_report(world, START, START + timedelta(days=3661))
-    naive = datetime(2026, 2, 2, 9, 0)
-    with raises_code(ValidationError, "bad_time"):
-        depot_throughput.throughput_report(world, naive, END)
-    offset_less = datetime(2026, 2, 2, 9, 0, tzinfo=_OffsetLess())
-    with raises_code(ValidationError, "bad_time"):
-        depot_throughput.throughput_report(world, offset_less, END)
-    fractional = START + timedelta(microseconds=1)
-    with raises_code(ValidationError, "bad_time"):
-        depot_throughput.throughput_report(world, fractional, END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_throughput.throughput_report(world, "2026-02-02T09:00:00.500Z", END)
-    for bad_limit in (0, -1, 1001, True):
-        with raises_code(ValidationError, "bad_int"):
-            depot_throughput.throughput_report(world, START, END, limit=bad_limit)
-    # Absurd digit counts are refused without rendering the value.
-    with raises_code(ValidationError, "bad_int"):
-        depot_throughput.throughput_report(world, START, END, limit=10**5000)
-    aware = datetime(2026, 2, 2, 9, 0, tzinfo=timezone.utc)
-    assert depot_throughput.throughput_report(world, aware, END)["depot_count"] == 4
+    assert_depot_window_validation(
+        depot_throughput.throughput_report,
+        world,
+        extra_bad_windows=((START, START + timedelta(days=3661)),),
+        offsetless=True,
+    )

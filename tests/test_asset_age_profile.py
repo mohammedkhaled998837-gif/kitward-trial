@@ -6,7 +6,17 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import audit_count, insert_asset, insert_category, insert_depot, raises_code
+from conftest import (
+    assert_refusals,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    unchanged,
+)
 from kitward.asset_age_profile import age_profile, age_rows, asset_age
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -40,11 +50,9 @@ def _asset(
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST", active=0)
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     _asset(
         store,
         "OLD-1",
@@ -179,13 +187,7 @@ def test_bands_and_rollups_reconcile(store: Store) -> None:
     assert statuses["retired"]["asset_count"] == 1
     assert statuses["lost"]["asset_count"] == 0
 
-    assert [row["in_service_year"] for row in report["cohorts"]] == [
-        2016,
-        2019,
-        2021,
-        2025,
-        2026,
-    ]
+    assert [row["in_service_year"] for row in report["cohorts"]] == [2016, 2019, 2021, 2025, 2026]
     assert report["cohorts"][0]["mean_age_days"] == 3652.0
 
 
@@ -212,10 +214,11 @@ def test_filters_and_limit(store: Store) -> None:
     assert [entry["asset_code"] for entry in limited["assets"]] == ["OLD-1", "RET-1"]
     assert limited["assets_truncated"] is True
     assert limited["totals"]["asset_count"] == 5
-    with raises_code(NotFoundError, "depot_not_found"):
-        age_profile(store, as_of=AS_OF, depot_code="WEST")
-    with raises_code(NotFoundError, "category_not_found"):
-        age_profile(store, as_of=AS_OF, category_code="HEAT")
+    assert_refusals(
+        NotFoundError,
+        ("depot_not_found", lambda: age_profile(store, as_of=AS_OF, depot_code="WEST")),
+        ("category_not_found", lambda: age_profile(store, as_of=AS_OF, category_code="HEAT")),
+    )
 
 
 def test_single_asset_rank_and_rows(store: Store) -> None:
@@ -250,11 +253,10 @@ def test_single_asset_rank_and_rows(store: Store) -> None:
 
 def test_offset_equivalence_and_read_only(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    plain = age_profile(store, as_of=AS_OF)
-    offset = age_profile(store, as_of="2026-07-01T11:00:00+02:00")
-    assert offset == plain
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        plain = age_profile(store, as_of=AS_OF)
+        offset = age_profile(store, as_of="2026-07-01T11:00:00+02:00")
+        assert offset == plain
 
 
 def test_empty_store(store: Store) -> None:
@@ -291,9 +293,13 @@ def test_bad_terms_refused(store: Store, kwargs: dict[str, object]) -> None:
 
 def test_bad_instants_refused(store: Store) -> None:
     _seed(store)
-    with raises_code(ValidationError, "bad_time"):
-        age_profile(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        age_profile(store, as_of=datetime(2026, 7, 1, 9, 0, 0))
-    with raises_code(ValidationError, "bad_time"):
-        age_profile(store, as_of=datetime(2026, 7, 1, 9, 0, 0, 500, tzinfo=timezone.utc))
+    assert_validation_refusals(
+        ("bad_time", lambda: age_profile(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: age_profile(store, as_of=datetime(2026, 7, 1, 9, 0, 0))),
+        (
+            "bad_time",
+            lambda: age_profile(
+                store, as_of=datetime(2026, 7, 1, 9, 0, 0, 500, tzinfo=timezone.utc)
+            ),
+        ),
+    )

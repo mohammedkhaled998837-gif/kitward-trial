@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from pathlib import Path
-
-import pytest
+from datetime import datetime
 
 from conftest import (
+    UTC,
+    Capsys,
+    add_asset_cli,
+    add_category_cli,
+    add_customer_cli,
+    add_depot_cli,
+    checkout_cli,
     cli_ok,
+    confirm_reservation_cli,
+    create_reservation_cli,
     ensure_depot_category,
     insert_asset,
     insert_customer,
@@ -18,7 +24,6 @@ from kitward import authorized_pickup, operator_commands, rentals
 from kitward.errors import EnvironmentError_, NotFoundError, StateError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 
@@ -135,34 +140,18 @@ def test_unreadable_record_is_read_error_not_empty(store: Store, actor: str) -> 
         authorized_pickup.check_pickup(store, "CUST-1", "Sam Driver", at=START)
 
 
-def test_cli_pickup_commands_and_checkout_gate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_pickup_commands_and_checkout_gate(db: str, capsys: Capsys) -> None:
     cli_ok(db, capsys, "init")
-    cli_ok(db, capsys, "depot", "add", "--code", "MAIN", "--name", "Main depot")
-    cli_ok(db, capsys, "category", "add", "--code", "TOOLS", "--name", "Power tools")
-    cli_ok(
+    add_depot_cli(db, capsys, "MAIN", "Main depot")
+    add_category_cli(db, capsys, "TOOLS", "Power tools")
+    add_asset_cli(
         db,
         capsys,
-        "asset",
-        "add",
-        "--code",
-        "DRILL-1",
-        "--name",
-        "Rotary drill",
-        "--category",
-        "TOOLS",
-        "--depot",
-        "MAIN",
-        "--daily-rate",
-        "25.00",
-        "--deposit",
-        "100.00",
-        "--replacement",
-        "450.00",
+        ("DRILL-1", "Rotary drill", "25.00", "100.00", "450.00"),
+        category_code="TOOLS",
+        depot_code="MAIN",
     )
-    cli_ok(db, capsys, "customer", "add", "--code", "CUST-1", "--name", "Example Customer")
+    add_customer_cli(db, capsys, "CUST-1", "Example Customer")
     added = cli_ok(
         db,
         capsys,
@@ -189,37 +178,16 @@ def test_cli_pickup_commands_and_checkout_gate(
         "2026-01-05T09:00:00Z",
     )
     assert code == 1 and checked["reason"] == "not_authorized"
-    cli_ok(
-        db,
-        capsys,
-        "reservation",
-        "create",
-        "--customer",
-        "CUST-1",
-        "--from",
-        "2026-01-05T09:00:00Z",
-        "--to",
-        "2026-01-07T09:00:00Z",
-        "--asset",
-        "DRILL-1",
+    create_reservation_cli(
+        db, capsys, "CUST-1", "2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", "DRILL-1"
     )
-    cli_ok(db, capsys, "reservation", "confirm", "1")
+    confirm_reservation_cli(db, capsys, "1")
     code, refused = run_cli_json(
         db, capsys, "rental", "checkout", "1", "--at", "2026-01-05T09:00:00Z"
     )
     assert code == 1 and refused["error"] == "pickup_required"
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        "1",
-        "--at",
-        "2026-01-05T09:00:00Z",
-        "--pickup",
-        "Sam Driver",
-        "--timezone",
-        "Africa/Cairo",
+    rental = checkout_cli(
+        db, capsys, "1", at="2026-01-05T09:00:00Z", pickup="Sam Driver", timezone="Africa/Cairo"
     )
     assert rental["pickup"]["authorized"] is True
     assert rental["pickup"]["timezone"] == "Africa/Cairo"

@@ -33,7 +33,7 @@ class CohortData:
 
 def load(
     store: Store, start: datetime, end: datetime, repeat: timedelta,
-    depot_filter: str | None, category_filter: str | None,
+    depot_filter: str | None, category_filter: str | None
 ) -> CohortData:  # fmt: skip
     """Load and accumulate the cohort for one report window."""
     end_text = format_instant(end)
@@ -81,7 +81,7 @@ def load(
             "id": int(order["id"]), "kind": str(order["kind"]),
             "starts_at": order_start, "ends_at": order_end,
             "status": str(order["status"]), "cost_cents": int(order["cost_cents"]),
-            "preventive": preventive,
+            "preventive": preventive
         })  # fmt: skip
         if order["status"] == "done":
             clip_start, clip_end = max(order_start, start), min(order_end, end)
@@ -153,5 +153,5 @@ def load(
 
     return CohortData(
         figures=figures, asset_rows=asset_rows, kind_buckets=kind_buckets,
-        month_buckets=month_buckets, excluded=excluded,
+        month_buckets=month_buckets, excluded=excluded
     )  # fmt: skip

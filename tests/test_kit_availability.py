@@ -2,35 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
-from conftest import CREATED, START, raises_code, seed_fleet, set_asset_status, stamp
+from conftest import (
+    CREATED,
+    START,
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    seed_fleet,
+    set_asset_status,
+    stamp,
+    unchanged,
+)
+from conftest import kit_reservation_row as _reservation
 from kitward import kit_availability
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
-
-UTC = timezone.utc
-
-
-def _reservation(
-    store: Store,
-    reservation_id: int,
-    asset_id: int,
-    starts: datetime,
-    ends: datetime,
-    status: str = "confirmed",
-) -> None:
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (reservation_id, stamp(starts), stamp(ends), status, CREATED),
-        )
-        conn.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
 
 
 def test_complete_kit_exact_totals(store: Store) -> None:
@@ -184,12 +172,17 @@ def test_unknown_kit_and_bad_instants(store: Store) -> None:
     seed_fleet(store, kits=True)
     with raises_code(NotFoundError, "kit_not_found"):
         kit_availability.kit_status(store, "KIT-Z", START)
-    with raises_code(ValidationError, "bad_time"):
-        kit_availability.kit_status(store, "KIT-A", datetime(2026, 2, 2, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        kit_availability.kit_status(store, "KIT-A", "2026-02-02T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_code"):
-        kit_availability.kit_status(store, "not a kit!", START)
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: kit_availability.kit_status(store, "KIT-A", datetime(2026, 2, 2, 9, 0)),
+        ),
+        (
+            "bad_time",
+            lambda: kit_availability.kit_status(store, "KIT-A", "2026-02-02T09:00:00.500Z"),
+        ),
+        ("bad_code", lambda: kit_availability.kit_status(store, "not a kit!", START)),
+    )
     # Offset text is normalised to UTC.
     result = kit_availability.kit_status(store, "KIT-A", "2026-02-02T11:00:00+02:00")
     assert result["at"] == "2026-02-02T09:00:00Z"
@@ -197,8 +190,6 @@ def test_unknown_kit_and_bad_instants(store: Store) -> None:
 
 def test_read_only(store: Store) -> None:
     seed_fleet(store, kits=True)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    kit_availability.kit_status(store, "KIT-A", START)
-    kit_availability.all_kit_statuses(store, START)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    with unchanged(store, audit_count):
+        kit_availability.kit_status(store, "KIT-A", START)
+        kit_availability.all_kit_statuses(store, START)

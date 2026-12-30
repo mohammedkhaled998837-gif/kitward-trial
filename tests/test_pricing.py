@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from conftest import UTC, raises_code
+from conftest import OffsetlessTz as _Offsetless
 from kitward import pricing
 from kitward.errors import ValidationError
 from kitward.pricing import PricingRule
-
-UTC = timezone.utc
 
 # February 2026: the 6th is a Friday, the 7th a Saturday, the 8th a
 # Sunday and the 9th a Monday.
@@ -71,44 +71,36 @@ def test_rule_accepts_the_edges_of_each_range() -> None:
     ],
 )
 def test_rule_refuses_out_of_range_values(kwargs: dict) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_int"):
         PricingRule(**kwargs)
-    assert raised.value.code == "bad_int"
 
 
 def test_absurd_digit_counts_are_typed_refusals_not_crashes() -> None:
     # Rendering 10**5000 in an error message trips Python's int-to-text
     # limit; every refusal must stay a typed ValidationError.
-    with pytest.raises(ValidationError) as rule:
+    with raises_code(ValidationError, "bad_int"):
         PricingRule(weekend_uplift_percent=10**5000)
-    assert rule.value.code == "bad_int"
-    with pytest.raises(ValidationError) as rate:
+    with raises_code(ValidationError, "bad_money"):
         pricing.quote_window(MONDAY, after(MONDAY, days=1), [-(10**5000)], [0])
-    assert rate.value.code == "bad_money"
-    with pytest.raises(ValidationError) as days:
+    with raises_code(ValidationError, "bad_int"):
         pricing.quote(-(10**5000), [10000], [0])
-    assert days.value.code == "bad_int"
-    with pytest.raises(ValidationError) as late:
+    with raises_code(ValidationError, "bad_int"):
         pricing.late_charge_cents(-(10**5000), [10000])
-    assert late.value.code == "bad_int"
 
 
 def test_quote_window_refuses_naive_and_fractional_instants() -> None:
-    with pytest.raises(ValidationError) as naive:
+    with raises_code(ValidationError, "bad_time"):
         pricing.quote_window(datetime(2026, 2, 9, 9, 0), datetime(2026, 2, 10, 9, 0), [10000], [0])
-    assert naive.value.code == "bad_time"
-    with pytest.raises(ValidationError) as fractional:
+    with raises_code(ValidationError, "bad_time"):
         pricing.quote_window(MONDAY, after(MONDAY, days=1, seconds=0.5), [10000], [0])
-    assert fractional.value.code == "bad_time"
 
 
 def test_checked_pricing_rule_passes_none_and_rules_through() -> None:
     rule = PricingRule(customer_discount_percent=10)
     assert pricing.checked_pricing_rule(None) is None
     assert pricing.checked_pricing_rule(rule) is rule
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_pricing_rule"):
         pricing.checked_pricing_rule("weekend")
-    assert raised.value.code == "bad_pricing_rule"
 
 
 # -- default behaviour is untouched ------------------------------------------
@@ -142,11 +134,7 @@ def test_weekend_uplift_charges_each_weekend_block_in_the_span() -> None:
     # Friday to Monday is three billable days whose blocks start Friday,
     # Saturday and Sunday, so two of them attract 25% of 100.00.
     result = pricing.quote_window(
-        FRIDAY,
-        after(FRIDAY, days=3),
-        [10000],
-        [50000],
-        rule=PricingRule(weekend_uplift_percent=25),
+        FRIDAY, after(FRIDAY, days=3), [10000], [50000], rule=PricingRule(weekend_uplift_percent=25)
     )
     assert result == {
         "days": 3,
@@ -167,9 +155,7 @@ def test_shop_named_weekend_days_and_timezone_price_those_days() -> None:
     # A Friday/Saturday weekend in the shop timezone: Friday and
     # Saturday blocks uplift, Sunday does not.
     rule = PricingRule(
-        weekend_uplift_percent=25,
-        weekend_days=(4, 5),
-        weekend_timezone="Africa/Cairo",
+        weekend_uplift_percent=25, weekend_days=(4, 5), weekend_timezone="Africa/Cairo"
     )
     result = pricing.quote_window(FRIDAY, after(FRIDAY, days=3), [10000], [0], rule=rule)
     assert result["weekend_uplift_cents"] == 5000
@@ -195,18 +181,13 @@ def test_shop_named_weekend_days_and_timezone_price_those_days() -> None:
 
 
 @pytest.mark.parametrize(
-    ("start", "expected_uplift"),
-    [(FRIDAY, 0), (SATURDAY, 2500), (SUNDAY, 2500), (MONDAY, 0)],
+    ("start", "expected_uplift"), [(FRIDAY, 0), (SATURDAY, 2500), (SUNDAY, 2500), (MONDAY, 0)]
 )
 def test_weekend_uplift_depends_on_the_block_start_weekday(
     start: datetime, expected_uplift: int
 ) -> None:
     result = pricing.quote_window(
-        start,
-        after(start, days=1),
-        [10000],
-        [0],
-        rule=PricingRule(weekend_uplift_percent=25),
+        start, after(start, days=1), [10000], [0], rule=PricingRule(weekend_uplift_percent=25)
     )
     assert result["weekend_uplift_cents"] == expected_uplift
     assert result["rental_cents"] == 10000 + expected_uplift
@@ -267,22 +248,14 @@ def test_weekend_uplift_rounds_half_away_from_zero_per_weekend_day() -> None:
     # 10% of 3.33 is 33.3 cents, rounded to 33 for each of Saturday and
     # Sunday: 66 in total, not 67 from rounding the two days together.
     result = pricing.quote_window(
-        SATURDAY,
-        after(SATURDAY, days=2),
-        [333],
-        [0],
-        rule=PricingRule(weekend_uplift_percent=10),
+        SATURDAY, after(SATURDAY, days=2), [333], [0], rule=PricingRule(weekend_uplift_percent=10)
     )
     assert result["base_cents"] == 666
     assert result["weekend_uplift_cents"] == 66
     assert result["rental_cents"] == 732
     # Exactly half a cent rounds away from zero: 5% of 10.50 is 52.5.
     half = pricing.quote_window(
-        SATURDAY,
-        after(SATURDAY, days=1),
-        [1050],
-        [0],
-        rule=PricingRule(weekend_uplift_percent=5),
+        SATURDAY, after(SATURDAY, days=1), [1050], [0], rule=PricingRule(weekend_uplift_percent=5)
     )
     assert half["weekend_uplift_cents"] == 53
     assert half["rental_cents"] == 1103
@@ -337,9 +310,7 @@ def test_long_rental_discount_comes_off_the_uplifted_subtotal() -> None:
         [10000],
         [50000],
         rule=PricingRule(
-            weekend_uplift_percent=25,
-            long_rental_threshold_days=3,
-            long_rental_discount_percent=10,
+            weekend_uplift_percent=25, long_rental_threshold_days=3, long_rental_discount_percent=10
         ),
     )
     assert result["base_cents"] == 30000
@@ -362,11 +333,7 @@ def test_customer_discount_alone_and_its_rounding() -> None:
     assert result["deposit_cents"] == 50000
     # 5% of 10.50 is 52.5 cents, rounded half away from zero to 53.
     half = pricing.quote_window(
-        MONDAY,
-        after(MONDAY, days=1),
-        [1050],
-        [0],
-        rule=PricingRule(customer_discount_percent=5),
+        MONDAY, after(MONDAY, days=1), [1050], [0], rule=PricingRule(customer_discount_percent=5)
     )
     assert half["discount_cents"] == 53
     assert half["rental_cents"] == 997
@@ -513,19 +480,10 @@ def test_quote_window_with_a_rule_refuses_bad_inputs(call, code: str) -> None:  
     assert raised.value.code == code
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-    def dst(self, dt: datetime | None) -> None:
-        return None
-
-
 def test_offsetless_tzinfo_is_refused_typed() -> None:
     start = datetime(2026, 2, 6, 9, 0, tzinfo=_Offsetless())
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         pricing.quote_window(start, after(SATURDAY), [10_000], [0], rule=PricingRule())
-    assert raised.value.code == "bad_time"
 
 
 def test_weekend_count_at_last_day_does_not_overflow() -> None:
@@ -541,6 +499,5 @@ def test_weekend_count_at_last_day_does_not_overflow() -> None:
 
 
 def test_absurd_rule_object_is_refused_without_rendering() -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_pricing_rule"):
         pricing.checked_pricing_rule(10**5000)  # type: ignore[arg-type]
-    assert raised.value.code == "bad_pricing_rule"

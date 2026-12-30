@@ -16,10 +16,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-
-RENTABLE = ("available", "maintenance")
 
 
 class GrowthData:
@@ -176,12 +175,5 @@ def load(store: Store, prior_start: datetime, start: datetime, end: datetime) ->
             entry["customers"][period].add(int(row["customer_id"]))
 
     return GrowthData(
-        depots,
-        stats,
-        unattributed,
-        fleet,
-        unrentable,
-        by_month,
-        distinct_hires,
-        distinct_customers,
+        depots, stats, unattributed, fleet, unrentable, by_month, distinct_hires, distinct_customers
     )

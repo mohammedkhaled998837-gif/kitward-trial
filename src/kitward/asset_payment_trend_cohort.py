@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import SplitAggregate as _SplitAggregate
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import reservation_lines as _reservation_lines
@@ -61,9 +62,7 @@ def add_share(month: dict[str, Any], column: str, share: int) -> None:
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     scope_ids: set[int],
 ) -> dict[str, Any]:
     """Per-asset monthly shares in scope, plus reconciliation figures.
@@ -72,6 +71,7 @@ def aggregates(
     then asset code); shares outside the scope and unattributed rows
     totalled beside. Method totals collect net cash shares in scope.
     """
+    start_text, end_text, segments = cohort
     split = _SplitAggregate(
         segments, blank_month, SUM_KEYS, scope_ids=scope_ids, track_customers=True
     )
@@ -107,11 +107,14 @@ def aggregates(
                 by_method = methods.setdefault(asset_id, {})
                 by_method[str(row["method"])] = by_method.get(str(row["method"]), 0) + signed_part
 
+        def apply_share(cell: dict[str, Any], part: int, column: str = column) -> None:
+            add_share(cell, column, part)
+
         split.attribute(
             month=str(row["month"]),
             amount=amount,
             lines=lines,
-            apply=lambda cell, part, column=column: add_share(cell, column, part),
+            apply=apply_share,
             rental_id=None if rental_id is None else int(rental_id),
             customer_id=int(row["customer_id"]),
             extra=method_total,

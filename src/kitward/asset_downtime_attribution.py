@@ -20,9 +20,7 @@ CAUSES = ("maintenance", "transfer")
 CAUSE_PRIORITY = {"maintenance": 0, "transfer": 1}
 
 
-def attribute(
-    events: list[dict[str, Any]],
-) -> tuple[dict[str, int], dict[str, int], int]:
+def attribute(events: list[dict[str, Any]]) -> tuple[dict[str, int], dict[str, int], int]:
     """Sweep segments; winner is priority cause, earliest start, lowest id."""
     by_cause = {cause: 0 for cause in CAUSES}
     by_kind: dict[str, int] = {}

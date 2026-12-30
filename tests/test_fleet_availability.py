@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.fleet_availability import (
@@ -50,10 +54,8 @@ def _out_rental(
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     customer = insert_customer(store, "CUST-1")
     free = insert_asset(store, "FREE-1", north, power, replacement_cents=100_000)
     out = insert_asset(store, "OUT-1", north, power, replacement_cents=200_000)
@@ -111,9 +113,8 @@ def _seed(store: Store) -> None:
 
 def test_fleet_availability_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = fleet_availability_report(store, as_of=AS_OF, horizon_days=7)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = fleet_availability_report(store, as_of=AS_OF, horizon_days=7)
     assert report["as_of"] == AS_OF
     assert report["horizon_ends_at"] == "2026-07-08T09:00:00Z"
     assert [entry["asset_code"] for entry in report["assets"]] == [
@@ -236,10 +237,10 @@ def test_filters_limit_single_and_rows(store: Store) -> None:
     rows = availability_rows(fleet_availability_report(store, as_of=AS_OF, horizon_days=7))
     assert rows[0]["asset_code"] == "FREE-1" and rows[0]["available_days"] == 7.0
     assert sum(row["available_days"] for row in rows) == 30.5
-    with raises_code(ValidationError, "bad_report"):
-        availability_rows({"assets": [{"asset_code": "X-1"}]})
-    with raises_code(ValidationError, "bad_report"):
-        availability_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: availability_rows({"assets": [{"asset_code": "X-1"}]})),
+        ("bad_report", lambda: availability_rows({})),
+    )
     # Offset text names the same instant as the Z form.
     offset = fleet_availability_report(store, as_of="2026-07-01T11:00:00+02:00", horizon_days=7)
     assert (
@@ -248,8 +249,7 @@ def test_filters_limit_single_and_rows(store: Store) -> None:
 
 
 def test_unknown_maintenance_planned_transfer_and_boundaries(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     unknown = insert_asset(store, "SHOP-1", north, power, status="maintenance")
@@ -310,21 +310,19 @@ def test_validation(store: Store) -> None:
     for bad_horizon in (0, 91, True):
         with raises_code(ValidationError, "bad_int"):
             fleet_availability_report(store, as_of=AS_OF, horizon_days=bad_horizon)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        fleet_availability_report(store, as_of=AS_OF, horizon_days=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        fleet_availability_report(store, as_of=AS_OF, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        fleet_availability_report(store, as_of=AS_OF, limit=0)
-    with raises_code(ValidationError, "bad_time"):
-        fleet_availability_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        fleet_availability_report(store, as_of=datetime(2026, 7, 1, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        fleet_availability_report(
-            store,
-            as_of=datetime(2026, 7, 1, 9, 0, tzinfo=_OffsetLess()),
-        )
+    assert_validation_refusals(
+        ("bad_int", lambda: fleet_availability_report(store, as_of=AS_OF, horizon_days=10**5000)),
+        ("bad_int", lambda: fleet_availability_report(store, as_of=AS_OF, limit=10**5000)),
+        ("bad_int", lambda: fleet_availability_report(store, as_of=AS_OF, limit=0)),
+        ("bad_time", lambda: fleet_availability_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: fleet_availability_report(store, as_of=datetime(2026, 7, 1, 9, 0))),
+        (
+            "bad_time",
+            lambda: fleet_availability_report(
+                store, as_of=datetime(2026, 7, 1, 9, 0, tzinfo=OffsetlessTz())
+            ),
+        ),
+    )
     aware = fleet_availability_report(
         store, as_of=datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc), horizon_days=7
     )
@@ -344,17 +342,6 @@ def test_validation(store: Store) -> None:
         horizon_days=7,
     )
     assert past["totals"]["state_counts"]["out_on_hire"] == 0
-
-
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
 
 
 @pytest.mark.parametrize("horizon", [1, 90])

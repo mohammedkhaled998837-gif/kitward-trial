@@ -29,14 +29,7 @@ def seed_notifications(store: Store) -> None:
             "2026-02-02T08:00:00Z",
             "2026-02-03T08:00:00Z",
         ),
-        (
-            5,
-            2,
-            "waitlist_unavailable",
-            "SAW-1 has been retired.",
-            "2026-02-02T12:00:00Z",
-            None,
-        ),
+        (5, 2, "waitlist_unavailable", "SAW-1 has been retired.", "2026-02-02T12:00:00Z", None),
     ]
     with store.transaction() as conn:
         conn.executemany(

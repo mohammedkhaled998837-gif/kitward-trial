@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import timezone
 from typing import Any
 
 import pytest
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
-    audit_count,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
-    insert_maintenance_order,
-    insert_returned_rental,
+    OffsetlessTz,
+    assert_count_values,
+    assert_empty_trend,
+    assert_fields,
+    assert_partial_offset_totals,
+    assert_rows_sum,
+    assert_trend_filter_limit_refusals,
+    assert_trend_rows_refuse_foreign,
+    entry_codes,
+    hire_span,
+    maintenance_span,
     raises_code,
+    read_only,
+    seed_trend_registry,
+    trend_bad_windows,
+    trend_world,
 )
 from kitward.customer_maintenance_trend import (
     customer_maintenance_trend,
@@ -26,24 +36,28 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 UTC = timezone.utc
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
 ALPHA_DONE = (0, 0, 1, 1, 2, 2)
 BETA_DONE = (2, 2, 1, 1, 0, 0)
 
 
 def seed_world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    alpha = insert_customer(store, "ALPHA")
-    beta = insert_customer(store, "BETA")
-    insert_customer(store, "GAMMA", blocked=1)
-    insert_customer(store, "EMPTY")
-    gen = insert_asset(store, "GEN-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, tool)
-    idle = insert_asset(store, "IDLE-1", north, power)
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER", "TOOL"),
+        ("ALPHA", "BETA", ("GAMMA", 1), "EMPTY"),
+        (("GEN-1", "NORTH", "POWER"), ("SAW-1", "SOUTH", "TOOL"), ("IDLE-1", "NORTH", "POWER")),
+    )
+    _north, _power, _tool, alpha, beta, gen, saw, idle = (
+        ids["NORTH"],
+        ids["POWER"],
+        ids["TOOL"],
+        ids["ALPHA"],
+        ids["BETA"],
+        ids["GEN-1"],
+        ids["SAW-1"],
+        ids["IDLE-1"],
+    )
     rental_id = 0
     for month in range(1, 7):
         for customer, asset, done_count in (
@@ -51,45 +65,42 @@ def seed_world(store: Store) -> None:
             (beta, saw, BETA_DONE[month - 1]),
         ):
             rental_id += 1
-            insert_returned_rental(
+            hire_span(
                 store,
                 rental_id,
                 customer,
                 [asset],
-                checked_out_at=f"2026-{month:02d}-03T00:00:00Z",
-                due_at=f"2026-{month:02d}-05T00:00:00Z",
-                deposit_held_cents=50000,
+                f"2026-{month:02d}-03T00:00:00Z",
+                f"2026-{month:02d}-05T00:00:00Z",
+                50000,
             )
             for index in range(2):
                 done = index < done_count
-                insert_maintenance_order(
+                maintenance_span(
                     store,
                     asset,
                     f"2026-{month:02d}-10T00:00:00Z",
+                    f"2026-{month:02d}-12T00:00:00Z",
                     "done" if done else "cancelled",
                     10000 if done else 3000,
-                    ends_at=f"2026-{month:02d}-12T00:00:00Z",
                 )
     # Still open past its booked end at 1 July, following ALPHA's June return.
-    insert_maintenance_order(
-        store, gen, "2026-06-20T00:00:00Z", "scheduled", 4000, ends_at="2026-06-22T00:00:00Z"
-    )
+    maintenance_span(store, gen, "2026-06-20T00:00:00Z", "2026-06-22T00:00:00Z", "scheduled", 4000)
     # Never hired: no customer to attribute to, shown beside the totals.
-    insert_maintenance_order(
-        store, idle, "2026-01-10T00:00:00Z", "done", 7000, ends_at="2026-01-12T00:00:00Z"
-    )
+    maintenance_span(store, idle, "2026-01-10T00:00:00Z", "2026-01-12T00:00:00Z", "done", 7000)
     store.connection.commit()
+
+
+world = trend_world(seed_world)
 
 
 def by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {entry["customer_code"]: entry for entry in report["customers"]}
 
 
-def test_worsening_and_improving_customers_exact(store: Store) -> None:
-    seed_world(store)
-    before = audit_count(store)
-    report = customer_maintenance_trend_report(store, START, END)
-    assert audit_count(store) == before
+def test_worsening_and_improving_customers_exact(world: Store) -> None:
+    with read_only(world):
+        report = customer_maintenance_trend_report(world, START, END)
     assert report["attribution_days"] == 90
     entries = by_code(report)
     alpha, beta = entries["ALPHA"], entries["BETA"]
@@ -113,12 +124,9 @@ def test_worsening_and_improving_customers_exact(store: Store) -> None:
     assert alpha["direction"] == "strong_worsening"
     assert alpha["half_change_cents"] == 13333.33 and alpha["half_change_percent"] == 400.0
     assert alpha["peak_month"] == "2026-05" and alpha["trough_month"] == "2026-01"
-    assert alpha["reasons"] == [
-        "cost_worsening",
-        "high_cancellation",
-        "single_asset",
-        "open_overdue",
-    ]
+    assert_fields(
+        alpha, reasons=["cost_worsening", "high_cancellation", "single_asset", "open_overdue"]
+    )
 
     assert [m["done_cost_cents"] for m in beta["months"]] == [20000, 20000, 10000, 10000, 0, 0]
     assert beta["orders"] == 12 and beta["done_cost_cents"] == 60000 and beta["rank"] == 2
@@ -147,98 +155,81 @@ def test_worsening_and_improving_customers_exact(store: Store) -> None:
     assert totals["fleet_slope_cents_per_month"] == 0.0
     assert totals["fastest_worsening_customer"] == "ALPHA"
     assert totals["highest_cost_customer"] == "ALPHA"
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["strong_improvement"] == 1
-    assert totals["direction_counts"]["no_orders"] == 2
+    assert_count_values(
+        totals, "direction_counts", strong_worsening=1, strong_improvement=1, no_orders=2
+    )
     assert [m["done_cost_cents"] for m in report["months"]] == [20000] * 6
     assert [m["returns"] for m in report["months"]] == [2] * 6
     assert all(m["complete"] for m in report["months"])
 
 
-def test_filters_limit_single_and_rows(store: Store) -> None:
-    seed_world(store)
-    north = customer_maintenance_trend_report(store, START, END, depot_code="NORTH")
+def test_filters_limit_single_and_rows(world: Store) -> None:
+    north = customer_maintenance_trend_report(world, START, END, depot_code="NORTH")
     entries = by_code(north)
     assert entries["ALPHA"]["orders"] == 13 and entries["ALPHA"]["returns"] == 6
     assert entries["BETA"]["direction"] == "no_orders" and entries["BETA"]["returns"] == 0
     assert north["totals"]["orders"] == 13 and north["totals"]["done_cost_cents"] == 60000
     assert north["totals"]["unattributed_orders"] == 1
-    tool = customer_maintenance_trend_report(store, START, END, category_code="TOOL")
+    tool = customer_maintenance_trend_report(world, START, END, category_code="TOOL")
     assert by_code(tool)["BETA"]["orders"] == 12
     assert tool["totals"]["unattributed_orders"] == 0
 
-    only = customer_maintenance_trend_report(store, START, END, customer_code="BETA")
-    assert [e["customer_code"] for e in only["customers"]] == ["BETA"]
+    only = customer_maintenance_trend_report(world, START, END, customer_code="BETA")
+    assert entry_codes(only, "customers", "customer_code") == ["BETA"]
     assert only["customers"][0]["rank"] == 2
     assert only["totals"]["done_cost_cents"] == 120000
-    limited = customer_maintenance_trend_report(store, START, END, limit=1)
-    assert [e["customer_code"] for e in limited["customers"]] == ["ALPHA"]
+    limited = customer_maintenance_trend_report(world, START, END, limit=1)
+    assert entry_codes(limited, "customers", "customer_code") == ["ALPHA"]
     assert limited["totals"]["done_cost_cents"] == 120000
 
-    single = customer_maintenance_trend(store, "BETA", START, END)
+    single = customer_maintenance_trend(world, "BETA", START, END)
     assert single["rank"] == 2 and single["fleet_done_cost_cents"] == 120000
     assert single["attribution_days"] == 90
     with raises_code(NotFoundError, "customer_not_found"):
-        customer_maintenance_trend(store, "NOPE", START, END)
+        customer_maintenance_trend(world, "NOPE", START, END)
 
-    rows = customer_maintenance_trend_rows(customer_maintenance_trend_report(store, START, END))
+    rows = customer_maintenance_trend_rows(customer_maintenance_trend_report(world, START, END))
     assert len(rows) == 24
-    assert sum(int(row["orders"]) for row in rows) == 25
-    assert sum(int(row["done_cost_cents"]) for row in rows) == 120000
-    assert sum(int(row["returns"]) for row in rows) == 12
+    assert_rows_sum(rows, "orders", 25)
+    assert_rows_sum(rows, "done_cost_cents", 120000)
+    assert_rows_sum(rows, "returns", 12)
     assert rows[0]["customer_code"] == "ALPHA" and rows[0]["label"] == "2026-01"
-    with raises_code(ValidationError, "bad_report"):
-        customer_maintenance_trend_rows({"customers": [{"customer_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        customer_maintenance_trend_rows({})
+    assert_trend_rows_refuse_foreign(
+        customer_maintenance_trend_rows, "customers", "customer_code", "X"
+    )
 
 
 def test_attribution_edges(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    early = insert_customer(store, "EARLY")
-    late = insert_customer(store, "LATE")
-    other = insert_customer(store, "OTHER")
-    edge = insert_asset(store, "EDGE-1", north, power)
-    stale = insert_asset(store, "STALE-1", north, power)
-    again = insert_asset(store, "AGAIN-1", north, power)
+    ids = seed_trend_registry(
+        store,
+        ("NORTH",),
+        ("POWER",),
+        ("EARLY", "LATE", "OTHER"),
+        (
+            ("EDGE-1", "NORTH", "POWER"),
+            ("STALE-1", "NORTH", "POWER"),
+            ("AGAIN-1", "NORTH", "POWER"),
+        ),
+    )
+    _north, _power, early, late, other, edge, stale, again = (
+        ids["NORTH"],
+        ids["POWER"],
+        ids["EARLY"],
+        ids["LATE"],
+        ids["OTHER"],
+        ids["EDGE-1"],
+        ids["STALE-1"],
+        ids["AGAIN-1"],
+    )
     # Returned 5 January; an order starting 5 April is exactly ninety
     # days later and attributes, one on 6 April does not.
-    insert_returned_rental(
-        store,
-        1,
-        early,
-        [edge],
-        checked_out_at="2026-01-03T00:00:00Z",
-        due_at="2026-01-05T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        late,
-        [stale],
-        checked_out_at="2026-01-03T00:00:00Z",
-        due_at="2026-01-05T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_maintenance_order(
-        store, edge, "2026-04-05T00:00:00Z", "done", 5000, ends_at="2026-04-06T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, stale, "2026-04-06T00:00:00Z", "done", 6000, ends_at="2026-04-07T00:00:00Z"
-    )
+    hire_span(store, 1, early, [edge], "2026-01-03T00:00:00Z", "2026-01-05T00:00:00Z")
+    hire_span(store, 2, late, [stale], "2026-01-03T00:00:00Z", "2026-01-05T00:00:00Z")
+    maintenance_span(store, edge, "2026-04-05T00:00:00Z", "2026-04-06T00:00:00Z", "done", 5000)
+    maintenance_span(store, stale, "2026-04-06T00:00:00Z", "2026-04-07T00:00:00Z", "done", 6000)
     # EARLY returns AGAIN-1, OTHER takes it out and still holds it when
     # the order starts: the asset went out again, so unattributed.
-    insert_returned_rental(
-        store,
-        3,
-        early,
-        [again],
-        checked_out_at="2026-03-03T00:00:00Z",
-        due_at="2026-03-05T00:00:00Z",
-        deposit_held_cents=0,
-    )
+    hire_span(store, 3, early, [again], "2026-03-03T00:00:00Z", "2026-03-05T00:00:00Z")
     with store.transaction() as conn:
         conn.execute(
             "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, "
@@ -257,9 +248,7 @@ def test_attribution_edges(store: Store) -> None:
             "'2026-03-06T00:00:00Z', '2026-03-20T00:00:00Z', NULL, 'out', 0, "
             "'2026-01-01T00:00:00Z')"
         )
-    insert_maintenance_order(
-        store, again, "2026-03-10T00:00:00Z", "done", 7000, ends_at="2026-03-11T00:00:00Z"
-    )
+    maintenance_span(store, again, "2026-03-10T00:00:00Z", "2026-03-11T00:00:00Z", "done", 7000)
     store.connection.commit()
     report = customer_maintenance_trend_report(store, START, END)
     entries = by_code(report)
@@ -272,47 +261,19 @@ def test_attribution_edges(store: Store) -> None:
 
 
 def test_no_done_cost_and_open_overdue_before_window(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    alpha = insert_customer(store, "ALPHA")
-    gen = insert_asset(store, "GEN-1", north, power)
-    insert_returned_rental(
-        store,
-        1,
-        alpha,
-        [gen],
-        checked_out_at="2025-12-10T00:00:00Z",
-        due_at="2025-12-12T00:00:00Z",
-        deposit_held_cents=0,
+    ids = seed_trend_registry(
+        store, ("NORTH",), ("POWER",), ("ALPHA",), (("GEN-1", "NORTH", "POWER"),)
     )
+    alpha, gen = ids["ALPHA"], ids["GEN-1"]
+    hire_span(store, 1, alpha, [gen], "2025-12-10T00:00:00Z", "2025-12-12T00:00:00Z")
     # Open since December, overdue at the window end, outside the cohort.
-    insert_maintenance_order(
-        store, gen, "2025-12-18T00:00:00Z", "in_progress", 9000, ends_at="2025-12-20T00:00:00Z"
+    maintenance_span(
+        store, gen, "2025-12-18T00:00:00Z", "2025-12-20T00:00:00Z", "in_progress", 9000
     )
-    insert_returned_rental(
-        store,
-        2,
-        alpha,
-        [gen],
-        checked_out_at="2026-01-03T00:00:00Z",
-        due_at="2026-01-05T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_maintenance_order(
-        store, gen, "2026-01-10T00:00:00Z", "cancelled", 3000, ends_at="2026-01-12T00:00:00Z"
-    )
-    insert_returned_rental(
-        store,
-        3,
-        alpha,
-        [gen],
-        checked_out_at="2026-02-03T00:00:00Z",
-        due_at="2026-02-05T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_maintenance_order(
-        store, gen, "2026-02-10T00:00:00Z", "scheduled", 5000, ends_at="2026-02-25T00:00:00Z"
-    )
+    hire_span(store, 2, alpha, [gen], "2026-01-03T00:00:00Z", "2026-01-05T00:00:00Z")
+    maintenance_span(store, gen, "2026-01-10T00:00:00Z", "2026-01-12T00:00:00Z", "cancelled", 3000)
+    hire_span(store, 3, alpha, [gen], "2026-02-03T00:00:00Z", "2026-02-05T00:00:00Z")
+    maintenance_span(store, gen, "2026-02-10T00:00:00Z", "2026-02-25T00:00:00Z", "scheduled", 5000)
     store.connection.commit()
     report = customer_maintenance_trend_report(store, START, "2026-03-01T00:00:00Z")
     alpha_entry = by_code(report)["ALPHA"]
@@ -328,70 +289,41 @@ def test_no_done_cost_and_open_overdue_before_window(store: Store) -> None:
     assert report["totals"]["highest_cost_customer"] is None
 
 
-def test_partial_months_and_offset_equivalence(store: Store) -> None:
-    seed_world(store)
-    report = customer_maintenance_trend_report(
-        store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z"
-    )
-    assert [m["label"] for m in report["months"]] == ["2026-01", "2026-02", "2026-03"]
-    assert [m["complete"] for m in report["months"]] == [False, True, False]
+def test_partial_months_and_offset_equivalence(world: Store) -> None:
     # February and early-March starts; the January unattributed order is out.
-    assert report["totals"]["orders"] == 8 and report["totals"]["done"] == 4
-    assert report["totals"]["done_cost_cents"] == 40000
-    assert report["totals"]["unattributed_orders"] == 0
-    offset = customer_maintenance_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+    assert_partial_offset_totals(
+        customer_maintenance_trend_report,
+        world,
+        START,
+        END,
+        orders=8,
+        done=4,
+        done_cost_cents=40000,
+        unattributed_orders=0,
     )
-    plain = customer_maintenance_trend_report(store, START, END)
-    assert offset["totals"] == plain["totals"]
 
 
 def test_empty_store(store: Store) -> None:
-    report = customer_maintenance_trend_report(store, START, END)
-    assert report["customers"] == []
-    assert report["totals"]["orders"] == 0
-    assert report["totals"]["completion_rate_percent"] is None
-    assert report["totals"]["fastest_worsening_customer"] is None
-    assert report["totals"]["highest_cost_customer"] is None
+    assert_empty_trend(
+        customer_maintenance_trend_report,
+        store,
+        START,
+        END,
+        "customers",
+        orders=0,
+        completion_rate_percent=None,
+        fastest_worsening_customer=None,
+        highest_cost_customer=None,
+    )
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
-@pytest.mark.parametrize(
-    "starts,ends,code",
-    [
-        ("2026-01-01T00:00:00.5Z", END, "bad_time"),
-        (datetime(2026, 1, 1), END, "bad_time"),
-        (datetime(2026, 1, 1, tzinfo=_Offsetless()), END, "bad_time"),
-        (END, START, "bad_window"),
-        (START, START, "bad_window"),
-        ("2020-01-01T00:00:00Z", "2031-01-01T00:00:00Z", "bad_window"),
-    ],
-)
+@pytest.mark.parametrize("starts,ends,code", trend_bad_windows(START, END, OffsetlessTz()))
 def test_validation(store: Store, starts: Any, ends: Any, code: str) -> None:
     with raises_code(ValidationError, code):
         customer_maintenance_trend_report(store, starts, ends)
 
 
-def test_validation_filters_and_limit(store: Store) -> None:
-    seed_world(store)
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_maintenance_trend_report(store, START, END, customer_code="NOPE")
-    with raises_code(NotFoundError, "depot_not_found"):
-        customer_maintenance_trend_report(store, START, END, depot_code="NOPE")
-    with raises_code(NotFoundError, "category_not_found"):
-        customer_maintenance_trend_report(store, START, END, category_code="NOPE")
-    for limit in (0, -1, True):
-        with raises_code(ValidationError, "bad_int"):
-            customer_maintenance_trend_report(store, START, END, limit=limit)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        customer_maintenance_trend_report(store, START, END, limit=10**5000)
+def test_validation_filters_and_limit(world: Store) -> None:
+    assert_trend_filter_limit_refusals(
+        customer_maintenance_trend_report, world, START, END, "customer", "depot", "category"
+    )

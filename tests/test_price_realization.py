@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
     audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_charge,
     insert_customer,
-    insert_depot,
+    insert_depots,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.price_realization import (
@@ -65,10 +67,8 @@ def _rental(
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     acme = insert_customer(store, "ACME")
     beta = insert_customer(store, "BETA")
     gen = insert_asset(store, "GEN-1", north, power, daily_rate_cents=12_000)
@@ -121,9 +121,8 @@ def _seed(store: Store) -> None:
 
 def test_realization_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = price_realization_report(store, START, END)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = price_realization_report(store, START, END)
     totals = report["totals"]
     assert totals["rentals"] == 3
     assert totals["lines"] == 4
@@ -224,14 +223,10 @@ def test_empty_and_validation(store: Store) -> None:
         price_realization_rows({"rentals": [{"rental_id": 1}]})
     assert raises_code(caught, "bad_report")
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
     with pytest.raises(ValidationError) as caught:
         price_realization_report(
             store,
-            datetime(2026, 2, 1, tzinfo=OffsetLess()),
+            datetime(2026, 2, 1, tzinfo=OffsetlessTz()),
             datetime(2026, 3, 1, tzinfo=timezone.utc),
         )
     assert raises_code(caught, "bad_time")

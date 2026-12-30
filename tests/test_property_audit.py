@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from conftest import audit_count, raises_code, run_cli_json
+from conftest import Capsys, audit_count, raises_code, run_cli_json
 from kitward import customers, registry
 from kitward.cli import main as cli_main
 from kitward.errors import KitwardError, ValidationError
@@ -151,11 +151,7 @@ def test_audit_is_atomic_with_its_transaction(store: Store) -> None:
             store.audit("ada", "inner.step", "thing", 2)
             raise RuntimeError("inner failed")
         store.audit("ada", "outer.done", "thing", 3)
-    assert [row["action"] for row in rows(store)] == [
-        "depot.create",
-        "outer.step",
-        "outer.done",
-    ]
+    assert [row["action"] for row in rows(store)] == ["depot.create", "outer.step", "outer.done"]
 
     # A caught refusal inside a transaction does not poison it: the
     # valid audit beside it commits, the refused one never lands.
@@ -251,9 +247,7 @@ def test_real_mutations_are_attributed_exactly_once(store: Store) -> None:
     assert_stamps(store)
 
 
-def test_cli_listing_is_an_exact_projection(
-    store: Store, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_listing_is_an_exact_projection(store: Store, capsys: Capsys) -> None:
     with store.transaction():
         for index in range(130):
             entity = "asset" if index % 3 else "depot"

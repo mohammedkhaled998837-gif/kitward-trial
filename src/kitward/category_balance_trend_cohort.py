@@ -18,20 +18,20 @@ from kitward.asset_balance_trend import (
     _SIGNS,
     _SUM_KEYS,
     _add,
-    _settlement_column,
 )
+from kitward.asset_balance_trend_cohort import feed_balance_events
 from kitward.asset_revenue_trend_cohort import split as _split
+from kitward.category_trend_support import category_reservation_lines as _category_reservation_lines
 from kitward.scoped_trend_support import finish_nested_seen_counts, scoped_blank_month_fn
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 blank_month = scoped_blank_month_fn(_SUM_KEYS, ("rental_count", "customer_count", "asset_count"))
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
 ) -> dict[str, Any]:
     """Per-category monthly balance shares in scope, plus reconciliation.
@@ -40,6 +40,7 @@ def aggregates(
     set-based queries: lines (depot then asset code), charges, and
     payment rows; custody rows in the window total beside.
     """
+    start_text, end_text, segments = cohort
     blank = {str(segment["month"]): segment for segment in segments}
     monthly: dict[tuple[int, str], dict[str, Any]] = {}
     opening: dict[int, int] = {}
@@ -53,27 +54,15 @@ def aggregates(
     outside, window = dict.fromkeys(_SUM_KEYS, 0), dict.fromkeys(_SUM_KEYS, 0)
     outside_opening = unattributed_opening = window_opening = 0
     window_rentals: set[int] = set()
-    excluded = {"deposit_cents": 0, "deposit_refund_cents": 0, "custody_count": 0}
     # reservation_id -> (asset_id, category_id, depot_code, status) lines.
-    lines_by_reservation: dict[int, list[tuple[int, int, str, str]]] = {}
-    for row in store.fetch_all(
-        "SELECT rl.reservation_id, rl.asset_id, a.category_id, a.status, "
-        "d.code AS depot_code FROM reservation_lines rl "
-        "JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id "
-        "WHERE rl.reservation_id IN (SELECT rt.reservation_id FROM charges ch "
-        "JOIN rentals rt ON rt.id = ch.rental_id WHERE ch.created_at < ? "
-        "UNION SELECT rt.reservation_id FROM payments p "
-        "JOIN rentals rt ON rt.id = p.rental_id WHERE p.created_at < ?) "
-        "ORDER BY rl.reservation_id, d.code, a.code",
+    lines_by_reservation = _category_reservation_lines(
+        store,
+        "SELECT rt.reservation_id FROM charges ch JOIN rentals rt ON rt.id = "
+        "ch.rental_id WHERE ch.created_at < ? UNION SELECT rt.reservation_id "
+        "FROM payments p JOIN rentals rt ON rt.id = p.rental_id WHERE "
+        "p.created_at < ?",
         (end_text, end_text),
-    ):
-        line = (
-            int(row["asset_id"]),
-            int(row["category_id"]),
-            str(row["depot_code"]),
-            str(row["status"]),
-        )
-        lines_by_reservation.setdefault(int(row["reservation_id"]), []).append(line)
+    )
 
     def record(
         *,
@@ -133,50 +122,7 @@ def aggregates(
             cell_seen["asset"].add(asset_id)
             category_assets.setdefault(category_id, set()).add(asset_id)
 
-    for row in store.fetch_all(
-        "SELECT ch.rental_id, rt.reservation_id, rv.customer_id, ch.amount_cents, "
-        "ch.created_at, substr(ch.created_at, 1, 7) AS month FROM charges ch "
-        "JOIN rentals rt ON rt.id = ch.rental_id "
-        "JOIN reservations rv ON rv.id = rt.reservation_id "
-        "WHERE ch.created_at < ? ORDER BY ch.id",
-        (end_text,),
-    ):
-        created = str(row["created_at"])
-        record(
-            month=str(row["month"]) if created >= start_text else None,
-            column="charges_cents",
-            amount=int(row["amount_cents"]),
-            rental_id=int(row["rental_id"]),
-            customer_id=int(row["customer_id"]),
-            lines=lines_by_reservation.get(int(row["reservation_id"]), []),
-        )
-    for row in store.fetch_all(
-        "SELECT p.customer_id, p.rental_id, rt.reservation_id, p.kind, p.amount_cents, "
-        "p.note, p.created_at, substr(p.created_at, 1, 7) AS month FROM payments p "
-        "LEFT JOIN rentals rt ON rt.id = p.rental_id WHERE p.created_at < ? ORDER BY p.id",
-        (end_text,),
-    ):
-        created = str(row["created_at"])
-        column = _settlement_column(str(row["kind"]), str(row["note"]))
-        if column is None:
-            if created >= start_text:
-                key = "deposit_cents" if row["kind"] == "deposit" else "deposit_refund_cents"
-                excluded[key] += int(row["amount_cents"])
-                excluded["custody_count"] += 1
-            continue
-        rental_id = row["rental_id"]
-        record(
-            month=str(row["month"]) if created >= start_text else None,
-            column=column,
-            amount=int(row["amount_cents"]),
-            rental_id=None if rental_id is None else int(rental_id),
-            customer_id=int(row["customer_id"]),
-            lines=(
-                lines_by_reservation.get(int(row["reservation_id"]), [])
-                if rental_id is not None
-                else []
-            ),
-        )
+    excluded = feed_balance_events(store, start_text, end_text, lines_by_reservation, record)
     finish_nested_seen_counts(monthly, seen, ("rental", "customer", "asset"))
     finish_nested_seen_counts(unattributed, stray, ("rental", "customer"))
     return dict(

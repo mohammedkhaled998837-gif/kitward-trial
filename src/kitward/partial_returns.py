@@ -22,9 +22,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from kitward import damage_waiver
+from kitward.deposit_balance import _weights as _weights
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.ledger import insert_charge, rental_row, reservation_lines
 from kitward.money import format_money
@@ -32,8 +33,8 @@ from kitward.rentals_checks import LATE_GRACE
 from kitward.rentals_checks import checked_id as _checked_id
 from kitward.rentals_checks import checked_nonnegative_cents as _checked_nonnegative_cents
 from kitward.rentals_checks import require_aware as _require_aware
-from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant, late_days, parse_instant
+from kitward.store import Store, refuse_future_money_event, utc_now
+from kitward.timeparse import format_instant, late_days, parse_instant, zone_or_refuse
 from kitward.turnaround import queue_returned_assets
 from kitward.validation import optional_text, require_actor, require_code
 
@@ -55,12 +56,7 @@ def _zone(store: Store, display_timezone: str | None) -> ZoneInfo:
         raise ValidationError(
             "timezone must be an IANA name such as Africa/Cairo", code="bad_timezone"
         )
-    try:
-        return ZoneInfo(name.strip())
-    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
-        raise ValidationError(
-            f"timezone {name!r} is not an IANA name", code="bad_timezone"
-        ) from exc
+    return zone_or_refuse(name.strip(), f"timezone {name!r} is not an IANA name")
 
 
 def _local_text(instant_text: str, zone: ZoneInfo) -> str:
@@ -74,16 +70,6 @@ def returned_asset_ids(store: Store, rental_id: int) -> set[int]:
         "SELECT asset_id FROM rental_line_returns WHERE rental_id = ?", (rental_id,)
     )
     return {int(row["asset_id"]) for row in rows}
-
-
-def _weights(lines: list[dict[str, Any]]) -> dict[int, int]:
-    deposits = {int(line["asset_id"]): int(line["deposit_cents"]) for line in lines}
-    if sum(deposits.values()) > 0:
-        return deposits
-    rates = {int(line["asset_id"]): int(line["daily_rate_cents"]) for line in lines}
-    if sum(rates.values()) > 0:
-        return rates
-    return {int(line["asset_id"]): 1 for line in lines}
 
 
 def _cumulative_releasable(held_cents: int, weight: int, total_weight: int) -> int:
@@ -124,6 +110,7 @@ def partial_return(
     codes = [require_code(code, field="asset_code") for code in asset_codes]
     if len(set(codes)) != len(codes):
         raise ValidationError("each asset may be named only once", code="duplicate_asset")
+    refuse_future_money_event(store, returned_at, event="return")
     with store.transaction():
         zone = _zone(store, display_timezone)
         rental = rental_row(store, rental_id)
@@ -177,6 +164,7 @@ def partial_return(
                     late_cents,
                     f"{days_late} late day(s) at {format_money(daily_total)} per day "
                     f"for {', '.join(codes)}",
+                    event_at=returned_at,
                 )
             )
         # Damage goes through the same waiver assessment as a full
@@ -193,11 +181,20 @@ def partial_return(
                     f"shop absorbed {format_money(damage_waived)}"
                 )
             charges_added.append(
-                insert_charge(store, rental_id, "damage", damage_charged, damage_note)
+                insert_charge(
+                    store, rental_id, "damage", damage_charged, damage_note, event_at=returned_at
+                )
             )
         if cleaning_cents > 0:
             charges_added.append(
-                insert_charge(store, rental_id, "cleaning", cleaning_cents, note or "cleaning")
+                insert_charge(
+                    store,
+                    rental_id,
+                    "cleaning",
+                    cleaning_cents,
+                    note or "cleaning",
+                    event_at=returned_at,
+                )
             )
         # Damage/cleaning belong to the event, not to one line; they are
         # recorded on the first line's row so the event total is stored
@@ -252,11 +249,7 @@ def partial_return(
         # Every asset that comes back enters turnaround, exactly like a
         # full return, whether or not the rental itself closes.
         turnaround_codes = queue_returned_assets(
-            store,
-            actor,
-            rental_id,
-            [int(line["asset_id"]) for line in returning],
-            at=returned_at,
+            store, actor, rental_id, [int(line["asset_id"]) for line in returning], at=returned_at
         )
         releasable_total = _cumulative_releasable(held, weight_so_far, total_weight)
         store.audit(

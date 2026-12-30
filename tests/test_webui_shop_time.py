@@ -67,8 +67,7 @@ def test_screen_shows_shop_time_and_storage_stays_utc(tmp_path: Path) -> None:
     # Same for the return.
     assert_ok(
         screen.post(
-            f"{base}/return",
-            {"at": "2027-12-29T09:00", "damage": "0.00", "cleaning": "0.00"},
+            f"{base}/return", {"at": "2027-12-29T09:00", "damage": "0.00", "cleaning": "0.00"}
         )
     )
     assert rows(screen.db_path, "SELECT returned_at FROM rentals") == [("2027-12-29T07:00:00Z",)]
@@ -86,20 +85,23 @@ def test_screen_shows_shop_time_and_storage_stays_utc(tmp_path: Path) -> None:
     assert "Due: 2028-01-13 00:00 Africa/Cairo (14 days)" in invoice
     assert "2028-01-12T22:00:00Z" not in invoice
 
-    # The label and conversion follow the configured timezone, not a
-    # fixed offset: the same stored instant in New York is 02:00 EST.
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "America/New_York",
-                "currency": "EGP",
-                "tax_percent": "0",
-                "terms_days": "14",
-            },
-        )
+    # The timezone is part of the record once a booking exists:
+    # relabelling the shop to New York would read the same stored
+    # instant as 02:00 EST and move recorded money across shop-day
+    # and month boundaries, so the change refuses and the page keeps
+    # showing the Cairo shop time the money was recorded in.
+    refused = screen.post(
+        "/setup",
+        {
+            "name": "Harbor Hire",
+            "timezone": "America/New_York",
+            "currency": "EGP",
+            "tax_percent": "0",
+            "terms_days": "14",
+        },
     )
+    assert refused.status >= 400, refused
     home = screen.get().text
-    assert "out 2027-12-27 02:00 America/New_York" in home
+    assert "out 2027-12-27 09:00 Africa/Cairo" in home
+    assert "America/New_York" not in home
     assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [("2027-12-27T07:00:00Z",)]

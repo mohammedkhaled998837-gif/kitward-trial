@@ -13,6 +13,7 @@ from typing import Any
 
 from kitward.store import Store
 from kitward.timeparse import parse_instant
+from kitward.trend_support import booking_cohort
 
 GRACE_SECONDS = 2 * 3600
 _FULL_LATE_SECONDS = 48 * 3600
@@ -48,75 +49,53 @@ def _band(score: Fraction) -> str:
     return "critical"
 
 
+_QUERIES = (
+    "SELECT r.id, r.status, r.starts_at, r.ends_at, r.created_at, "
+    "r.quoted_cents, r.deposit_cents, c.code AS customer_code, "
+    "c.name AS customer_name, c.blocked, rt.id AS rental_id, "
+    "rt.checked_out_at, rt.due_at, rt.returned_at, "
+    "rt.deposit_held_cents FROM reservations r "
+    "JOIN customers c ON c.id = r.customer_id "
+    "LEFT JOIN rentals rt ON rt.reservation_id = r.id "
+    "WHERE {condition} ORDER BY r.created_at, r.id",
+    "SELECT l.reservation_id, a.code AS asset_code, d.code AS depot_code, "
+    "g.code AS category_code FROM reservation_lines l "
+    "JOIN assets a ON a.id = l.asset_id JOIN depots d ON d.id = a.depot_id "
+    "JOIN categories g ON g.id = a.category_id "
+    "WHERE l.reservation_id IN ({marks}) ORDER BY d.code, a.code",
+    "SELECT rt.reservation_id, COALESCE(ch.billed, 0) AS billed_cents, "
+    "COALESCE(ch.rental, 0) AS rental_cents, COALESCE(ch.damage, 0) AS damage_cents, "
+    "COALESCE(ch.cleaning, 0) AS cleaning_cents, COALESCE(ch.late, 0) AS late_cents, "
+    "COALESCE(pay.cash, 0) AS cash_cents, COALESCE(pay.writeoff, 0) AS writeoff_cents, "
+    "COALESCE(pay.deposit_refunded, 0) AS deposit_refunded_cents FROM rentals rt "
+    "LEFT JOIN (SELECT rental_id, SUM(amount_cents) AS billed, "
+    "SUM(CASE WHEN kind = 'rental' THEN amount_cents ELSE 0 END) AS rental, "
+    "SUM(CASE WHEN kind = 'damage' THEN amount_cents ELSE 0 END) AS damage, "
+    "SUM(CASE WHEN kind = 'cleaning' THEN amount_cents ELSE 0 END) AS cleaning, "
+    "SUM(CASE WHEN kind = 'late' THEN amount_cents ELSE 0 END) AS late "
+    "FROM charges GROUP BY rental_id) ch ON ch.rental_id = rt.id "
+    "LEFT JOIN (SELECT rental_id, SUM(CASE WHEN kind = 'payment' THEN amount_cents "
+    "WHEN kind = 'refund' AND lower(note) NOT LIKE 'deposit refund%' "
+    "THEN -amount_cents ELSE 0 END) AS cash, "
+    "SUM(CASE WHEN kind = 'writeoff' THEN amount_cents ELSE 0 END) AS writeoff, "
+    "SUM(CASE WHEN kind = 'refund' AND lower(note) LIKE 'deposit refund%' "
+    "THEN amount_cents ELSE 0 END) AS deposit_refunded "
+    "FROM payments GROUP BY rental_id) pay ON pay.rental_id = rt.id "
+    "WHERE rt.reservation_id IN ({marks})",
+)
+
+
 def cohort(store: Store, condition: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
     """Bookings with lines, audit and money, in four set-based queries.
 
     ``condition`` is a fixed literal chosen by the caller in
     ``booking_quality``; every value travels as a bound parameter.
     """
-    reservations = store.fetch_all(
-        "SELECT r.id, r.status, r.starts_at, r.ends_at, r.created_at, "  # noqa: S608
-        "r.quoted_cents, r.deposit_cents, c.code AS customer_code, "
-        "c.name AS customer_name, c.blocked, rt.id AS rental_id, "
-        "rt.checked_out_at, rt.due_at, rt.returned_at, "
-        "rt.deposit_held_cents FROM reservations r "
-        "JOIN customers c ON c.id = r.customer_id "
-        "LEFT JOIN rentals rt ON rt.reservation_id = r.id "
-        f"WHERE {condition} ORDER BY r.created_at, r.id",
-        params,
-    )
-    if not reservations:
-        return []
-    ids = [int(row["id"]) for row in reservations]
-    marks = ", ".join("?" for _ in ids)
-    lines = store.fetch_all(
-        "SELECT l.reservation_id, a.code AS asset_code, d.code AS depot_code, "  # noqa: S608
-        "g.code AS category_code FROM reservation_lines l "
-        "JOIN assets a ON a.id = l.asset_id JOIN depots d ON d.id = a.depot_id "
-        "JOIN categories g ON g.id = a.category_id "
-        f"WHERE l.reservation_id IN ({marks}) ORDER BY d.code, a.code",
-        tuple(ids),
-    )
-    audits = store.fetch_all(
-        "SELECT entity_id FROM audit_log WHERE entity = 'reservation' "  # noqa: S608
-        f"AND action = 'reservation.confirmed' AND entity_id IN ({marks})",
-        tuple(ids),
-    )
-    money = store.fetch_all(
-        "SELECT rt.reservation_id, COALESCE(ch.billed, 0) AS billed_cents, "  # noqa: S608
-        "COALESCE(ch.rental, 0) AS rental_cents, COALESCE(ch.damage, 0) AS damage_cents, "
-        "COALESCE(ch.cleaning, 0) AS cleaning_cents, COALESCE(ch.late, 0) AS late_cents, "
-        "COALESCE(pay.cash, 0) AS cash_cents, COALESCE(pay.writeoff, 0) AS writeoff_cents, "
-        "COALESCE(pay.deposit_refunded, 0) AS deposit_refunded_cents FROM rentals rt "
-        "LEFT JOIN (SELECT rental_id, SUM(amount_cents) AS billed, "
-        "SUM(CASE WHEN kind = 'rental' THEN amount_cents ELSE 0 END) AS rental, "
-        "SUM(CASE WHEN kind = 'damage' THEN amount_cents ELSE 0 END) AS damage, "
-        "SUM(CASE WHEN kind = 'cleaning' THEN amount_cents ELSE 0 END) AS cleaning, "
-        "SUM(CASE WHEN kind = 'late' THEN amount_cents ELSE 0 END) AS late "
-        "FROM charges GROUP BY rental_id) ch ON ch.rental_id = rt.id "
-        "LEFT JOIN (SELECT rental_id, SUM(CASE WHEN kind = 'payment' THEN amount_cents "
-        "WHEN kind = 'refund' AND lower(note) NOT LIKE 'deposit refund%' "
-        "THEN -amount_cents ELSE 0 END) AS cash, "
-        "SUM(CASE WHEN kind = 'writeoff' THEN amount_cents ELSE 0 END) AS writeoff, "
-        "SUM(CASE WHEN kind = 'refund' AND lower(note) LIKE 'deposit refund%' "
-        "THEN amount_cents ELSE 0 END) AS deposit_refunded "
-        "FROM payments GROUP BY rental_id) pay ON pay.rental_id = rt.id "
-        f"WHERE rt.reservation_id IN ({marks})",
-        tuple(ids),
-    )
-    lines_by: dict[int, list[Any]] = {}
-    for line in lines:
-        lines_by.setdefault(int(line["reservation_id"]), []).append(line)
-    confirmed_audited = {int(row["entity_id"]) for row in audits}
-    money_by = {int(row["reservation_id"]): row for row in money}
-    return [_entry(row, lines_by, confirmed_audited, money_by) for row in reservations]
+    return booking_cohort(store, condition, params, _QUERIES, _entry)
 
 
 def _entry(
-    row: Any,
-    lines_by: dict[int, list[Any]],
-    confirmed_audited: set[int],
-    money_by: dict[int, Any],
+    row: Any, lines_by: dict[int, list[Any]], confirmed_audited: set[int], money_by: dict[int, Any]
 ) -> dict[str, Any]:
     reservation_id = int(row["id"])
     status = str(row["status"])

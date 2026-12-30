@@ -2,52 +2,33 @@
 
 from __future__ import annotations
 
-from datetime import timedelta, tzinfo
+from datetime import timedelta
 
 import pytest
 
 from conftest import (
     START,
+    OffsetlessTz,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     insert_transfer,
     raises_code,
     stamp,
 )
+from conftest import staffing_rental_row as _rental
 from kitward import depot_staffing
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 END = START + timedelta(days=10)
 STAFF = {"NORTH": 1, "SOUTH": 0}
-
-
-def _rental(
-    store: Store,
-    reservation_id: int,
-    *,
-    checkout_days: float,
-    due_days: float,
-    returned_days: float | None,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            stamp(START + timedelta(days=checkout_days)),
-            stamp(START + timedelta(days=due_days)),
-            stamp(START + timedelta(days=returned_days)) if returned_days is not None else None,
-            "returned" if returned_days is not None else "out",
-            stamp(START + timedelta(days=checkout_days)),
-        ),
-    )
-    return int(cursor.lastrowid or 0)
 
 
 def _hire(
@@ -100,8 +81,7 @@ def _inspection(store: Store, asset_id: int, *, days: float, hours: float = 0) -
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST", active=0)
     category = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
@@ -262,11 +242,7 @@ def test_staffing_exact(world: Store) -> None:
 def test_bands_and_handling_override(world: Store) -> None:
     one_day = START + timedelta(days=1)
     overloaded = depot_staffing.staffing_report(
-        world,
-        START,
-        one_day,
-        {"NORTH": 1},
-        handling_minutes={"checkout_lines": 200},
+        world, START, one_day, {"NORTH": 1}, handling_minutes={"checkout_lines": 200}
     )
     north = overloaded["depots"][0]
     assert north["demand_minutes"] == 830
@@ -332,43 +308,59 @@ def test_empty_store(store: Store) -> None:
 
 
 def test_validation(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        depot_staffing.staffing_report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_staffing.staffing_report(world, START, START + timedelta(days=3661))
-    with raises_code(ValidationError, "bad_time"):
-        depot_staffing.staffing_report(world, "2026-02-02T09:00:00.5Z", END)
+    assert_validation_refusals(
+        ("bad_window", lambda: depot_staffing.staffing_report(world, END, START)),
+        (
+            "bad_window",
+            lambda: depot_staffing.staffing_report(world, START, START + timedelta(days=3661)),
+        ),
+        ("bad_time", lambda: depot_staffing.staffing_report(world, "2026-02-02T09:00:00.5Z", END)),
+    )
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: object) -> None:
-            return None
-
-    with raises_code(ValidationError, "bad_time"):
-        depot_staffing.staffing_report(world, START.replace(tzinfo=OffsetLess()), END)
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, target_utilization_percent=0)
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, target_utilization_percent=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, shift_minutes=59)
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: depot_staffing.staffing_report(
+                world, START.replace(tzinfo=OffsetlessTz()), END
+            ),
+        ),
+        ("bad_int", lambda: depot_staffing.staffing_report(world, START, END, limit=10**5000)),
+        (
+            "bad_int",
+            lambda: depot_staffing.staffing_report(world, START, END, target_utilization_percent=0),
+        ),
+        (
+            "bad_int",
+            lambda: depot_staffing.staffing_report(
+                world, START, END, target_utilization_percent=10**5000
+            ),
+        ),
+        ("bad_int", lambda: depot_staffing.staffing_report(world, START, END, shift_minutes=59)),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         depot_staffing.staffing_report(world, START, END, {"WEST": 1})
-    with raises_code(ValidationError, "duplicate_depot"):
-        depot_staffing.staffing_report(world, START, END, {"NORTH": 1, " NORTH ": 2})
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, {"NORTH": -1})
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, {"NORTH": True})
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, {"NORTH": 10**5000})
-    with raises_code(ValidationError, "bad_staffing"):
-        depot_staffing.staffing_report(world, START, END, [("NORTH", 1)])  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_staffing"):
-        depot_staffing.staffing_report(world, START, END, handling_minutes={"coffee": 5})
-    with raises_code(ValidationError, "bad_int"):
-        depot_staffing.staffing_report(world, START, END, handling_minutes={"inspections": -1})
+    assert_validation_refusals(
+        (
+            "duplicate_depot",
+            lambda: depot_staffing.staffing_report(world, START, END, {"NORTH": 1, " NORTH ": 2}),
+        ),
+        ("bad_int", lambda: depot_staffing.staffing_report(world, START, END, {"NORTH": -1})),
+        ("bad_int", lambda: depot_staffing.staffing_report(world, START, END, {"NORTH": True})),
+        ("bad_int", lambda: depot_staffing.staffing_report(world, START, END, {"NORTH": 10**5000})),
+        ("bad_staffing", lambda: depot_staffing.staffing_report(world, START, END, [("NORTH", 1)])),
+        (
+            "bad_staffing",
+            lambda: depot_staffing.staffing_report(
+                world, START, END, handling_minutes={"coffee": 5}
+            ),
+        ),
+        (
+            "bad_int",
+            lambda: depot_staffing.staffing_report(
+                world, START, END, handling_minutes={"inspections": -1}
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         depot_staffing.depot_staffing(world, "WEST", START, END)
     with raises_code(ValidationError, "bad_report"):

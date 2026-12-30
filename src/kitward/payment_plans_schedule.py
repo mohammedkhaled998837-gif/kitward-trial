@@ -11,41 +11,38 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from kitward import markers
 from kitward.errors import ValidationError
 from kitward.money import format_money, split_evenly
 from kitward.timeparse import format_instant, parse_instant
+from kitward.validation import MAX_ID as MAX_SCHEDULE_CENTS
+from kitward.validation import bounded_check
 
 MAX_INSTALMENTS = 60
 MAX_INTERVAL_DAYS = 366
 # A caller-supplied schedule is bounded like other caller batches, and a
 # single instalment may not exceed the largest storable integer.
 MAX_SCHEDULE_ENTRIES = 1000
-MAX_SCHEDULE_CENTS = 2**63 - 1
 
 
 def require_instant(value: datetime, *, field: str) -> datetime:
-    if not isinstance(value, datetime) or value.tzinfo is None:
-        raise ValidationError(f"{field} must be an aware datetime", code="bad_time")
-    if value.microsecond:
-        # Stored instants are second-precision; truncating would move
-        # the due instant silently.
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    return value
+    return markers.checked_moment(
+        value,
+        field=field,
+        none="must be an aware datetime",
+        text="refuse",
+        aware="must be an aware datetime",
+        naive="must be an aware datetime",
+        micro="must not carry fractional seconds",
+        convert="asis",
+    )
 
 
-def checked_count(value: int, *, field: str, minimum: int, maximum: int) -> int:
-    # Checked by hand: require_int embeds the value in its message, and
-    # formatting an integer with thousands of digits raises ValueError.
-    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-        raise ValidationError(f"{field} must be a whole number in range", code="bad_int")
-    return value
+checked_count = bounded_check("{field} must be a whole number in range")
 
 
 def plan_schedule(
-    balance_cents: int,
-    instalments: int,
-    first_due: datetime,
-    interval_days: int = 30,
+    balance_cents: int, instalments: int, first_due: datetime, interval_days: int = 30
 ) -> list[dict[str, Any]]:
     """Split a balance into dated instalments that sum back exactly.
 

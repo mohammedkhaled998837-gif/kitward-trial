@@ -19,9 +19,7 @@ from kitward.money import percent_of
 
 
 def bundle_daily_rate(
-    component_daily_cents: int,
-    bundle_percent: int | None,
-    bundle_daily_rate_cents: int | None,
+    component_daily_cents: int, bundle_percent: int | None, bundle_daily_rate_cents: int | None
 ) -> tuple[int, dict[str, Any]]:
     """Validate the proposed bundle price and resolve its daily rate.
 
@@ -41,8 +39,7 @@ def bundle_daily_rate(
             or not 1 <= bundle_percent <= 90
         ):
             raise ValidationError(
-                "bundle_percent must be a whole percent from 1 to 90",
-                code="bad_bundle_price",
+                "bundle_percent must be a whole percent from 1 to 90", code="bad_bundle_price"
             )
         daily = component_daily_cents - percent_of(component_daily_cents, bundle_percent)
         return daily, {"kind": "percent", "percent": bundle_percent, "daily_rate_cents": daily}
@@ -53,8 +50,7 @@ def bundle_daily_rate(
         or not 0 <= bundle_daily_rate_cents <= MAX_AMOUNT_CENTS
     ):
         raise ValidationError(
-            "bundle_daily_rate_cents must be non-negative storable cents",
-            code="bad_bundle_price",
+            "bundle_daily_rate_cents must be non-negative storable cents", code="bad_bundle_price"
         )
     return bundle_daily_rate_cents, {
         "kind": "fixed_daily",
@@ -78,8 +74,7 @@ def allocate(total_cents: int, weights: list[int]) -> list[int]:
     allocated = [share.numerator // share.denominator for share in shares]
     leftover = total_cents - sum(allocated)
     order = sorted(
-        range(len(weights)),
-        key=lambda index: (-(shares[index] - allocated[index]), index),
+        range(len(weights)), key=lambda index: (-(shares[index] - allocated[index]), index)
     )
     for index in order[:leftover]:
         allocated[index] += 1

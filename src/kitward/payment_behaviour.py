@@ -31,12 +31,12 @@ from collections.abc import Mapping
 from itertools import pairwise
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import DAY_SECONDS as _DAY
+from kitward.errors import NotFoundError
 from kitward.payment_behaviour_data import _classify as _classify
 from kitward.payment_behaviour_data import _load
 from kitward.payment_behaviour_support import BANDS as _BANDS
 from kitward.payment_behaviour_support import BUCKETS as _BUCKETS
-from kitward.payment_behaviour_support import DAY as _DAY
 from kitward.payment_behaviour_support import Instant
 from kitward.payment_behaviour_support import band as _band
 from kitward.payment_behaviour_support import checked_limit as _checked_limit
@@ -50,7 +50,9 @@ from kitward.payment_behaviour_support import weekday_rows as _weekday_rows
 from kitward.payment_behaviour_support import window as _window
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, single_entry, trend_report
 from kitward.trend_support import median_values as _median
+from kitward.trend_support import report_rows as _report_rows
 from kitward.validation import require_code
 
 __all__ = [
@@ -158,26 +160,21 @@ def _customer_row(customer: dict[str, Any], events: list[dict[str, Any]]) -> dic
     }
 
 
-def payment_behaviour_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def payment_behaviour_report(call: TrendCall) -> dict[str, Any]:
     """Read-only payment behaviour for the half-open window.
 
     ``customer_code`` restricts the list (and totals) to that
     customer; unknown is ``customer_not_found``. ``limit`` caps the
     ranked list after ranking; totals cover every selected customer.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _window(starts_at, ends_at)
-    checked_limit = _checked_limit(limit)
+    checked_limit = _checked_limit(call.limit)
     months = _months(start, end)
     customers, grouped = _load(store, start, end)
-    if customer_code is not None:
-        code = require_code(customer_code, field="customer_code")
+    if call.customer_code is not None:
+        code = require_code(call.customer_code, field="customer_code")
         customers = [row for row in customers if row["code"] == code]
         if not customers:
             raise NotFoundError(f"customer {code} not found", code="customer_not_found")
@@ -275,42 +272,40 @@ def customer_payment_behaviour(
 ) -> dict[str, Any]:
     """One customer's row with fleet rank; unknown is
     ``customer_not_found``, quiet is an honest zero row."""
-    code = require_code(customer_code, field="customer_code")
-    report = payment_behaviour_report(store, starts_at, ends_at)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "customer": row,
-            }
-    raise NotFoundError(f"customer {code} not found", code="customer_not_found")
+    return single_entry(
+        customer_code,
+        field="customer_code",
+        report=lambda: payment_behaviour_report(store, starts_at, ends_at),
+        list_key="customers",
+        code_key="customer_code",
+        header=("starts_at", "ends_at"),
+        wrap_key="customer",
+        missing=lambda code: NotFoundError(f"customer {code} not found", code="customer_not_found"),
+    )
 
 
 def payment_behaviour_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten the ranked customers for CSV/table rendering."""
-    customers = report.get("customers") if isinstance(report, Mapping) else None
-    if not isinstance(customers, list) or any(
-        not isinstance(row, Mapping) or "customer_code" not in row for row in customers
-    ):
-        raise ValidationError("report is not a payment behaviour report", code="bad_report")
-    return [
-        {
-            "rank": row["rank"],
-            "customer_code": row["customer_code"],
-            "band": row["band"],
-            "payment_count": row["payment_count"],
-            "paid_cents": row["paid_cents"],
-            "mean_payment_cents": row["mean_payment_cents"],
-            "median_payment_cents": row["median_payment_cents"],
-            "median_gap_days": row["median_gap_days"],
-            "weekend_share_percent": row["weekend_share_percent"],
-            "refunded_cents": row["refunded_cents"],
-            "writeoff_cents": row["writeoff_cents"],
-            "deposit_refunded_cents": row["deposit_refunded_cents"],
-            "net_cash_cents": row["net_cash_cents"],
-            "net_settlement_cents": row["net_settlement_cents"],
-            "reasons": ",".join(row["reasons"]),
-        }
-        for row in customers
-    ]
+    return _report_rows(
+        report,
+        "customers",
+        "report is not a payment behaviour report",
+        ("customer_code",),
+        (
+            "rank",
+            "customer_code",
+            "band",
+            "payment_count",
+            "paid_cents",
+            "mean_payment_cents",
+            "median_payment_cents",
+            "median_gap_days",
+            "weekend_share_percent",
+            "refunded_cents",
+            "writeoff_cents",
+            "deposit_refunded_cents",
+            "net_cash_cents",
+            "net_settlement_cents",
+        ),
+        join_key="reasons",
+    )

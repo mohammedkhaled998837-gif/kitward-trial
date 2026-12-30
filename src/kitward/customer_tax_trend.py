@@ -32,17 +32,11 @@ only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
 from kitward.asset_invoice_trend import _checked_tax
-from kitward.asset_revenue_trend import (
-    _checked_limit,
-    _month_segments,
-    _percent,
-    _require_filter,
-)
+from kitward.asset_revenue_trend import _checked_limit, _month_segments, _percent, _require_filter
 from kitward.customer_tax_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.customer_tax_trend_cohort import aggregates as _aggregates
 from kitward.customer_tax_trend_cohort import blank_kind as _blank_kind
@@ -66,37 +60,27 @@ from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import checked_window as _checked_window
 from kitward.validation import require_code
 
-Instant = datetime | str
-
-__all__ = [
-    "Instant",
-    "customer_tax_trend",
-    "customer_tax_trend_report",
-    "customer_tax_trend_rows",
-]
+__all__ = ["Instant", "customer_tax_trend", "customer_tax_trend_report", "customer_tax_trend_rows"]
 
 
 _fleet_months = _scoped_fleet_months_fn(_blank_month, _SUM_KEYS, "customer", ("charge_count",))
 
 
-def customer_tax_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    tax_percent: int = 0,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("tax_percent", "customer_code", "depot_code", "category_code", "limit")
+def customer_tax_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly modelled-tax trend per customer; read-only. Bad
     instants, reversed/empty or >10-year windows, bad tax and unknown
     filters refused; ``limit`` caps the list only. A customer filter
     keeps fleet rank."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    tax_percent, customer_code, depot_code = call.tax_percent, call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     # Tax is refused before the row cap, as before: window first with
     # no cap, then tax, then the cap.
     start, end, _ = _checked_window(starts_at, ends_at, None, moment_fn=_checked_moment)
@@ -115,7 +99,9 @@ def customer_tax_trend_report(
     customers = store.fetch_all(
         "SELECT id, code, name, blocked, credit_limit_cents FROM customers ORDER BY code"
     )
-    data = _aggregates(store, start_text, end_text, segments, depot, category, checked_tax)
+    data = _aggregates(
+        store, _CohortWindow(start_text, end_text, segments), depot, category, checked_tax
+    )
     entries: list[dict[str, Any]] = []
     for customer, customer_id, months in _entity_month_rows(
         customers, data, segments, _blank_month

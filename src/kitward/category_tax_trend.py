@@ -38,20 +38,16 @@ incidences; the window count is charge rows.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
 from kitward.asset_invoice_trend import _checked_tax
-from kitward.asset_revenue_trend import (
-    _checked_limit,
-    _month_segments,
-    _percent,
-    _require_filter,
-)
+from kitward.asset_revenue_trend import _checked_limit, _month_segments, _percent, _require_filter
 from kitward.asset_tax_trend import _KINDS, _SUM_KEYS, _decorate, _trend
 from kitward.category_tax_trend_cohort import aggregates as _aggregates
 from kitward.category_tax_trend_cohort import blank_month as _blank_month
+from kitward.category_trend_support import category_entry_months as _category_entry_months
+from kitward.category_trend_support import category_money_close as _category_money_close
 from kitward.scoped_trend_support import category_entry_head as _category_entry_head
 from kitward.scoped_trend_support import category_register as _category_register
 from kitward.scoped_trend_support import kind_fields as _kind_fields
@@ -65,23 +61,16 @@ from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import require_known_code as _require_known_code
 from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
 from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_report as _scoped_report
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.validation import require_code
 
-Instant = datetime | str
-
-__all__ = [
-    "Instant",
-    "category_tax_trend",
-    "category_tax_trend_report",
-    "category_tax_trend_rows",
-]
+__all__ = ["Instant", "category_tax_trend", "category_tax_trend_report", "category_tax_trend_rows"]
 
 _fleet_months = _scoped_fleet_months_fn(
     _blank_month,
@@ -106,19 +95,14 @@ def _reasons(entry: Mapping[str, Any]) -> list[str]:
     )
 
 
-def category_tax_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    tax_percent: int = 0,
-    category_code: str | None = None,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("tax_percent", "category_code", "depot_code", "limit")
+def category_tax_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly modelled-tax trend per category; read-only. Bad
     instants, reversed/empty or >10-year windows, bad tax and unknown
     filters refused; ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    tax_percent, category_code, depot_code = call.tax_percent, call.category_code, call.depot_code
+    limit = call.limit
     start, end = _ordered_window(starts_at, ends_at, _checked_moment)
     require_window_cap(start, end)
     checked_tax = _checked_tax(tax_percent)
@@ -131,14 +115,12 @@ def category_tax_trend_report(
     _require_known_code(
         categories, wanted, message=f"category {wanted!r} does not exist", code="category_not_found"
     )
-    data = _aggregates(store, start_text, end_text, segments, depot, checked_tax)
+    data = _aggregates(store, _CohortWindow(start_text, end_text, segments), depot, checked_tax)
     monthly: dict[tuple[int, str], dict[str, Any]] = data["monthly"]
     entries: list[dict[str, Any]] = []
     for category in categories:
         category_id = int(category["id"])
-        months = [
-            dict(monthly.get((category_id, str(s["month"]))) or _blank_month(s)) for s in segments
-        ]
+        months = _category_entry_months(monthly, category_id, segments, _blank_month)
         category_kinds = data["kinds"].get(category_id, dict.fromkeys(_KINDS, 0))
         category_counts = data["kind_counts"].get(category_id, dict.fromkeys(_KINDS, 0))
         entries.append(
@@ -188,16 +170,17 @@ def category_tax_trend_report(
         window_rental_count=data["window_rental_count"],
         direction_counts=_money_direction_counts(entries),
     )
-    return _scoped_report(
+    return _category_money_close(
         ranked,
-        code_key="category_code",
-        wanted=wanted,
-        limit=checked_limit,
-        window=(start_text, end_text),
-        months=(segments, fleet_months),
-        totals=totals,
+        wanted,
+        checked_limit,
+        start_text,
+        end_text,
+        segments,
+        fleet_months,
+        totals,
+        depot,
         head=dict(tax_percent=checked_tax, category_code=wanted, depot_code=depot),
-        entries_key="categories",
     )
 
 

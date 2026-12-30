@@ -50,16 +50,18 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_SHARE_SQL, LINE_POSITIONS_CTE
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
 from kitward.asset_report_support import scoped_assets as _scoped_assets
+from kitward.asset_report_support import two_decimals as _two_decimals
 from kitward.asset_roi_ranking_scoring import BANDS, MAX_LIMIT, Instant
 from kitward.asset_roi_ranking_scoring import checked_instant as _checked_instant
 from kitward.asset_roi_ranking_scoring import entry as _entry
-from kitward.asset_roi_ranking_scoring import two_decimals as _two_decimals
 from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import none_last_key
 from kitward.validation import require_code, require_int
 
 __all__ = [
@@ -75,30 +77,17 @@ __all__ = [
 def _charge_events(store: Store, moment_text: str) -> dict[int, list[tuple[datetime, int, str]]]:
     """Per-asset revenue shares: (instant, cents, kind), set-based."""
     rows = store.fetch_all(
-        """
-        WITH line_positions AS (
-            SELECT rl.reservation_id AS reservation_id,
-                   rl.asset_id AS asset_id,
-                   COUNT(*) OVER (PARTITION BY rl.reservation_id) AS line_count,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY rl.reservation_id ORDER BY a.code
-                   ) AS position
-            FROM reservation_lines rl
-            JOIN assets a ON a.id = rl.asset_id
-        )
+        f"""
+        {LINE_POSITIONS_CTE}
         SELECT lp.asset_id AS asset_id, c.kind AS kind,
                c.created_at AS created_at,
-               c.amount_cents / lp.line_count
-                   + CASE WHEN lp.position = 1
-                          THEN c.amount_cents
-                               - (c.amount_cents / lp.line_count) * lp.line_count
-                          ELSE 0 END AS share_cents
+               {CHARGE_SHARE_SQL} AS share_cents
         FROM charges c
         JOIN rentals rt ON rt.id = c.rental_id
         JOIN line_positions lp ON lp.reservation_id = rt.reservation_id
         WHERE c.kind IN ('rental', 'late', 'damage') AND c.created_at <= ?
         ORDER BY lp.asset_id, c.created_at, c.id
-        """,
+        """,  # noqa: S608 -- fixed CTE/share constants, values bound
         (moment_text,),
     )
     events: dict[int, list[tuple[datetime, int, str]]] = {}
@@ -204,9 +193,7 @@ def roi_ranking(
 
     def sort_key(pair: tuple[dict[str, Any], Fraction | None]) -> tuple[Any, ...]:
         entry, payback = pair
-        if payback is None:
-            return (1, Fraction(0), -int(entry["net_cents"]), entry["asset_code"])
-        return (0, -payback, -int(entry["net_cents"]), entry["asset_code"])
+        return none_last_key(payback, entry["asset_code"], sign=-1, net=int(entry["net_cents"]))
 
     scored.sort(key=sort_key)
     entries = []

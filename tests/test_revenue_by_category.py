@@ -7,20 +7,22 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_reservation,
+    instant_charge_row,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.reports import revenue
-from kitward.revenue_by_category import (
-    category_revenue,
-    revenue_breakdown,
-    revenue_rows,
-)
+from kitward.revenue_by_category import category_revenue, revenue_breakdown, revenue_rows
 from kitward.store import Store
 
 UTC = timezone.utc  # datetime.UTC is 3.11+; the alias is the same object
@@ -53,13 +55,6 @@ def _rental(store: Store, customer_id: int, asset_ids: list[int]) -> int:
     return int(cursor.lastrowid or 0)
 
 
-def _charge(store: Store, rental_id: int, kind: str, cents: int, created_at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-        (rental_id, kind, cents, created_at),
-    )
-
-
 def seed_world(store: Store) -> None:
     """Jan-Mar 2026 world; every expected cent below is hand-computed.
 
@@ -70,11 +65,9 @@ def seed_world(store: Store) -> None:
     delivery 9,000 in Feb, 3,000 per line. R4 has no lines: other 777
     unattributed. Two charges sit outside the window.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST", active=0)
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
@@ -83,18 +76,18 @@ def seed_world(store: Store) -> None:
     lift2 = insert_asset(store, "LIFT-2", south, lift)
 
     r1 = _rental(store, customer, [gen1, lift2])
-    _charge(store, r1, "rental", 10001, "2026-02-01T09:00:00Z")
-    _charge(store, r1, "damage", -1001, "2026-02-10T09:00:00Z")
+    instant_charge_row(store, r1, "rental", 10001, "2026-02-01T09:00:00Z", note=False)
+    instant_charge_row(store, r1, "damage", -1001, "2026-02-10T09:00:00Z", note=False)
     r2 = _rental(store, customer, [gen2])
-    _charge(store, r2, "rental", 20000, "2026-01-20T09:00:00Z")
-    _charge(store, r2, "cleaning", 0, "2026-02-05T09:00:00Z")
-    _charge(store, r2, "late", 3000, "2026-03-01T09:00:00Z")
-    _charge(store, r2, "rental", 99999, "2026-01-14T09:00:00Z")
-    _charge(store, r2, "rental", 88888, "2026-03-15T00:00:00Z")
+    instant_charge_row(store, r2, "rental", 20000, "2026-01-20T09:00:00Z", note=False)
+    instant_charge_row(store, r2, "cleaning", 0, "2026-02-05T09:00:00Z", note=False)
+    instant_charge_row(store, r2, "late", 3000, "2026-03-01T09:00:00Z", note=False)
+    instant_charge_row(store, r2, "rental", 99999, "2026-01-14T09:00:00Z", note=False)
+    instant_charge_row(store, r2, "rental", 88888, "2026-03-15T00:00:00Z", note=False)
     r3 = _rental(store, customer, [gen1, gen2, lift1])
-    _charge(store, r3, "delivery", 9000, "2026-02-15T09:00:00Z")
+    instant_charge_row(store, r3, "delivery", 9000, "2026-02-15T09:00:00Z", note=False)
     r4 = _rental(store, customer, [])
-    _charge(store, r4, "other", 777, "2026-02-20T09:00:00Z")
+    instant_charge_row(store, r4, "other", 777, "2026-02-20T09:00:00Z", note=False)
     store.connection.commit()
 
 
@@ -246,10 +239,10 @@ def test_category_revenue_and_rows(store: Store) -> None:
     rows = revenue_rows(report)
     assert rows == report["cells"]
     assert rows is not report["cells"]
-    with raises_code(ValidationError, "bad_report"):
-        revenue_rows({"cells": [{"category_code": "POWER"}]})
-    with raises_code(ValidationError, "bad_report"):
-        revenue_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: revenue_rows({"cells": [{"category_code": "POWER"}]})),
+        ("bad_report", lambda: revenue_rows({})),
+    )
 
 
 def test_half_open_boundaries_and_offset_equivalence(store: Store) -> None:
@@ -258,8 +251,8 @@ def test_half_open_boundaries_and_offset_equivalence(store: Store) -> None:
     customer = insert_customer(store, "CUST-1")
     asset = insert_asset(store, "GEN-1", depot, category)
     rental = _rental(store, customer, [asset])
-    _charge(store, rental, "rental", 100, "2026-02-01T00:00:00Z")
-    _charge(store, rental, "rental", 200, "2026-03-01T00:00:00Z")
+    instant_charge_row(store, rental, "rental", 100, "2026-02-01T00:00:00Z", note=False)
+    instant_charge_row(store, rental, "rental", 200, "2026-03-01T00:00:00Z", note=False)
     store.connection.commit()
 
     report = revenue_breakdown(store, "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z")
@@ -298,11 +291,9 @@ def test_negative_only_window_has_no_shares(store: Store) -> None:
 
 def test_read_only(store: Store) -> None:
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log", ())
-    revenue_breakdown(store, START, END)
-    category_revenue(store, "POWER", START, END)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log", ())
-    assert before == after
+    with unchanged(store, audit_count):
+        revenue_breakdown(store, START, END)
+        category_revenue(store, "POWER", START, END)
 
 
 @pytest.mark.parametrize(
@@ -313,11 +304,7 @@ def test_read_only(store: Store) -> None:
         ("2026-01-15T00:00:00.500Z", END, "bad_time"),
         ("2026-01-15T00:00:00", END, "bad_time"),
         (datetime(2026, 1, 15), END, "bad_time"),
-        (
-            datetime(2026, 1, 15, microsecond=1, tzinfo=UTC),
-            END,
-            "bad_time",
-        ),
+        (datetime(2026, 1, 15, microsecond=1, tzinfo=UTC), END, "bad_time"),
         ("not-a-time", END, "bad_time"),
         ("1970-01-01T00:00:00Z", "2030-01-01T00:00:00Z", "bad_window"),
     ],

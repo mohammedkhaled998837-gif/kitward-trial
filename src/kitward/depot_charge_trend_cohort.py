@@ -13,6 +13,8 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.asset_charge_trend import _add_share, _blank_month
+from kitward.ledger_rows import CHARGE_KINDS as KINDS
+from kitward.scoped_trend_support import CHARGE_TREND_SUM_KEYS as SUM_KEYS
 from kitward.scoped_trend_support import (
     aggregate_setup,
     blank_month_cells,
@@ -23,29 +25,16 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
-
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-SUM_KEYS = (
-    "gross_charges_cents",
-    "credits_cents",
-    "net_charges_cents",
-    "rental_cents",
-    "extras_cents",
-    "charge_count",
-    "positive_count",
-    "negative_count",
-    "zero_count",
-)
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     category: str | None,
 ) -> dict[str, Any]:
     """Per-depot monthly shares in scope, plus reconciliation figures."""
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     kinds: dict[int, dict[str, int]] = {}
     kind_counts: dict[int, dict[str, int]] = {}

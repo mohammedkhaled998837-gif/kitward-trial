@@ -8,9 +8,8 @@ import random
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import pytest
-
-from conftest import START, UTC, OffsetlessTz, raises_code, seed_fleet
+from conftest import START, UTC, OffsetlessTz, count_snapshot, raises_code, seeded_kit_fleet_store
+from conftest import default_quote as quote
 from kitward import bookings, pricing, quotes
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -42,27 +41,11 @@ TABLES = [
 ]
 
 
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store, kits=True)
-    return store
+seeded = seeded_kit_fleet_store
 
 
 def snapshot(store: Store) -> tuple[int, ...]:
-    count = "SELECT COUNT(*) AS n FROM {}"
-    return tuple(int(store.fetch_one(count.format(t))["n"]) for t in TABLES)
-
-
-def quote(store: Store, **overrides: Any) -> dict[str, Any]:
-    request: dict[str, Any] = {
-        "customer_code": "CUST-1",
-        "starts_at": START,
-        "ends_at": START + timedelta(days=2),
-        "asset_codes": ["GEN-1"],
-        "now": NOW,
-    }
-    request.update(overrides)
-    return quotes.quote_reservation(store, **request)
+    return count_snapshot(store, *TABLES)
 
 
 percent = lambda cents, value: (cents * value + 50) // 100  # noqa: E731
@@ -455,16 +438,10 @@ def test_offsets_weekend_boundary_and_validity(seeded: Store) -> None:
     friday_late = datetime(2026, 2, 6, 23, 30, tzinfo=UTC)
     saturday = datetime(2026, 2, 7, 0, 30, tzinfo=UTC)
     before_weekend = quote(
-        seeded,
-        starts_at=friday_late,
-        ends_at=friday_late + timedelta(hours=2),
-        pricing_rule=rule,
+        seeded, starts_at=friday_late, ends_at=friday_late + timedelta(hours=2), pricing_rule=rule
     )
     on_weekend = quote(
-        seeded,
-        starts_at=saturday,
-        ends_at=saturday + timedelta(hours=2),
-        pricing_rule=rule,
+        seeded, starts_at=saturday, ends_at=saturday + timedelta(hours=2), pricing_rule=rule
     )
     assert before_weekend["weekend_uplift_cents"] == 0
     assert on_weekend["weekend_uplift_cents"] == 2500

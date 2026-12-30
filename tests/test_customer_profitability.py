@@ -7,9 +7,15 @@ from typing import Any
 
 import pytest
 
-from conftest import insert_customer, raises_code
+from conftest import (
+    assert_validation_refusals,
+    audit_row,
+    fulfilled_rental_row,
+    insert_customer,
+    raises_code,
+)
 from kitward import customer_profitability, reports
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
 
 START = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -17,42 +23,23 @@ END = datetime(2026, 3, 1, tzinfo=timezone.utc)
 CREATED = "2026-01-01T00:00:00Z"
 
 
-def _rental(
-    store: Store,
-    customer_id: int,
-    charges: list[tuple[str, int, str]],
-) -> int:
+def _rental(store: Store, customer_id: int, charges: list[tuple[str, int, str]]) -> int:
     """One fulfilled rental carrying the given charges; returns reservation id."""
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-        "'2026-02-09T09:00:00Z', 'fulfilled', 0, ?)",
-        (customer_id, CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-        "'2026-02-09T09:00:00Z', '2026-02-09T09:00:00Z', 'returned', ?)",
-        (reservation_id, CREATED),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    for kind, amount, created_at in charges:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-            (rental_id, kind, amount, created_at),
-        )
-    return reservation_id
+    return fulfilled_rental_row(
+        store,
+        customer_id,
+        starts_at="2026-02-02T09:00:00Z",
+        ends_at="2026-02-09T09:00:00Z",
+        reservation_created_at=CREATED,
+        checked_out_at="2026-02-02T09:00:00Z",
+        due_at="2026-02-09T09:00:00Z",
+        returned_at="2026-02-09T09:00:00Z",
+        rental_created_at=CREATED,
+        charges=charges,
+    )[0]
 
 
-def _audit(
-    store: Store, action: str, entity: str, entity_id: int, detail: str, created_at: str
-) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES ('tester', ?, ?, ?, ?, ?)",
-        (action, entity, entity_id, detail, created_at),
-    )
+_audit = audit_row
 
 
 @pytest.fixture()
@@ -291,18 +278,12 @@ def test_offset_text_and_read_only(world: Store) -> None:
 def test_rows_flatten(world: Store) -> None:
     report = customer_profitability.customer_profitability(world, START, END)
     rows = customer_profitability.profitability_rows(report)
-    assert [row["customer_code"] for row in rows] == [
-        "ALPHA",
-        "DELTA",
-        "ECHO",
-        "BETA",
-        "GAMMA",
-    ]
+    assert [row["customer_code"] for row in rows] == ["ALPHA", "DELTA", "ECHO", "BETA", "GAMMA"]
     assert rows[0]["net_cents"] == 138000
-    with raises_code(ValidationError, "bad_report"):
-        customer_profitability.profitability_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        customer_profitability.profitability_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: customer_profitability.profitability_rows({"customers": "nope"})),
+        ("bad_report", lambda: customer_profitability.profitability_rows({})),
+    )
 
 
 def test_empty_store(store: Store) -> None:
@@ -313,17 +294,31 @@ def test_empty_store(store: Store) -> None:
 
 
 def test_validation(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        customer_profitability.customer_profitability(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        customer_profitability.customer_profitability(world, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        customer_profitability.customer_profitability(world, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        customer_profitability.customer_profitability(world, datetime(2026, 2, 1), END)
-    with raises_code(ValidationError, "bad_int"):
-        customer_profitability.customer_profitability(world, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        customer_profitability.customer_profitability(world, START, END, limit=True)
-    with raises_code(ValidationError, "bad_code"):
-        customer_profitability.customer_profitability(world, START, END, customer_code="not a code")
+    assert_validation_refusals(
+        ("bad_window", lambda: customer_profitability.customer_profitability(world, END, START)),
+        ("bad_window", lambda: customer_profitability.customer_profitability(world, START, START)),
+        (
+            "bad_time",
+            lambda: customer_profitability.customer_profitability(
+                world, "2026-02-01T00:00:00.500Z", END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: customer_profitability.customer_profitability(world, datetime(2026, 2, 1), END),
+        ),
+        (
+            "bad_int",
+            lambda: customer_profitability.customer_profitability(world, START, END, limit=0),
+        ),
+        (
+            "bad_int",
+            lambda: customer_profitability.customer_profitability(world, START, END, limit=True),
+        ),
+        (
+            "bad_code",
+            lambda: customer_profitability.customer_profitability(
+                world, START, END, customer_code="not a code"
+            ),
+        ),
+    )

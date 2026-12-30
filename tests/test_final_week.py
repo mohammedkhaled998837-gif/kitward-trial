@@ -23,6 +23,11 @@ Hand totals:
   custody  = 700.00 held - 115.50 kept - 584.50 refunded =    0.00
 Drawer, cash report, customer statement, balances and the web page
 must all read these same numbers.
+
+Event dating: the counter deposit belongs to the checkout day
+(START, February), not the day this test runs, so it is the
+drawer's opening cash today and the cash report window must span
+from the scenario week to today to see every movement once.
 """
 
 from __future__ import annotations
@@ -70,12 +75,7 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
 
     # Deposit plan 700.00 in two; first 350.00 paid cash on account.
     plan = deposit_instalments.create_plan(
-        store,
-        actor,
-        reservation["id"],
-        2,
-        START - timedelta(days=7),
-        interval_days=7,
+        store, actor, reservation["id"], 2, START - timedelta(days=7), interval_days=7
     )
     assert [row["amount_cents"] for row in plan["instalments"]] == [35_000, 35_000]
     deposit_instalments.record_payment(
@@ -121,13 +121,23 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
     assert refund["deposit_remaining_cents"] == 0
 
     # --- The five readings, all hand-calculated above. ---
-    # 1. Drawer: expected = net cash 190.50, counted exactly.
-    drawer = reconcile_cash_drawer(store, tz="UTC", counts={10_000: 1, 5_000: 1, 4_050: 1})
-    assert drawer["expected_cents"] == 19_050  # 775.00 in - 584.50 out
+    # 1. Drawer today: the 350.00 counter deposit was taken on the
+    # checkout day (event-dated START), so it is opening cash; today
+    # adds the 350.00 instalment and 75.00 consumable cash and pays
+    # out the 584.50 refund. Expected = net cash 190.50, counted.
+    drawer = reconcile_cash_drawer(
+        store, tz="UTC", opening_cents=35_000, counts={10_000: 1, 5_000: 1, 4_050: 1}
+    )
+    assert drawer["cash_in_cents"] == 42_500  # 350.00 instalment + 75.00 consumable
+    assert drawer["cash_out_cents"] == 58_450
+    assert drawer["expected_cents"] == 19_050  # 350.00 opening + 425.00 - 584.50
     assert drawer["balanced"] is True
 
-    # 2. Cash report over the same movements: same net, same sides.
-    totals = cash_flow(store, now - timedelta(days=1), now + timedelta(days=1))["totals"]
+    # 2. Cash report over the same movements: the window spans the
+    # scenario week (charges and counter deposit, event-dated) to
+    # today (instalment, consumables, refund), so every movement
+    # appears once: same net, same sides.
+    totals = cash_flow(store, START - timedelta(days=8), now + timedelta(days=1))["totals"]
     assert totals["cash_in_cents"] == 77_500
     assert totals["cash_out_cents"] == 58_450
     assert totals["net_cash_cents"] == drawer["expected_cents"] == 19_050

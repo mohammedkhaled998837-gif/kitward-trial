@@ -20,9 +20,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    Capsys,
     charges_by_kind,
     checkout_cli,
     claim_summary_cli,
@@ -51,7 +50,7 @@ from conftest import write_json_file as write_json
 FEB_2 = "2026-02-02T09:00:00Z"  # a Monday
 
 
-def test_month_in_the_life(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_month_in_the_life(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(
         db,
@@ -244,14 +243,7 @@ def test_month_in_the_life(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert handover["summary"]["deposits_held_cents"] == 50_000
     assert handover["out_rentals"]["ids"] == [int(rental_id)]
     recorded = ok(
-        db,
-        capsys,
-        "handover",
-        "record",
-        "--at",
-        "2026-02-12T12:00:00Z",
-        "--note",
-        "Keys in office",
+        db, capsys, "handover", "record", "--at", "2026-02-12T12:00:00Z", "--note", "Keys in office"
     )
     assert recorded["recorded"] is True
     assert recorded["actor"] == "tester"
@@ -334,14 +326,7 @@ def test_month_in_the_life(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert code == 1
     assert refusal["error"] == "disposal_same_actor"
     approved = ok(
-        db,
-        capsys,
-        "disposal",
-        "approve",
-        "OLD-1",
-        "--at",
-        "2026-02-20T10:00:00Z",
-        actor="manager",
+        db, capsys, "disposal", "approve", "OLD-1", "--at", "2026-02-20T10:00:00Z", actor="manager"
     )
     assert approved["state"] == "approved"
     sold = ok(

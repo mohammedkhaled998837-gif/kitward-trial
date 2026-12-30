@@ -7,27 +7,24 @@ from typing import Any
 
 import pytest
 
-from conftest import at, raises_code, seed_fleet, set_asset_status
+from conftest import (
+    assert_refusals,
+    assert_validation_refusals,
+    at,
+    raises_code,
+    seeded_fleet_store,
+    set_asset_status,
+)
 from kitward import seasonal_pricing
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
 PEAK = {
-    "seasons": [
-        {
-            "name": "peak",
-            "starts_on": "2026-02-03",
-            "ends_on": "2026-02-05",
-            "percent": 25,
-        }
-    ]
+    "seasons": [{"name": "peak", "starts_on": "2026-02-03", "ends_on": "2026-02-05", "percent": 25}]
 }
 
 
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+fleet = seeded_fleet_store
 
 
 def preview(
@@ -103,12 +100,7 @@ def test_discount_season_rounds_per_asset_per_day(fleet: Store) -> None:
         conn.execute("UPDATE assets SET daily_rate_cents = 9999 WHERE code = 'GEN-1'")
     calendar = {
         "seasons": [
-            {
-                "name": "winter",
-                "starts_on": "2026-02-01",
-                "ends_on": "2026-03-01",
-                "percent": -20,
-            }
+            {"name": "winter", "starts_on": "2026-02-01", "ends_on": "2026-03-01", "percent": -20}
         ]
     }
     result = preview(fleet, calendar, assets=["GEN-1"], ends_at=at(days=3))
@@ -164,12 +156,7 @@ def test_touching_seasons_price_their_own_days(fleet: Store) -> None:
     # 11000 + 11000 + 9000 + 9000 against 40000 standard.
     assert result["seasonal_rental_cents"] == 40000
     assert result["difference_cents"] == 0
-    assert [day["season"] for day in result["day_breakdown"]] == [
-        "early",
-        "early",
-        "late",
-        "late",
-    ]
+    assert [day["season"] for day in result["day_breakdown"]] == ["early", "early", "late", "late"]
 
 
 def test_preview_writes_nothing(fleet: Store) -> None:
@@ -442,10 +429,11 @@ def test_percent_bounds_accepted() -> None:
 
 
 def test_unknown_customer_and_asset_refused(fleet: Store) -> None:
-    with raises_code(NotFoundError, "not_found"):
-        preview(fleet, PEAK, customer="NOPE")
-    with raises_code(NotFoundError, "not_found"):
-        preview(fleet, PEAK, assets=["GEN-1", "NOPE"])
+    assert_refusals(
+        NotFoundError,
+        ("not_found", lambda: preview(fleet, PEAK, customer="NOPE")),
+        ("not_found", lambda: preview(fleet, PEAK, assets=["GEN-1", "NOPE"])),
+    )
 
 
 def test_retired_asset_refused(fleet: Store) -> None:
@@ -455,9 +443,13 @@ def test_retired_asset_refused(fleet: Store) -> None:
 
 
 def test_duplicate_and_empty_selection_refused(fleet: Store) -> None:
-    with raises_code(ValidationError, "duplicate_asset"):
-        preview(fleet, PEAK, assets=["GEN-1", "GEN-1"])
-    with raises_code(ValidationError, "empty_selection"):
-        preview(fleet, PEAK, assets=[])
-    with raises_code(ValidationError, "bad_code"):
-        seasonal_pricing.price_preview(fleet, "CUST-1", "GEN-1", at(), at(days=1), PEAK)  # type: ignore[arg-type]
+    assert_validation_refusals(
+        ("duplicate_asset", lambda: preview(fleet, PEAK, assets=["GEN-1", "GEN-1"])),
+        ("empty_selection", lambda: preview(fleet, PEAK, assets=[])),
+        (
+            "bad_code",
+            lambda: seasonal_pricing.price_preview(
+                fleet, "CUST-1", "GEN-1", at(), at(days=1), PEAK
+            ),
+        ),
+    )

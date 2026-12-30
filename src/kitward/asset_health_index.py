@@ -48,19 +48,18 @@ from kitward.asset_health_index_components import backlog_component as _backlog_
 from kitward.asset_health_index_components import band as _band
 from kitward.asset_health_index_components import damage_component as _damage_component
 from kitward.asset_health_index_components import inspection_component as _inspection_component
-from kitward.asset_health_index_components import present as _present
 from kitward.asset_health_index_components import service_component as _service_component
 from kitward.asset_report_support import checked_int as _checked_int
 from kitward.asset_report_support import checked_report_assets as _checked_assets
 from kitward.asset_report_support import registered_filter as _filter_code
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
-from kitward.errors import ValidationError
+from kitward.asset_report_support import two_decimals as _present
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
 
 __all__ = ["Instant", "asset_health", "health_report", "health_rows"]
 
-Instant = datetime | str
 
 DEFAULT_WINDOW_DAYS, DEFAULT_LIFE_YEARS = 365, 10
 MAX_WINDOW_DAYS, MAX_LIFE_YEARS, MAX_LIMIT = 3650, 50, 1000
@@ -69,10 +68,14 @@ _FRACTIONAL = re.compile(r"\.\d")
 
 
 def _checked_instant(value: Instant | None, *, field: str) -> datetime:
-    # parse_instant truncates fractional seconds in text; refuse first.
-    if isinstance(value, str) and _FRACTIONAL.search(value):
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        fractional_message=f"{field} must be a whole second",
+        fractional_regex=True,
+    )
+    assert result is not None  # None defaults to now in stored_moment
+    return result
 
 
 def health_report(

@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime
 
 import pytest
 
-from conftest import audit_actions, charges_for
+from conftest import (
+    UTC,
+    BrokenTz,
+    OffsetlessTz,
+    TextOffsetTz,
+    WideTz,
+    audit_actions,
+    charges_for,
+    delivery_rental,
+    raises_code,
+)
 from kitward.deliveries import (
     cancel_delivery,
     complete_delivery,
@@ -18,7 +28,6 @@ from kitward.deliveries import (
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 CHECKED_OUT = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 DUE = datetime(2026, 1, 8, 9, 0, tzinfo=UTC)
 
@@ -27,39 +36,7 @@ def at(day: int, hour: int = 10) -> datetime:
     return datetime(2026, 1, day, hour, 0, tzinfo=UTC)
 
 
-def seed_rental(
-    store: Store,
-    suffix: str,
-    *,
-    status: str = "out",
-    checked_out_at: str = "2026-01-05T09:00:00Z",
-    due_at: str = "2026-01-08T09:00:00Z",
-) -> int:
-    """One customer, reservation and rental, written straight to the tables."""
-    returned_at = "2026-01-07T09:00:00Z" if status == "returned" else None
-    with store.transaction():
-        customer = store.connection.execute(
-            "INSERT INTO customers(code, name, created_at) VALUES (?, ?, ?)",
-            (f"CUST-{suffix}", f"Customer {suffix}", "2026-01-01T00:00:00Z"),
-        )
-        reservation = store.connection.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, ?, ?, 'fulfilled', ?)",
-            (customer.lastrowid, checked_out_at, due_at, "2026-01-01T00:00:00Z"),
-        )
-        rental = store.connection.execute(
-            "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-            "status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                reservation.lastrowid,
-                checked_out_at,
-                due_at,
-                returned_at,
-                status,
-                "2026-01-01T00:00:00Z",
-            ),
-        )
-    return int(rental.lastrowid or 0)
+seed_rental = delivery_rental
 
 
 def test_migration_three_creates_deliveries_with_constraints(store: Store) -> None:
@@ -115,11 +92,7 @@ def test_collection_fee_is_a_delivery_charge_naming_the_kind(store: Store, actor
         store, actor, rental_id, "collection", "14 Quarry Road", at(8), fee_cents=1200
     )
     assert charges_for(store, rental_id) == [
-        {
-            "kind": "delivery",
-            "amount_cents": 1200,
-            "note": f"delivery {job['id']} collection fee",
-        }
+        {"kind": "delivery", "amount_cents": 1200, "note": f"delivery {job['id']} collection fee"}
     ]
 
 
@@ -131,24 +104,21 @@ def test_timing_rules_against_checkout_and_due(store: Store, actor: str) -> None
     schedule_delivery(store, actor, other, "delivery", "Site", DUE)
 
     late = seed_rental(store, "timing3")
-    with pytest.raises(ValidationError) as excinfo:
+    with raises_code(ValidationError, "delivery_after_due"):
         schedule_delivery(store, actor, late, "delivery", "Site", at(8, 10))
-    assert excinfo.value.code == "delivery_after_due"
 
     early = seed_rental(store, "timing4")
     for kind in ("delivery", "collection"):
-        with pytest.raises(ValidationError) as excinfo:
+        with raises_code(ValidationError, "before_checkout"):
             schedule_delivery(store, actor, early, kind, "Site", at(5, 8))
-        assert excinfo.value.code == "before_checkout"
     assert list_deliveries(store, rental_id=early) == []
 
 
 def test_returned_or_missing_rental_cannot_be_scheduled(store: Store, actor: str) -> None:
     returned = seed_rental(store, "back", status="returned")
     for kind in ("delivery", "collection"):
-        with pytest.raises(StateError) as excinfo:
+        with raises_code(StateError, "rental_not_out"):
             schedule_delivery(store, actor, returned, kind, "Site", at(6))
-        assert excinfo.value.code == "rental_not_out"
     with pytest.raises(NotFoundError):
         schedule_delivery(store, actor, 9999, "delivery", "Site", at(6))
 
@@ -158,9 +128,8 @@ def test_duplicate_active_job_per_kind_is_a_conflict(store: Store, actor: str) -
     first = schedule_delivery(store, actor, rental_id, "delivery", "Site", at(6))
     # The other kind is a different trip and may be active at the same time.
     schedule_delivery(store, actor, rental_id, "collection", "Site", at(8))
-    with pytest.raises(ConflictError) as excinfo:
+    with raises_code(ConflictError, "duplicate_delivery"):
         schedule_delivery(store, actor, rental_id, "delivery", "Elsewhere", at(7))
-    assert excinfo.value.code == "duplicate_delivery"
     # Still a duplicate once the first job is on the road.
     dispatch_delivery(store, actor, int(first["id"]))
     with pytest.raises(ConflictError):
@@ -191,9 +160,8 @@ def test_dispatch_and_complete_state_machine(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "flow")
     job = schedule_delivery(store, actor, rental_id, "delivery", "Site", at(6), fee_cents=900)
     job_id = int(job["id"])
-    with pytest.raises(StateError) as excinfo:
+    with raises_code(StateError, "bad_transition"):
         complete_delivery(store, actor, job_id)
-    assert excinfo.value.code == "bad_transition"
 
     dispatched = dispatch_delivery(store, actor, job_id)
     assert dispatched["status"] == "en_route"
@@ -280,9 +248,8 @@ def test_cancel_scheduled_reverses_fee_but_en_route_cannot_cancel(store: Store, 
     other = seed_rental(store, "cancel2")
     moving = schedule_delivery(store, actor, other, "delivery", "Site", at(6), fee_cents=800)
     dispatch_delivery(store, actor, int(moving["id"]))
-    with pytest.raises(StateError) as excinfo:
+    with raises_code(StateError, "bad_transition"):
         cancel_delivery(store, actor, int(moving["id"]))
-    assert excinfo.value.code == "bad_transition"
     # The refused cancel left the job and its fee untouched.
     assert list_deliveries(store, rental_id=other)[0]["status"] == "en_route"
     assert [c["amount_cents"] for c in charges_for(store, other)] == [800]
@@ -381,13 +348,7 @@ def test_manifest_of_a_quiet_day_is_zero_filled(store: Store) -> None:
     assert manifest["total_count"] == 0
     assert manifest["total_fee_cents"] == 0
     assert manifest["net_fee_cents"] == 0
-    assert set(manifest["by_status"]) == {
-        "scheduled",
-        "en_route",
-        "done",
-        "failed",
-        "cancelled",
-    }
+    assert set(manifest["by_status"]) == {"scheduled", "en_route", "done", "failed", "cancelled"}
     assert all(entry == {"count": 0, "fee_cents": 0} for entry in manifest["by_status"].values())
     with pytest.raises(ValidationError):
         delivery_manifest(store, "2026-13-01")
@@ -395,11 +356,10 @@ def test_manifest_of_a_quiet_day_is_zero_filled(store: Store) -> None:
 
 def test_huge_fee_and_ids_are_typed_refusals(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "HUGE")
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         schedule_delivery(
             store, actor, rental_id, "delivery", "1 Yard Way", at(6), fee_cents=10**30
         )
-    assert caught.value.code == "bad_money"
     assert list_deliveries(store) == []
     assert charges_for(store, rental_id) == []
     huge = 10**30
@@ -411,22 +371,19 @@ def test_huge_fee_and_ids_are_typed_refusals(store: Store, actor: str) -> None:
         lambda: cancel_delivery(store, actor, huge),
         lambda: list_deliveries(store, rental_id=huge),
     ):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             call()
-        assert caught.value.code == "bad_int"
 
 
 def test_fractional_instants_are_refused_not_truncated(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "FRAC")
     fractional = datetime(2026, 1, 6, 10, 0, 0, 500000, tzinfo=UTC)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         schedule_delivery(store, actor, rental_id, "delivery", "1 Yard Way", fractional)
-    assert caught.value.code == "bad_time"
     job = schedule_delivery(store, actor, rental_id, "delivery", "1 Yard Way", at(6))
     dispatch_delivery(store, actor, int(job["id"]))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         complete_delivery(store, actor, int(job["id"]), completed_at=fractional)
-    assert caught.value.code == "bad_time"
 
 
 def test_manifest_on_last_representable_day(store: Store) -> None:
@@ -458,9 +415,8 @@ def test_completion_before_schedule_is_refused(store: Store, actor: str) -> None
     rental_id = seed_rental(store, "EARLY")
     job = schedule_delivery(store, actor, rental_id, "delivery", "1 Yard Way", at(6, 10))
     dispatch_delivery(store, actor, int(job["id"]))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         complete_delivery(store, actor, int(job["id"]), completed_at=at(6, 9))
-    assert caught.value.code == "bad_time"
     assert list_deliveries(store)[0]["status"] == "en_route"
 
 
@@ -474,17 +430,15 @@ def test_dispatch_and_complete_after_rental_returned_are_refused(store: Store, a
         "UPDATE rentals SET status = 'returned', returned_at = '2026-01-07T09:00:00Z' WHERE id = ?",
         (rental_id,),
     )
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "rental_not_out"):
         dispatch_delivery(store, actor, int(job["id"]))
-    assert caught.value.code == "rental_not_out"
     assert list_deliveries(store)[0]["status"] == "scheduled"
     # Failing the job still works, so the fee can be reversed.
     failed = fail_delivery(store, actor, int(job["id"]), reason="already back")
     assert failed["reversal_charge"]["amount_cents"] == -1500
 
     store.connection.execute(
-        "UPDATE rentals SET status = 'out', returned_at = NULL WHERE id = ?",
-        (rental_id,),
+        "UPDATE rentals SET status = 'out', returned_at = NULL WHERE id = ?", (rental_id,)
     )
     second = schedule_delivery(
         store, actor, rental_id, "delivery", "1 Yard Way", at(7), fee_cents=2000
@@ -494,9 +448,8 @@ def test_dispatch_and_complete_after_rental_returned_are_refused(store: Store, a
         "UPDATE rentals SET status = 'returned', returned_at = '2026-01-07T12:00:00Z' WHERE id = ?",
         (rental_id,),
     )
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "rental_not_out"):
         complete_delivery(store, actor, int(second["id"]), completed_at=at(7, 13))
-    assert caught.value.code == "rental_not_out"
     statuses = {row["id"]: row["status"] for row in list_deliveries(store)}
     assert statuses[second["id"]] == "en_route"
     # The fee is not kept for a trip that cannot have happened: failing
@@ -505,32 +458,17 @@ def test_dispatch_and_complete_after_rental_returned_are_refused(store: Store, a
     assert failed["reversal_charge"]["amount_cents"] == -2000
 
 
-class _NoOffset(tzinfo):
-    """A tzinfo that reports no offset: the datetime is naive in effect."""
-
-    def utcoffset(self, moment: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, moment: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, moment: datetime | None) -> str | None:
-        return None
-
-
 def test_offsetless_tzinfo_is_typed_not_raw(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "TZ")
-    scheduled = datetime(2026, 1, 6, 10, tzinfo=_NoOffset())
-    with pytest.raises(ValidationError) as caught:
+    scheduled = datetime(2026, 1, 6, 10, tzinfo=OffsetlessTz())
+    with raises_code(ValidationError, "bad_time"):
         schedule_delivery(store, actor, rental_id, "delivery", "1 Yard Way", scheduled)
-    assert caught.value.code == "bad_time"
     assert list_deliveries(store) == []
     job = schedule_delivery(store, actor, rental_id, "delivery", "1 Yard Way", at(6))
     dispatch_delivery(store, actor, int(job["id"]))
-    completed = datetime(2026, 1, 6, 11, tzinfo=_NoOffset())
-    with pytest.raises(ValidationError) as caught:
+    completed = datetime(2026, 1, 6, 11, tzinfo=OffsetlessTz())
+    with raises_code(ValidationError, "bad_time"):
         complete_delivery(store, actor, int(job["id"]), completed_at=completed)
-    assert caught.value.code == "bad_time"
     assert list_deliveries(store)[0]["status"] == "en_route"
 
 
@@ -551,50 +489,31 @@ def test_absurd_kind_and_status_are_typed_not_raw(store: Store, actor: str) -> N
     assert list_deliveries(store) == []
 
 
-class _RaisingOffset(tzinfo):
-    def utcoffset(self, moment: datetime | None) -> timedelta | None:
-        raise RuntimeError("broken tzinfo")
-
-
-class _TextOffset(tzinfo):
-    def utcoffset(self, moment: datetime | None) -> timedelta | None:
-        return "+01:00"  # type: ignore[return-value]
-
-
-class _HugeOffset(tzinfo):
-    def utcoffset(self, moment: datetime | None) -> timedelta | None:
-        return timedelta(hours=24)
-
-
 def test_broken_tzinfo_is_typed_not_raw(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "BROKEN")
-    for broken in (_RaisingOffset(), _TextOffset(), _HugeOffset()):
+    for broken in (BrokenTz(), TextOffsetTz(), WideTz()):
         scheduled = datetime(2026, 1, 6, 10, tzinfo=broken)
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             schedule_delivery(store, actor, rental_id, "delivery", "Site", scheduled)
-        assert caught.value.code == "bad_time"
     assert list_deliveries(store) == []
     job = schedule_delivery(store, actor, rental_id, "delivery", "Site", at(6))
     dispatch_delivery(store, actor, int(job["id"]))
-    for broken in (_RaisingOffset(), _TextOffset(), _HugeOffset()):
+    for broken in (BrokenTz(), TextOffsetTz(), WideTz()):
         completed = datetime(2026, 1, 6, 11, tzinfo=broken)
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             complete_delivery(store, actor, int(job["id"]), completed_at=completed)
-        assert caught.value.code == "bad_time"
     assert list_deliveries(store)[0]["status"] == "en_route"
 
 
 def test_none_note_and_reason_are_refused_not_defaulted(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "NONETEXT")
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_text"):
         schedule_delivery(store, actor, rental_id, "delivery", "Site", at(6), note=None)
-    assert caught.value.code == "bad_text"
     assert list_deliveries(store) == []
     job = schedule_delivery(store, actor, rental_id, "delivery", "Site", at(6), fee_cents=900)
     for close in (fail_delivery, cancel_delivery):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_text"):
             close(store, actor, int(job["id"]), reason=None)
-        assert caught.value.code == "bad_text"
     # Neither refusal closed the job or reversed its fee.
     assert list_deliveries(store)[0]["status"] == "scheduled"
     assert [c["amount_cents"] for c in charges_for(store, rental_id)] == [900]

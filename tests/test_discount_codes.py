@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from conftest import insert_customer
+from conftest import UTC, insert_customer, raises_code
 from kitward import discount_codes
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 NOW = datetime(2026, 2, 15, 9, 0, tzinfo=UTC)
 
 
@@ -37,8 +36,7 @@ def seed_customers(store: Store) -> None:
 
 def audit_count(store: Store) -> int:
     row = store.fetch_one(
-        "SELECT COUNT(*) AS n FROM audit_log WHERE action = ?",
-        (discount_codes.DISCOUNT_ACTION,),
+        "SELECT COUNT(*) AS n FROM audit_log WHERE action = ?", (discount_codes.DISCOUNT_ACTION,)
     )
     assert row is not None
     return int(row["n"])
@@ -119,16 +117,13 @@ def test_validate_codes_normalises_registry() -> None:
     ],
 )
 def test_invalid_definitions_are_refused(codes: dict[str, Any], error_code: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, error_code, exit_status=2):
         discount_codes.validate_codes(codes)
-    assert caught.value.code == error_code
-    assert caught.value.exit_status == 2
 
 
 def test_registry_must_be_a_mapping() -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_discount_code"):
         discount_codes.validate_codes([("SAVE10", {"percent": 10})])  # type: ignore[arg-type]
-    assert caught.value.code == "bad_discount_code"
 
 
 def test_preview_percent_rounds_exactly() -> None:
@@ -157,19 +152,16 @@ def test_min_spend_boundary() -> None:
     codes = make_codes()
     priced = discount_codes.preview_discount(codes, "SAVE10", 5000, now=NOW)
     assert (priced["discount_cents"], priced["total_cents"]) == (500, 4500)
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "discount_min_spend", exit_status=1):
         discount_codes.preview_discount(codes, "SAVE10", 4999, now=NOW)
-    assert caught.value.code == "discount_min_spend"
-    assert caught.value.exit_status == 1
 
 
 def test_validity_window_is_half_open() -> None:
     codes = make_codes()
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "discount_not_started"):
         discount_codes.preview_discount(
             codes, "FEB20", 10000, now=datetime(2026, 1, 31, 23, 59, 59, tzinfo=UTC)
         )
-    assert caught.value.code == "discount_not_started"
     priced = discount_codes.preview_discount(
         codes, "FEB20", 10000, now=datetime(2026, 2, 1, tzinfo=UTC)
     )
@@ -178,40 +170,33 @@ def test_validity_window_is_half_open() -> None:
         codes, "FEB20", 10000, now=datetime(2026, 2, 28, 23, 59, 59, tzinfo=UTC)
     )
     assert priced["total_cents"] == 8000
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "discount_expired"):
         discount_codes.preview_discount(codes, "FEB20", 10000, now=datetime(2026, 3, 1, tzinfo=UTC))
-    assert caught.value.code == "discount_expired"
 
 
 def test_unknown_and_malformed_codes() -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "discount_not_found", exit_status=1):
         discount_codes.preview_discount(make_codes(), "NOPE", 10000, now=NOW)
-    assert caught.value.code == "discount_not_found"
-    assert caught.value.exit_status == 1
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_code"):
         discount_codes.preview_discount(make_codes(), "!!", 10000, now=NOW)
-    assert caught.value.code == "bad_code"
 
 
 @pytest.mark.parametrize("quoted", [0, -100, True, 10.5, 10**15])
 def test_bad_quoted_totals_are_refused(quoted: Any) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         discount_codes.preview_discount(make_codes(), "FLAT25", quoted, now=NOW)
-    assert caught.value.code == "bad_money"
 
 
 def test_bad_evaluation_instants_are_refused() -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         discount_codes.preview_discount(make_codes(), "FLAT25", 10000, now=datetime(2026, 2, 15))
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         discount_codes.preview_discount(
             make_codes(),
             "FLAT25",
             10000,
             now="2026-02-15T09:00:00Z",  # type: ignore[arg-type]
         )
-    assert caught.value.code == "bad_time"
 
 
 def test_apply_records_use_and_returns_exact_total(store: Store, actor: str) -> None:
@@ -265,10 +250,8 @@ def test_usage_cap_is_global_across_customers(store: Store, actor: str) -> None:
     first = discount_codes.apply_discount(store, actor, "CUST-1", codes, "TWICE", 10000, now=NOW)
     second = discount_codes.apply_discount(store, actor, "CUST-2", codes, "TWICE", 20000, now=NOW)
     assert (first["remaining_uses"], second["remaining_uses"]) == (1, 0)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "discount_exhausted", exit_status=1):
         discount_codes.apply_discount(store, actor, "CUST-1", codes, "TWICE", 10000, now=NOW)
-    assert caught.value.code == "discount_exhausted"
-    assert caught.value.exit_status == 1
     assert audit_count(store) == 2
 
 
@@ -294,12 +277,10 @@ def test_failed_applications_record_nothing(store: Store, actor: str) -> None:
         )
     with pytest.raises(StateError):
         discount_codes.apply_discount(store, actor, "CUST-1", codes, "SAVE10", 4999, now=NOW)
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "not_found"):
         discount_codes.apply_discount(store, actor, "GHOST", codes, "FLAT25", 10000, now=NOW)
-    assert caught.value.code == "not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "blank"):
         discount_codes.apply_discount(store, "  ", "CUST-1", codes, "FLAT25", 10000, now=NOW)
-    assert caught.value.code == "blank"
     assert audit_count(store) == 0
 
 
@@ -323,9 +304,8 @@ def test_list_usage_filters_and_limit(store: Store, actor: str) -> None:
     assert len(discount_codes.list_usage(store, limit=2)) == 2
     assert discount_codes.list_usage(store, code="NOPE") == []
     for bad_limit in (0, 1001, True):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             discount_codes.list_usage(store, limit=bad_limit)
-        assert caught.value.code == "bad_int"
 
 
 def test_usage_counting_reads_the_audit_marker(store: Store, actor: str) -> None:
@@ -346,9 +326,8 @@ def test_usage_counting_reads_the_audit_marker(store: Store, actor: str) -> None
             "VALUES (?, ?, 'customer', 1, 'garbage', '2026-02-01T00:00:00Z')",
             (actor, discount_codes.DISCOUNT_ACTION),
         )
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "discount_exhausted"):
         discount_codes.apply_discount(store, actor, "CUST-1", make_codes(), "ONCE", 10000, now=NOW)
-    assert caught.value.code == "discount_exhausted"
     usage = discount_codes.list_usage(store)
     assert usage[0]["code"] == "ONCE"
     assert usage[1]["code"] is None

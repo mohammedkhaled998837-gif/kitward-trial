@@ -15,14 +15,18 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.scoped_trend_support import merged_intervals as merged
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import ceil_fraction as ceil  # noqa: F401  (re-exported)
+from kitward.trend_support import interval_seconds, subtract_intervals
 from kitward.trend_support import rounded as rounded
 
-Instant = datetime | str
 Interval = tuple[datetime, datetime]
 
+seconds = interval_seconds
+
 DAY_SECONDS, MAX_LIMIT, MIN_EXPOSURE_DAYS = 86_400, 1000, 7
-RENTABLE = ("available", "maintenance")
 BANDS = ("exceeding", "near", "below", "idle", "insufficient_data")
 
 
@@ -30,32 +34,9 @@ def percent(part: Fraction, whole: Fraction) -> float | None:
     return None if whole <= 0 else rounded(part * 100 / whole)
 
 
-def ceil(value: Fraction) -> int:
-    return -(-value.numerator // value.denominator)
-
-
-def seconds(intervals: list[Interval]) -> int:
-    return sum(int((end - start).total_seconds()) for start, end in intervals)
-
-
 def subtract(intervals: list[Interval], blockers: list[Interval]) -> list[Interval]:
-    """The parts of ``intervals`` not covered by merged ``blockers``."""
-    pieces: list[Interval] = []
-    for start, end in merged(intervals):
-        cursor = start
-        for block_start, block_end in blockers:
-            if block_end <= cursor:
-                continue
-            if block_start >= end:
-                break
-            if block_start > cursor:
-                pieces.append((cursor, min(block_start, end)))
-            cursor = max(cursor, block_end)
-            if cursor >= end:
-                break
-        if cursor < end:
-            pieces.append((cursor, end))
-    return pieces
+    """The parts of the merged ``intervals`` not covered by ``blockers``."""
+    return subtract_intervals(merged(intervals), blockers)
 
 
 def rollup(entries: list[dict[str, Any]]) -> dict[str, Any]:

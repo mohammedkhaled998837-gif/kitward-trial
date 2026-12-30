@@ -4,7 +4,17 @@ from datetime import timedelta
 
 import pytest
 
-from conftest import START, at, charges_for, cli_ok, confirm_ok, raises_code, seed_cli, seed_fleet
+from conftest import (
+    START,
+    Capsys,
+    add_asset_cli,
+    at,
+    charges_for,
+    confirm_ok,
+    raises_code,
+    seed_cli,
+    seed_fleet,
+)
 from kitward import bookings, pricing, quotes, registry, rentals
 from kitward.errors import ValidationError
 from kitward.pricing import PricingRule, RateBands
@@ -15,11 +25,7 @@ BANDS = RateBands(hourly_rate_cents=1500, half_day_rate_cents=6000, minimum_hour
 
 def banded(hours: float = 0, seconds: int = 0, bands: RateBands | None = BANDS) -> dict:
     return pricing.quote_window(
-        START,
-        START + timedelta(hours=hours, seconds=seconds),
-        [10000],
-        [20000],
-        bands=[bands],
+        START, START + timedelta(hours=hours, seconds=seconds), [10000], [20000], bands=[bands]
     )
 
 
@@ -141,47 +147,22 @@ def test_add_asset_refuses_band_above_daily_rate(store: Store, actor: str) -> No
     seed_fleet(store)
     with raises_code(ValidationError, "bad_rate_band"):
         registry.add_asset(
-            store,
-            actor,
-            "X-1",
-            "X",
-            "POWER",
-            "NORTH",
-            10000,
-            0,
-            0,
-            hourly_rate_cents=10001,
+            store, actor, "X-1", "X", "POWER", "NORTH", 10000, 0, 0, hourly_rate_cents=10001
         )
 
 
-def test_cli_asset_add_with_bands_shows_money(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+def test_cli_asset_add_with_bands_shows_money(tmp_path, capsys: Capsys) -> None:  # type: ignore[no-untyped-def]
     db = str(tmp_path / "cli.db")
     seed_cli(db, capsys)
-    asset = cli_ok(
+    asset = add_asset_cli(
         db,
         capsys,
-        "asset",
-        "add",
-        "--code",
-        "HOURLY-9",
-        "--name",
-        "Hourly saw",
-        "--category",
-        "TOOLS",
-        "--depot",
-        "MAIN",
-        "--daily-rate",
-        "100.00",
-        "--deposit",
-        "200.00",
-        "--replacement",
-        "500.00",
-        "--hourly-rate",
-        "15.00",
-        "--half-day-rate",
-        "60.00",
-        "--minimum-hours",
-        "2",
+        ("HOURLY-9", "Hourly saw", "100.00", "200.00", "500.00"),
+        category_code="TOOLS",
+        depot_code="MAIN",
+        hourly_rate="15.00",
+        half_day_rate="60.00",
+        minimum_hours="2",
     )
     assert asset["hourly_rate_cents"] == 1500
     assert asset["half_day_rate_cents"] == 6000

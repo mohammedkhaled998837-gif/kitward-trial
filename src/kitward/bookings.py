@@ -31,7 +31,7 @@ from kitward.booking_conflicts import _conflict as _conflict
 from kitward.booking_lifecycle import cancel_reservation as cancel_reservation
 from kitward.booking_lifecycle import confirm_reservation as confirm_reservation
 from kitward.booking_lifecycle import expire_reservations as expire_reservations
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.selection import (
     BLOCKING_MAINTENANCE_STATUSES,
     BLOCKING_RESERVATION_STATUSES,
@@ -39,11 +39,7 @@ from kitward.selection import (
 )
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant
-from kitward.validation import (
-    optional_text,
-    require_actor,
-    require_code,
-)
+from kitward.validation import optional_text, require_actor, require_code
 
 __all__ = [
     "RESERVATION_STATUSES",
@@ -54,6 +50,7 @@ __all__ = [
     "find_available_assets",
     "get_reservation",
     "list_reservations",
+    "move_reservation",
 ]
 
 
@@ -217,13 +214,7 @@ def create_reservation(
             detail += (
                 f"; damage waiver {waiver_percent}% fee {waiver_fee} cents cap {waiver_cap} cents"
             )
-        store.audit(
-            checked_actor,
-            "reservation.created",
-            "reservation",
-            reservation_id,
-            detail,
-        )
+        store.audit(checked_actor, "reservation.created", "reservation", reservation_id, detail)
         reservation = _reservation_dict(store, reservation_id)
         if checked_rule is not None:
             reservation.update(
@@ -239,6 +230,180 @@ def create_reservation(
         return reservation
 
 
+def move_reservation(
+    store: Store,
+    actor: str,
+    reservation_id: int,
+    starts_at: datetime,
+    ends_at: datetime,
+    *,
+    quoted_days: int,
+) -> dict[str, Any]:
+    """Move a confirmed booking to new days on its own booked terms.
+
+    The correction is priced from the old booking's snapshot, never
+    from today's catalogue: each line keeps its booked daily rate,
+    deposit and rate bands, the stored pricing rule (weekend uplift
+    and discounts) prices the new length, and a bought damage waiver
+    keeps its percent. Shortening a 10-day booking at 100.00 a day
+    to 9 days after the catalogue rate became 130.00 therefore
+    quotes 900.00, not 1,170.00. A deposit instalment plan and the
+    money paid on it follow the booking. The old booking is cancelled and
+    the replacement confirmed in one transaction, so a clash on the
+    new days rolls the whole move back and the customer keeps the
+    booking they already had.
+    """
+    checked_actor = require_actor(actor)
+    checked_id = _checked_reservation_id(reservation_id)
+    starts_text, ends_text = _checked_window(starts_at, ends_at)
+    if not isinstance(quoted_days, int) or isinstance(quoted_days, bool) or quoted_days < 1:
+        raise ValidationError("quoted_days must be a positive whole number", code="bad_quote")
+    with store.transaction() as conn:
+        old = store.fetch_one(
+            "SELECT customer_id, status, note, damage_waiver_percent, "
+            "pricing_weekend_uplift_percent, pricing_long_threshold_days, "
+            "pricing_long_discount_percent, pricing_customer_discount_percent, "
+            "pricing_weekend_days, pricing_weekend_timezone "
+            "FROM reservations WHERE id = ?",
+            (checked_id,),
+        )
+        if old is None:
+            raise NotFoundError(f"reservation {checked_id} does not exist")
+        if old["status"] != "confirmed":
+            raise StateError(
+                f"reservation {checked_id} is {old['status']}; only a confirmed "
+                "booking can be moved",
+                code="not_confirmed",
+            )
+        lines = store.fetch_all(
+            "SELECT asset_id, daily_rate_cents, deposit_cents, hourly_rate_cents, "
+            "half_day_rate_cents, minimum_hours FROM reservation_lines "
+            "WHERE reservation_id = ? ORDER BY asset_id",
+            (checked_id,),
+        )
+        if not lines:
+            raise ValidationError(
+                "a reservation needs at least one asset or kit", code="empty_selection"
+            )
+        try:
+            rule = pricing.PricingRule(
+                weekend_uplift_percent=int(old["pricing_weekend_uplift_percent"]),
+                long_rental_threshold_days=old["pricing_long_threshold_days"],
+                long_rental_discount_percent=int(old["pricing_long_discount_percent"]),
+                customer_discount_percent=int(old["pricing_customer_discount_percent"]),
+                weekend_days=tuple(int(day) for day in str(old["pricing_weekend_days"]).split(","))
+                if old["pricing_weekend_days"]
+                else None,
+                weekend_timezone=old["pricing_weekend_timezone"],
+            )
+            rates = [int(line["daily_rate_cents"]) for line in lines]
+            deposits = [int(line["deposit_cents"]) for line in lines]
+            waiver_percent = int(old["damage_waiver_percent"])
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(
+                "the stored booking terms could not be read; nothing was moved",
+                code="reservation_corrupt",
+            ) from exc
+        for line in lines:
+            pricing.bands_from_row(line)
+        rule_stored = bool(
+            rule.weekend_uplift_percent
+            or rule.long_rental_discount_percent
+            or rule.customer_discount_percent
+            or rule.long_rental_threshold_days is not None
+            or rule.weekend_days is not None
+        )
+        threshold = rule.long_rental_threshold_days
+        quoted_cents = pricing.priced_segment_cents(
+            starts_at,
+            quoted_days,
+            sum(rates),
+            rule if rule_stored else None,
+            long_discount_earned=threshold is not None and quoted_days >= threshold,
+        )
+        deposit_cents = sum(deposits)
+        if quoted_cents > _MAX_STORED_INT or deposit_cents > _MAX_STORED_INT:
+            raise ValidationError("quoted total is too large to store", code="bad_money")
+        waiver_fee = 0
+        waiver_cap = 0
+        if waiver_percent:
+            if quoted_cents <= 0 or deposit_cents <= 0:
+                raise ValidationError(
+                    "a damage waiver needs a positive quoted rental and a "
+                    "positive deposit to cap damage at",
+                    code="bad_waiver",
+                )
+            waiver_fee = damage_waiver.fee_cents(quoted_cents, waiver_percent)
+            if waiver_fee <= 0 or quoted_cents + waiver_fee > _MAX_STORED_INT:
+                raise ValidationError("quoted total is too large to store", code="bad_money")
+            waiver_cap = deposit_cents
+        cancel_reservation(store, checked_actor, checked_id)
+        cursor = conn.execute(
+            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
+            "quoted_cents, deposit_cents, note, created_at, "
+            "damage_waiver_percent, damage_waiver_cents, damage_waiver_cap_cents, "
+            "pricing_weekend_uplift_percent, pricing_long_threshold_days, "
+            "pricing_long_discount_percent, pricing_customer_discount_percent, "
+            "pricing_weekend_days, pricing_weekend_timezone) "
+            "VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                old["customer_id"],
+                starts_text,
+                ends_text,
+                quoted_cents,
+                deposit_cents,
+                old["note"],
+                format_instant(utc_now()),
+                waiver_percent,
+                waiver_fee,
+                waiver_cap,
+                rule.weekend_uplift_percent,
+                rule.long_rental_threshold_days,
+                rule.long_rental_discount_percent,
+                rule.customer_discount_percent,
+                ",".join(str(day) for day in rule.weekend_days)
+                if rule.weekend_days is not None
+                else None,
+                rule.weekend_timezone,
+            ),
+        )
+        new_id = int(cursor.lastrowid or 0)
+        for line in lines:
+            conn.execute(
+                "INSERT INTO reservation_lines(reservation_id, asset_id, "
+                "daily_rate_cents, deposit_cents, hourly_rate_cents, "
+                "half_day_rate_cents, minimum_hours) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_id,
+                    line["asset_id"],
+                    line["daily_rate_cents"],
+                    line["deposit_cents"],
+                    line["hourly_rate_cents"],
+                    line["half_day_rate_cents"],
+                    line["minimum_hours"],
+                ),
+            )
+        # Money paid on account towards the deposit follows the
+        # booking: the plan (schedule and payments) moves to the
+        # replacement in the same transaction, so checkout asks only
+        # for what is still missing, never the whole deposit again.
+        # The deposit itself is unchanged by a move, so the plan
+        # total still matches the booked deposit.
+        conn.execute(
+            "UPDATE deposit_instalment_plans SET reservation_id = ? WHERE reservation_id = ?",
+            (new_id, checked_id),
+        )
+        store.audit(
+            checked_actor,
+            "reservation.moved",
+            "reservation",
+            new_id,
+            f"moved from reservation {checked_id}, {starts_text} to {ends_text}, "
+            f"quoted {quoted_cents} cents on the booked terms",
+        )
+        return confirm_reservation(store, checked_actor, new_id)
+
+
 def get_reservation(store: Store, reservation_id: int) -> dict[str, Any]:
     """One reservation with its customer code and snapshotted lines."""
     checked_id = _checked_reservation_id(reservation_id)
@@ -246,9 +411,7 @@ def get_reservation(store: Store, reservation_id: int) -> dict[str, Any]:
 
 
 def list_reservations(
-    store: Store,
-    status: str | None = None,
-    customer_code: str | None = None,
+    store: Store, status: str | None = None, customer_code: str | None = None
 ) -> list[dict[str, Any]]:
     """Reservations in window order, optionally filtered.
 
@@ -261,8 +424,7 @@ def list_reservations(
     # crash or echo itself back inside the error message.
     if status is not None and status not in RESERVATION_STATUSES:
         raise ValidationError(
-            f"status must be one of {', '.join(RESERVATION_STATUSES)}",
-            code="bad_choice",
+            f"status must be one of {', '.join(RESERVATION_STATUSES)}", code="bad_choice"
         )
     checked_status = status
     checked_customer = (
@@ -279,10 +441,7 @@ def list_reservations(
 
 
 def find_available_assets(
-    store: Store,
-    starts_at: datetime,
-    ends_at: datetime,
-    depot_code: str | None = None,
+    store: Store, starts_at: datetime, ends_at: datetime, depot_code: str | None = None
 ) -> list[dict[str, Any]]:
     """Assets free for the whole window, optionally at one depot.
 

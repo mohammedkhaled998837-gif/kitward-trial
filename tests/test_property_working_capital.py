@@ -2,12 +2,12 @@
 
 # ruff: noqa: S311, I001, E401, E501, E701, E702 -- packed size cap
 # fmt: off
-import calendar, random; from datetime import datetime, timedelta, timezone; from fractions import Fraction; from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_vendor, raises_code, run_cli_json, seed_cli)
+import calendar, random; from datetime import datetime, timedelta; from fractions import Fraction; from typing import Any; import pytest
+from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_vendor, raises_code, run_cli_json, seed_cli,
+    UTC,
+    ymd_h as D, stamp_or_none as stamp,
+)
 from kitward import working_capital as wc; from kitward.errors import ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return None if t is None else t.strftime("%Y-%m-%dT%H:%M:%SZ")
 def two(fr): return ((fr * 100 + Fraction(1, 2)).numerator // (fr * 100 + Fraction(1, 2)).denominator) / 100
 pct = lambda part, total: None if total <= 0 else two(Fraction(part * 100, total))  # noqa: E731
 ratio = lambda part, total: None if total <= 0 else two(Fraction(part, total))  # noqa: E731
@@ -170,15 +170,13 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         with raises_code(ValidationError, code): wc.working_capital_report(store, **{"as_of": stamp(at), **kwargs})  # type: ignore[arg-type]
     for field in ("trailing_days", "months", "limit"):
         for bad in (0, -1, 3651, True, 1.5, "30", 10**5000):
-            with raises_code(ValidationError, "bad_int") as caught: wc.working_capital_report(store, as_of=stamp(at), **{field: bad})  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
+            with raises_code(ValidationError, "bad_int", short=True): wc.working_capital_report(store, as_of=stamp(at), **{field: bad})  # type: ignore[arg-type]
     for bad in ("2026-07-01T00:00:00.500Z", "2026-07-01T00:00:00", "2026-07-01", "", "x" * 5000, 20260701, datetime(2026, 7, 1),
             datetime(2026, 7, 1, tzinfo=OffsetlessTz()), datetime(2026, 7, 1, tzinfo=BrokenTz()), datetime(2026, 7, 1, tzinfo=WideTz()),
             datetime(2026, 7, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught: wc.working_capital_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); store = Store.open(db)
+        with raises_code(ValidationError, "bad_time", short=True): wc.working_capital_report(store, as_of=bad)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); store = Store.open(db)
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]; cat = store.fetch_one("SELECT id FROM categories WHERE code = 'TOOLS'")["id"]
     store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', 'fulfilled', '2026-02-01T09:00:00Z')", (cust,))
     store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (1, ?, 2500, 10000)", (asset,))

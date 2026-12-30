@@ -2,14 +2,15 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone; from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
+import random; from datetime import datetime, timedelta; from fractions import Fraction; import pytest
+from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+    UTC,
+    merged_seconds as merged,
+    unchanged, round_half_away as rnd, fraction_2dp as two, percent_2dp as pct,
+)
 from kitward import asset_lifecycle_cost as lc; from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; BANDS = ("recovered", "near", "behind", "deep", "no_revenue", "no_cost")
+BANDS = ("recovered", "near", "behind", "deep", "no_revenue", "no_cost")
 D = lambda y, m, d, h=9: datetime(y, m, d, h, tzinfo=UTC); stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
-def rnd(fr):  # exact fraction to whole, halves away from zero
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-two = lambda fr: rnd(fr * 100) / 100; pct = lambda part, total: None if total <= 0 else two(Fraction(part * 100, total))  # noqa: E731
 # code, depot, category, status, in-service, replacement cents
 ASSETS = [("OLD-1", "NORTH", "POWER", "available", D(2020, 1, 1, 0), 1000001), ("GEN-1", "NORTH", "POWER", "available", D(2025, 1, 1, 0), 500000), ("GEN-2", "SOUTH", "POWER", "maintenance", D(2025, 7, 2, 0), 333333), ("SAW-1", "SOUTH", "HAND", "retired", D(2024, 6, 15, 0), 200000),
     ("PUMP-1", "EAST", "POWER", "lost", D(2023, 3, 1, 0), 0), ("MIX-1", "NORTH", "HAND", "available", D(2026, 1, 1, 0), 1), ("NEW-1", "SOUTH", "HAND", "available", D(2026, 6, 1, 0), 300000), ("FUT-1", "SOUTH", "HAND", "available", D(2027, 1, 1, 0), 700000),
@@ -45,12 +46,6 @@ def seed(store):
             for amount, when in charges: store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)", (rid, amount, stamp(when)))
     for code, status, cost, starts, ends in ORDERS: store.connection.execute("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (?, 'service', ?, ?, ?, ?, ?)", (ids[code], stamp(starts), stamp(ends), status, cost, stamp(starts)))
     store.connection.commit(); return store
-def merged(blocks):  # covered seconds, overlaps once
-    total = 0; cur = None
-    for starts, ends in sorted(blocks):
-        if cur is None or starts > cur[1]: total += int((cur[1] - cur[0]).total_seconds()) if cur else 0; cur = [starts, ends]
-        else: cur[1] = max(cur[1], ends)
-    return total + (int((cur[1] - cur[0]).total_seconds()) if cur else 0)
 def model(moment, life=10, salvage=10, depot=None, cat=None, limit=None):
     excluded = [a for a in ASSETS if a[4] > moment]; scope = [a for a in ASSETS if a[4] <= moment and depot in (None, a[1]) and cat in (None, a[2])]; codes = {a[0] for a in scope}
     revenue = dict.fromkeys(codes, 0); unattributed = total_charges = 0
@@ -111,28 +106,30 @@ def model(moment, life=10, salvage=10, depot=None, cat=None, limit=None):
         "by_band": {band: sum(e["band"] == band for e in entries) for band in BANDS}, "by_depot": rollup(("NORTH", "SOUTH", "EAST", "WEST"), "depot_code"),
         "by_category": rollup(("POWER", "HAND", "EMPTY"), "category_code")}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys((*BANDS, "past", "fully", "maint_exceeds", "never", "downtime", "not_recovered", "truncated", "filtered", "excluded", "unattributed", "no_projection", "zero_booked", "tie"), 0)
-    cases = [(D(2026, 1, 1, 0), 10, 10, None, None, None), (D(2025, 1, 1, 0), 5, 10, None, None, None), (D(2025, 5, 1, 0), 50, 90, None, None, 3), (D(2026, 6, 1, 0), 5, 10, "NORTH", None, None),
-        (D(2024, 2, 1, 0), 1, 0, None, "POWER", 1), (D(2028, 1, 1, 0), 1, 0, None, None, None), (D(2023, 1, 1, 0), 10, 10, None, None, None), (D(2026, 7, 1, 0), 3, 33, "WEST", None, None), (D(2026, 7, 1, 0), 2, 0, None, "EMPTY", 1000)]
-    for _ in range(160):
-        moment = D(2023, 6, 1, 0) + timedelta(days=rng.randrange(0, 1800), hours=rng.randrange(0, 24))
-        cases.append((moment, rng.choice((1, 2, 3, 5, 10, 50)), rng.choice((0, 10, 33, 90)),
-            rng.choice((None, None, "NORTH", "EAST", "WEST")), rng.choice((None, None, "POWER", "EMPTY")), rng.choice((None, 1, 3, 1000))))
-    for moment, life, salvage, depot, cat, limit in cases:
-        got = lc.lifecycle_cost_report(store, as_of=stamp(moment), life_years=life, salvage_percent=salvage, depot_code=depot, category_code=cat, limit=limit)
-        assert got == model(moment, life, salvage, depot, cat, limit); full = model(moment, life, salvage, depot, cat)
-        for entry in full["assets"]:
-            seen[entry["band"]] += 1
-            for key, reason in (("past", "past_planning_life"), ("fully", "fully_depreciated"), ("maint_exceeds", "maintenance_exceeds_depreciation"),
-                    ("never", "never_hired"), ("downtime", "downtime_high"), ("not_recovered", "cost_not_recovered")): seen[key] += reason in entry["reasons"]
-            seen["no_projection"] += entry["projected_total_lifecycle_cents"] is None; seen["zero_booked"] += entry["booked_days"] == 0
-        nets = [e["net_position_cents"] for e in full["assets"]]; seen["tie"] += len(nets) != len(set(nets))
-        seen["truncated"] += limit is not None and len(got["assets"]) < len(full["assets"]); seen["filtered"] += depot is not None or cat is not None
-        seen["excluded"] += full["totals"]["excluded_not_in_service_count"] > 0; seen["unattributed"] += full["totals"]["unattributed_revenue_cents"] != 0
-        if depot is None and cat is None:  # unfiltered: attributed plus line-less equals every charge
-            assert full["totals"]["revenue_cents"] + full["totals"]["unattributed_revenue_cents"] == full["totals"]["total_charges_cents"]
-    assert audit_count(store) == before; assert all(seen[k] >= 3 for k in seen), seen
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys((*BANDS, "past", "fully", "maint_exceeds", "never", "downtime", "not_recovered", "truncated", "filtered", "excluded", "unattributed", "no_projection", "zero_booked", "tie"), 0)
+        cases = [(D(2026, 1, 1, 0), 10, 10, None, None, None), (D(2025, 1, 1, 0), 5, 10, None, None, None), (D(2025, 5, 1, 0), 50, 90, None, None, 3), (D(2026, 6, 1, 0), 5, 10, "NORTH", None, None),
+            (D(2024, 2, 1, 0), 1, 0, None, "POWER", 1), (D(2028, 1, 1, 0), 1, 0, None, None, None), (D(2023, 1, 1, 0), 10, 10, None, None, None), (D(2026, 7, 1, 0), 3, 33, "WEST", None, None), (D(2026, 7, 1, 0), 2, 0, None, "EMPTY", 1000)]
+        for _ in range(160):
+            moment = D(2023, 6, 1, 0) + timedelta(days=rng.randrange(0, 1800), hours=rng.randrange(0, 24))
+            cases.append((moment, rng.choice((1, 2, 3, 5, 10, 50)), rng.choice((0, 10, 33, 90)),
+                rng.choice((None, None, "NORTH", "EAST", "WEST")), rng.choice((None, None, "POWER", "EMPTY")), rng.choice((None, 1, 3, 1000))))
+        for moment, life, salvage, depot, cat, limit in cases:
+            got = lc.lifecycle_cost_report(store, as_of=stamp(moment), life_years=life, salvage_percent=salvage, depot_code=depot, category_code=cat, limit=limit)
+            assert got == model(moment, life, salvage, depot, cat, limit); full = model(moment, life, salvage, depot, cat)
+            for entry in full["assets"]:
+                seen[entry["band"]] += 1
+                for key, reason in (("past", "past_planning_life"), ("fully", "fully_depreciated"), ("maint_exceeds", "maintenance_exceeds_depreciation"),
+                        ("never", "never_hired"), ("downtime", "downtime_high"), ("not_recovered", "cost_not_recovered")): seen[key] += reason in entry["reasons"]
+                seen["no_projection"] += entry["projected_total_lifecycle_cents"] is None; seen["zero_booked"] += entry["booked_days"] == 0
+            nets = [e["net_position_cents"] for e in full["assets"]]; seen["tie"] += len(nets) != len(set(nets))
+            seen["truncated"] += limit is not None and len(got["assets"]) < len(full["assets"]); seen["filtered"] += depot is not None or cat is not None
+            seen["excluded"] += full["totals"]["excluded_not_in_service_count"] > 0; seen["unattributed"] += full["totals"]["unattributed_revenue_cents"] != 0
+            if depot is None and cat is None:  # unfiltered: attributed plus line-less equals every charge
+                assert full["totals"]["revenue_cents"] + full["totals"]["unattributed_revenue_cents"] == full["totals"]["total_charges_cents"]
+    assert all(seen[k] >= 3 for k in seen), seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = lc.lifecycle_cost_report(store, as_of="2026-01-01T00:00:00Z")
     assert empty["assets"] == [] and empty["by_depot"] == [] and empty["by_category"] == [] and empty["totals"]["asset_count"] == 0 and empty["totals"]["cost_recovery_percent"] is None and empty["by_band"] == dict.fromkeys(BANDS, 0)
@@ -164,8 +161,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     for field, bads in (("life_years", (0, 51)), ("salvage_percent", (-1, 91)), ("limit", (0, 1001))):
         for bad in (*bads, True, 1.5, "3", None, 10**5000):
             if field == "limit" and bad is None: continue
-            with raises_code(ValidationError, "bad_int") as caught: lc.lifecycle_cost_report(store, as_of=stamp(moment), **{field: bad})  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
+            with raises_code(ValidationError, "bad_int", short=True): lc.lifecycle_cost_report(store, as_of=stamp(moment), **{field: bad})  # type: ignore[arg-type]
     for life, salvage in ((1, 0), (50, 90)):
         assert lc.lifecycle_cost_report(store, as_of=stamp(moment), life_years=life, salvage_percent=salvage, limit=1000) == model(moment, life, salvage, None, None, 1000)
     assert lc.lifecycle_cost_report(store, as_of=stamp(moment), depot_code=" NORTH ", category_code=" POWER ") == model(moment, 10, 10, "NORTH", "POWER")
@@ -174,10 +170,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         with raises_code(ValidationError, "bad_code"): lc.lifecycle_cost_report(store, as_of=stamp(moment), **{field: "not a code!"})  # type: ignore[arg-type]
     for bad in ("2026-06-01T00:00:00.500Z", "2026-06-01T00:00:00", "2026-06-01", "", "x" * 5000, 20260601, b"2026-06-01",
             datetime(2026, 6, 1), datetime(2026, 6, 1, tzinfo=OffsetlessTz()), datetime(2026, 6, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught: lc.lifecycle_cost_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); store = Store.open(db)
+        with raises_code(ValidationError, "bad_time", short=True): lc.lifecycle_cost_report(store, as_of=bad)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); store = Store.open(db)
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     store.connection.execute("UPDATE assets SET created_at = '2025-01-01T00:00:00Z' WHERE id = ?", (asset,))
     store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', 'fulfilled', '2026-02-01T09:00:00Z')", (cust,))

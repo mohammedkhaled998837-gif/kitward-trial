@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
@@ -47,20 +46,16 @@ from kitward.customer_segments_support import evaluation_instant as _evaluation_
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import _shown_value
-
-Instant = datetime | str
 
 _COHORT = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 def retention_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, limit: int | None = None
 ) -> dict[str, Any]:
     """Read-only monthly retention cohorts at ``as_of``.
 
@@ -114,12 +109,7 @@ def retention_report(
     }
 
 
-def cohort_retention(
-    store: Store,
-    cohort: str,
-    *,
-    as_of: Instant | None = None,
-) -> dict[str, Any]:
+def cohort_retention(store: Store, cohort: str, *, as_of: Instant | None = None) -> dict[str, Any]:
     """One cohort's retention curve; unknown cohorts are refused.
 
     ``cohort`` is a UTC month label such as ``2026-01``. A malformed

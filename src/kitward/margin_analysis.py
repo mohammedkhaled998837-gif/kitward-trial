@@ -31,7 +31,7 @@ values, as in the breakdown underneath.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from kitward import revenue_by_category
@@ -41,12 +41,13 @@ from kitward.margin_analysis_figures import figures as _figures
 from kitward.margin_analysis_figures import sensitivity as _sensitivity
 from kitward.margin_analysis_segments import segment_rows as _segment_rows
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import moment as _moment
+from kitward.trend_support import report_entry as _report_entry
+from kitward.trend_support import report_rows
 from kitward.validation import checked_range as _checked
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 __all__ = [
     "Instant",
@@ -274,25 +275,27 @@ def category_margin(
     report = margin_analysis_report(
         store, starts_at, ends_at, target_margin_percent=target_margin_percent
     )
-    for row in report["by_category"]:
-        if row["category_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "prior_starts_at": report["prior_starts_at"],
-                "fleet_operating_margin_percent": report["totals"]["operating_margin_percent"],
-                **row,
-            }
-    raise NotFoundError(f"no category with code {code!r}", code="category_not_found")
+    return _report_entry(
+        report,
+        "by_category",
+        "category_code",
+        code,
+        (
+            "starts_at",
+            "ends_at",
+            "prior_starts_at",
+            ("fleet_operating_margin_percent", ("totals", "operating_margin_percent")),
+        ),
+        missing=NotFoundError(f"no category with code {code!r}", code="category_not_found"),
+    )
 
 
 def margin_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a margin report to one row per category, refusing
     mappings that did not come from :func:`margin_analysis_report`."""
-    rows = report.get("by_category") if isinstance(report, Mapping) else None
-    if not isinstance(rows, list) or not all(
-        isinstance(row, Mapping) and "category_code" in row and "operating_profit_cents" in row
-        for row in rows
-    ):
-        raise ValidationError("report did not come from margin_analysis_report", code="bad_report")
-    return [dict(row) for row in rows]
+    return report_rows(
+        report,
+        "by_category",
+        "report did not come from margin_analysis_report",
+        ("category_code", "operating_profit_cents"),
+    )

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta, timezone, tzinfo
-
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import assert_growth_validation, audit_count, insert_customer, raises_code
 from kitward.customer_growth import customer_growth, growth_report, growth_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -84,23 +82,7 @@ def test_single_rows_limit(world: Store) -> None:
 
 
 def test_validation(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        growth_report(world, END, START)
-    with raises_code(ValidationError, "bad_int"):
-        growth_report(world, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_time"):
-        growth_report(world, "2026-03-01T00:00:00.500Z", END)
-
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: object) -> timedelta | None:
-            return None
-
-    from datetime import datetime
-
-    with raises_code(ValidationError, "bad_time"):
-        growth_report(world, datetime(2026, 3, 1, tzinfo=OffsetLess()), END)
-    offset = growth_report(world, datetime(2026, 3, 1, tzinfo=timezone(timedelta(hours=2))), END)
-    assert offset["starts_at"] == "2026-02-28T22:00:00Z"
+    assert_growth_validation(growth_report, world, START, END)
 
 
 def test_empty(store: Store) -> None:

@@ -47,10 +47,11 @@ from kitward.cost_structure_support import checked_limit as _checked_limit
 from kitward.cost_structure_support import moment as _moment
 from kitward.cost_structure_support import months as _months
 from kitward.cost_structure_support import percent as _percent
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.validation import require_code
+from kitward.trend_support import TrendCall, depot_single_fn, trend_report
+from kitward.trend_support import report_rows as _report_rows
 
 __all__ = [
     "Instant",
@@ -60,25 +61,21 @@ __all__ = [
 ]
 
 
-def cost_structure_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def cost_structure_report(call: TrendCall) -> dict[str, Any]:
     """Recorded cost structure for the window. Read-only.
 
     ``limit`` caps the ranked per-asset maintenance list only;
     totals and every rollup cover the whole window.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start = _moment(starts_at, field="starts_at")
     end = _moment(ends_at, field="ends_at")
     if end <= start:
         raise ValidationError("ends_at must be after starts_at", code="bad_window")
     if (end - start).days > 3660:
         raise ValidationError("window is longer than 3660 days", code="bad_window")
-    cap = _checked_limit(limit)
+    cap = _checked_limit(call.limit)
     start_text, end_text = format_instant(start), format_instant(end)
     month_labels = _months(start, end)
 
@@ -216,36 +213,29 @@ def depot_cost_structure(
     store: Store, depot_code: str, starts_at: Instant, ends_at: Instant
 ) -> dict[str, Any]:
     """One depot's cost row with the fleet totals beside it."""
-    code = require_code(depot_code, field="depot_code")
-    if store.fetch_one("SELECT id FROM depots WHERE code = ?", (code,)) is None:
-        raise NotFoundError(f"depot {code} not found", code="depot_not_found")
-    report = cost_structure_report(store, starts_at, ends_at)
-    row = next(entry for entry in report["by_depot"] if entry["depot_code"] == code)
-    return {
-        "starts_at": report["starts_at"],
-        "ends_at": report["ends_at"],
-        "depot": row,
-        "totals": report["totals"],
-        "band": report["band"],
-    }
+    return depot_single_fn(
+        cost_structure_report,
+        "by_depot",
+        lambda report, row: {
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "depot": row,
+            "totals": report["totals"],
+            "band": report["band"],
+        },
+        registered=True,
+        message="depot {code} not found",
+    )(store, depot_code, starts_at, ends_at)
 
 
 def cost_structure_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report to one row per cost component."""
-    components = report.get("components") if isinstance(report, Mapping) else None
-    if not isinstance(components, list) or not all(
-        isinstance(entry, Mapping) and "component" in entry and "amount_cents" in entry
-        for entry in components
-    ):
-        raise ValidationError("report is not a cost structure report", code="bad_report")
-    keys = (
-        "rank",
-        "component",
-        "amount_cents",
-        "count",
-        "average_cents",
-        "share_of_total_cost_percent",
-        "percent_of_net_revenue",
-        "percent_of_gross_revenue",
+    return _report_rows(
+        report,
+        "components",
+        "report is not a cost structure report",
+        "component amount_cents",
+        "rank component amount_cents count average_cents "
+        "share_of_total_cost_percent percent_of_net_revenue percent_of_gross_revenue",
+        get=True,
     )
-    return [{key: entry.get(key) for key in keys} for entry in components]

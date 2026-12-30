@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
     audit_count,
+    audit_row,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     raises_code,
+    rental_row,
+    reservation_row,
+    unchanged,
 )
-from kitward.booking_quality import (
-    booking_quality,
-    booking_quality_report,
-    booking_quality_rows,
-)
+from conftest import charge_row as _charge
+from conftest import february_payment_row as _payment
+from kitward.booking_quality import booking_quality, booking_quality_report, booking_quality_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
@@ -38,24 +44,25 @@ def _reservation(
     ends_at: str = "2026-02-05T09:00:00Z",
     confirmed_audit: bool = False,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, 50000, ?)",
-        (customer_id, starts_at, ends_at, status, quoted_cents, created_at),
+    reservation_id = reservation_row(
+        store,
+        customer_id,
+        lines,
+        created_at=created_at,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        status=status,
+        quoted_cents=quoted_cents,
+        deposit_cents=50000,
     )
-    reservation_id = int(cursor.lastrowid or 0)
-    for asset_id in lines:
-        store.connection.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, "
-            "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
     if confirmed_audit:
-        store.connection.execute(
-            "INSERT INTO audit_log(actor, action, entity, entity_id, detail, "
-            "created_at) VALUES ('tester', 'reservation.confirmed', "
-            "'reservation', ?, '', '2026-02-01T10:00:00Z')",
-            (reservation_id,),
+        audit_row(
+            store,
+            "reservation.confirmed",
+            "reservation",
+            reservation_id,
+            "",
+            "2026-02-01T10:00:00Z",
         )
     return reservation_id
 
@@ -68,45 +75,19 @@ def _rental(
     returned_at: str | None,
     deposit_held_cents: int = 50000,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-        "returned_at, status, deposit_held_cents, created_at) "
-        "VALUES (?, ?, '2026-02-05T09:00:00Z', ?, ?, ?, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            returned_at,
-            "returned" if returned_at else "out",
-            deposit_held_cents,
-            checked_out_at,
-        ),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def _charge(store: Store, rental_id: int, kind: str, amount_cents: int) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-        "VALUES (?, ?, ?, '2026-02-15T09:00:00Z')",
-        (rental_id, kind, amount_cents),
-    )
-
-
-def _payment(
-    store: Store, customer_id: int, rental_id: int, kind: str, amount: int, note: str = ""
-) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "
-        "note, created_at) VALUES (?, ?, ?, ?, ?, '2026-02-20T09:00:00Z')",
-        (customer_id, rental_id, kind, amount, note),
+    return rental_row(
+        store,
+        reservation_id,
+        checked_out_at=checked_out_at,
+        due_at="2026-02-05T09:00:00Z",
+        returned_at=returned_at,
+        deposit_held_cents=deposit_held_cents,
     )
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     cust1 = insert_customer(store, "CUST-1")
@@ -119,10 +100,7 @@ def _seed(store: Store) -> None:
         store, cust1, [gen], status="fulfilled", quoted_cents=20000, confirmed_audit=True
     )
     rental = _rental(
-        store,
-        perfect,
-        checked_out_at="2026-02-03T09:00:00Z",
-        returned_at="2026-02-05T09:00:00Z",
+        store, perfect, checked_out_at="2026-02-03T09:00:00Z", returned_at="2026-02-05T09:00:00Z"
     )
     _charge(store, rental, "rental", 20000)
     _payment(store, cust1, rental, "payment", 20000)
@@ -133,10 +111,7 @@ def _seed(store: Store) -> None:
         store, cust1, [saw], status="fulfilled", quoted_cents=20000, confirmed_audit=True
     )
     rental = _rental(
-        store,
-        messy,
-        checked_out_at="2026-02-04T09:00:00Z",
-        returned_at="2026-02-07T09:00:00Z",
+        store, messy, checked_out_at="2026-02-04T09:00:00Z", returned_at="2026-02-07T09:00:00Z"
     )
     _charge(store, rental, "rental", 20000)
     _charge(store, rental, "damage", 5000)
@@ -177,22 +152,15 @@ def _seed(store: Store) -> None:
 
 def test_exact_scores_components_and_totals(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = booking_quality_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = booking_quality_report(store, START, END)
 
     totals = report["totals"]
     assert totals["booking_count"] == 8
     assert totals["mean_score"] == 48.78
     assert totals["median_score"] == 54.61
     assert totals["quoted_weighted_mean_score"] == 50.83
-    assert totals["band_counts"] == {
-        "excellent": 1,
-        "good": 2,
-        "fair": 1,
-        "poor": 1,
-        "critical": 3,
-    }
+    assert totals["band_counts"] == {"excellent": 1, "good": 2, "fair": 1, "poor": 1, "critical": 3}
     assert totals["perfect_count"] == 1
     assert totals["provisional_count"] == 3
     assert totals["quoted_cents"] == 125000
@@ -334,40 +302,25 @@ def test_empty_store(store: Store) -> None:
     assert totals["booking_count"] == 0
     assert totals["mean_score"] is None
     assert totals["median_score"] is None
-    assert totals["band_counts"] == {
-        "excellent": 0,
-        "good": 0,
-        "fair": 0,
-        "poor": 0,
-        "critical": 0,
-    }
+    assert totals["band_counts"] == {"excellent": 0, "good": 0, "fair": 0, "poor": 0, "critical": 0}
     assert totals["worst_reservation_id"] is None
     assert report["components"]["completion"]["percent"] is None
     assert report["bookings"] == [] and report["truncated"] is False
 
 
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-    def dst(self, dt: datetime | None) -> None:
-        return None
-
-
 def test_validation_matrix(store: Store) -> None:
     _seed(store)
-    with raises_code(ValidationError, "bad_window"):
-        booking_quality_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        booking_quality_report(store, START, START + timedelta(days=3661))
-    with raises_code(ValidationError, "bad_time"):
-        booking_quality_report(store, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        booking_quality_report(store, datetime(2026, 2, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        booking_quality_report(store, datetime(2026, 2, 1, tzinfo=_OffsetLess()), END)
-    with raises_code(ValidationError, "bad_time"):
-        booking_quality_report(store, 10**5000, END)  # type: ignore[arg-type]
+    assert_validation_refusals(
+        ("bad_window", lambda: booking_quality_report(store, END, START)),
+        ("bad_window", lambda: booking_quality_report(store, START, START + timedelta(days=3661))),
+        ("bad_time", lambda: booking_quality_report(store, "2026-02-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: booking_quality_report(store, datetime(2026, 2, 1), END)),
+        (
+            "bad_time",
+            lambda: booking_quality_report(store, datetime(2026, 2, 1, tzinfo=OffsetlessTz()), END),
+        ),
+        ("bad_time", lambda: booking_quality_report(store, 10**5000, END)),
+    )
     for limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             booking_quality_report(store, START, END, limit=limit)  # type: ignore[arg-type]
@@ -387,12 +340,7 @@ def test_punctuality_boundaries(store: Store, delay_hours: int, expected: float)
     customer = insert_customer(store, "CUST-1")
     checkout = datetime(2026, 2, 3, 9, tzinfo=timezone.utc) + timedelta(hours=delay_hours)
     reservation = _reservation(
-        store,
-        customer,
-        [asset],
-        status="fulfilled",
-        quoted_cents=10000,
-        confirmed_audit=True,
+        store, customer, [asset], status="fulfilled", quoted_cents=10000, confirmed_audit=True
     )
     rental = _rental(
         store,

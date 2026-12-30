@@ -13,21 +13,24 @@ from typing import Any
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
+    Capsys,
     OffsetlessTz,
     WideTz,
     cli_ok,
     insert_customer,
+    raises_code,
     run_cli_json,
     seed_cli,
     write_json_file,
 )
+from conftest import stamp_utc as stamp
 from kitward import discount_codes, pricing
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.pricing import PricingRule
 from kitward.store import Store
 
-UTC = timezone.utc
 NOW = datetime(2026, 2, 15, 9, 0, tzinfo=UTC)
 MAX_CENTS = 10**14
 
@@ -37,10 +40,6 @@ def percent_of(cents: int, percent: int) -> int:
     value = Fraction(cents * percent, 100)
     whole = value.numerator // value.denominator
     return whole + (1 if value - whole >= Fraction(1, 2) else 0)
-
-
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def test_seeded_preview_matches_the_first_principles_model() -> None:
@@ -79,9 +78,8 @@ def test_seeded_preview_matches_the_first_principles_model() -> None:
             expected_error = "discount_min_spend"
         if expected_error is not None:
             refusals[expected_error] += 1
-            with pytest.raises(StateError) as caught:
+            with raises_code(StateError, expected_error) as caught:
                 discount_codes.preview_discount(codes, f"CODE{case}", quoted, now=moment)
-            assert caught.value.code == expected_error
             assert caught.value.exit_status == 1
             continue
         if kind == "percent":
@@ -280,9 +278,8 @@ def test_validation_precedence_is_pinned(store: Store, actor: str) -> None:
         if code is None:
             assert discount_codes.validate_codes(codes)["A"]["kind"] == "fixed"
             continue
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, code):
             discount_codes.validate_codes(codes)
-        assert caught.value.code == code, codes
     codes = {"FEB": {"percent": 10, "min_spend_cents": 5000, "valid_from": "2026-02-01T00:00:00Z"}}
     # Preview: registry, lookup, quoted, moment, window, min spend.
     preview_cases = [
@@ -330,9 +327,8 @@ def test_boundaries_offsets_and_fractional_evaluation() -> None:
     priced = discount_codes.preview_discount(codes, "MAX", MAX_CENTS, now=NOW)
     assert (priced["discount_cents"], priced["total_cents"]) == (MAX_CENTS, 0)
     for quoted in (MAX_CENTS + 1, 10**5000, -(10**5000)):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_money") as caught:
             discount_codes.preview_discount(codes, "ONE", quoted, now=NOW)
-        assert caught.value.code == "bad_money"
         assert len(str(caught.value)) < 200
     # Bounds normalise to UTC; half-open edges judge the truncated second.
     start = datetime(2026, 2, 1, tzinfo=UTC)
@@ -341,26 +337,22 @@ def test_boundaries_offsets_and_fractional_evaluation() -> None:
     last = datetime(2026, 2, 28, 23, 59, 59, 999999, tzinfo=UTC)
     assert discount_codes.preview_discount(codes, "OFFSET", 1000, now=last)["total_cents"] == 900
     early = datetime(2026, 1, 31, 23, 59, 59, 999999, tzinfo=UTC)
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "discount_not_started"):
         discount_codes.preview_discount(codes, "OFFSET", 1000, now=early)
-    assert caught.value.code == "discount_not_started"
     # Offset-less/broken/wide tzinfo refuse typed, never read as local time.
     for zone in (OffsetlessTz(), BrokenTz(), WideTz()):
         moment = datetime(2026, 2, 15, tzinfo=zone)
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             discount_codes.preview_discount(codes, "ONE", 1000, now=moment)
-        assert caught.value.code == "bad_time"
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             discount_codes.validate_codes({"A": {"percent": 10, "expires_at": moment}})
-        assert caught.value.code == "bad_time"
     # Code text: stripped, case-insensitive, 64 characters admitted.
     long_code = "A" * 64
     registry = {long_code.lower(): {"percent": 10, "max_uses": 10**30}}
     normalised = discount_codes.validate_codes(registry)
     assert normalised[long_code]["max_uses"] == 10**30
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "too_long"):
         discount_codes.validate_codes({"A" * 65: {"percent": 10}})
-    assert caught.value.code == "too_long"
 
 
 def test_marker_listing_prefixes_and_corrupt_rows(store: Store, actor: str) -> None:
@@ -393,9 +385,8 @@ def test_marker_listing_prefixes_and_corrupt_rows(store: Store, actor: str) -> N
     assert everything[2]["code"] is None and everything[2]["detail"] == "garbage"
     assert discount_codes.list_usage(store, code="SAVE", customer_code="CUST-10") == []
     for bad_limit in (0, 1001, True, 10**5000):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int") as caught:
             discount_codes.list_usage(store, limit=bad_limit)
-        assert caught.value.code == "bad_int"
         assert len(str(caught.value)) < 200
 
 
@@ -472,7 +463,7 @@ def test_seeded_pricing_rule_discounts_match_the_model() -> None:
     assert all(count > 20 for count in counters.values())
 
 
-def test_cli_discount_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_discount_law(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys)
     registry = {

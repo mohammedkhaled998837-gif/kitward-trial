@@ -61,7 +61,7 @@ not a promise about next week.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
@@ -76,18 +76,13 @@ from kitward.revenue_forecast_accuracy_scoring import metrics as _metrics
 from kitward.revenue_forecast_accuracy_scoring import rounded as _rounded
 from kitward.revenue_forecast_accuracy_scoring import weighted as _weighted
 from kitward.store import Store, utc_now
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import moment as _moment
 from kitward.validation import checked_range as _checked
 
-__all__ = [
-    "Instant",
-    "forecast_accuracy_report",
-    "forecast_accuracy_rows",
-]
-
-Instant = datetime | str
+__all__ = ["Instant", "forecast_accuracy_report", "forecast_accuracy_rows"]
 
 
 def forecast_accuracy_report(

@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 import pytest
 
-from conftest import CREATED, insert_asset, insert_category, insert_depot, raises_code
+from conftest import (
+    CREATED,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_category,
+    insert_depots,
+    order_row,
+    raises_code,
+    service_plan_row,
+    unchanged,
+)
+from conftest import OffsetlessTz as _Offsetless
 from kitward import maintenance_budget
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -24,27 +38,25 @@ BUDGETS: dict[str, Any] = {
 def _order(
     store: Store, asset_id: int, kind: str, starts_at: str, status: str, cost_cents: int
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (asset_id, kind, starts_at, "2026-03-02T00:00:00Z", status, cost_cents, CREATED),
+    order_row(
+        store,
+        asset_id,
+        kind,
+        starts_at,
+        "2026-03-02T00:00:00Z",
+        status,
+        cost_cents,
+        created_at=CREATED,
     )
 
 
-def _plan(store: Store, asset_id: int, name: str, *, active: int = 1) -> None:
-    store.connection.execute(
-        "INSERT INTO service_plans(asset_id, name, interval_days, last_done_at, active, "
-        "created_at) VALUES (?, ?, 365, ?, ?, ?)",
-        (asset_id, name, CREATED, active, CREATED),
-    )
+_plan = partial(service_plan_row, interval_days=365, last_done_at=CREATED, created_at=CREATED)
 
 
 def seed_world(store: Store) -> None:
     """February 2026: POWER spends 100,000, TOOL 5,000, EMPTY nothing."""
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", south, power)
@@ -234,10 +246,10 @@ def test_single_category_and_rows(store: Store) -> None:
         "orders": 3,
         "open_orders": 1,
     }
-    with raises_code(ValidationError, "bad_report"):
-        maintenance_budget.maintenance_budget_rows({"categories": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        maintenance_budget.maintenance_budget_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: maintenance_budget.maintenance_budget_rows({"categories": "nope"})),
+        ("bad_report", lambda: maintenance_budget.maintenance_budget_rows({})),
+    )
 
 
 def test_empty_store_and_read_only(store: Store) -> None:
@@ -247,11 +259,8 @@ def test_empty_store_and_read_only(store: Store) -> None:
     assert report["totals"]["total"]["actual_cents"] == 0
 
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    maintenance_budget.maintenance_budget_report(store, BUDGETS, START, END, as_of=AS_OF)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        maintenance_budget.maintenance_budget_report(store, BUDGETS, START, END, as_of=AS_OF)
 
 
 def test_validate_budgets_normalises(store: Store) -> None:
@@ -289,41 +298,51 @@ def test_bad_budgets_refused(store: Store, budgets: Any, code: str) -> None:
         maintenance_budget.maintenance_budget_report(store, budgets, START, END)
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_bad_inputs_refused(store: Store) -> None:
     seed_world(store)
-    with raises_code(ValidationError, "bad_money"):
-        maintenance_budget.maintenance_budget_report(store, {"POWER": 10**5000}, START, END)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_budget.maintenance_budget_report(store, {}, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_budget.maintenance_budget_report(store, {}, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_budget.maintenance_budget_report(
-            store, {}, "2026-01-01T00:00:00Z", "2037-01-01T00:00:00Z"
-        )
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_budget.maintenance_budget_report(store, {}, "2026-02-01T00:00:00.5Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_budget.maintenance_budget_report(store, {}, datetime(2026, 2, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_budget.maintenance_budget_report(
-            store, {}, datetime(2026, 2, 1, tzinfo=_Offsetless()), END
-        )
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_budget.maintenance_budget_report(
-            store, {}, datetime(2026, 2, 1, microsecond=1, tzinfo=timezone.utc), END
-        )
+    assert_validation_refusals(
+        (
+            "bad_money",
+            lambda: maintenance_budget.maintenance_budget_report(
+                store, {"POWER": 10**5000}, START, END
+            ),
+        ),
+        ("bad_window", lambda: maintenance_budget.maintenance_budget_report(store, {}, END, START)),
+        (
+            "bad_window",
+            lambda: maintenance_budget.maintenance_budget_report(store, {}, START, START),
+        ),
+        (
+            "bad_window",
+            lambda: maintenance_budget.maintenance_budget_report(
+                store, {}, "2026-01-01T00:00:00Z", "2037-01-01T00:00:00Z"
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_budget.maintenance_budget_report(
+                store, {}, "2026-02-01T00:00:00.5Z", END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_budget.maintenance_budget_report(
+                store, {}, datetime(2026, 2, 1), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_budget.maintenance_budget_report(
+                store, {}, datetime(2026, 2, 1, tzinfo=_Offsetless()), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_budget.maintenance_budget_report(
+                store, {}, datetime(2026, 2, 1, microsecond=1, tzinfo=timezone.utc), END
+            ),
+        ),
+    )
     for limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             maintenance_budget.maintenance_budget_report(store, {}, START, END, limit=limit)

@@ -10,20 +10,19 @@ fleet totals. Loading lives in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward import markers
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.errors import ValidationError
+from kitward.timeparse import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as two_decimals
 from kitward.trend_support import threshold_band
-
-Instant = datetime | str
-
-SECONDS_PER_DAY = 86_400
 
 
 def ratio(part: int, whole: int) -> float | None:
@@ -53,9 +52,7 @@ MONEY_KEYS = ("revenue_cents", "maintenance_cost_cents", "profit_cents")
 
 def moment(value: Instant, *, field: str) -> datetime:
     """A whole-second instant; fractional text refused, never truncated."""
-    if isinstance(value, str) and "." in value:
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    return markers.checked_moment(value, field=field, dot="must be a whole second")
 
 
 def band(index: Fraction | None, *, rated: bool) -> str:
@@ -99,3 +96,18 @@ def metrics(
         "profit_on_capital_percent": percent(profit, replacement),
         "maintenance_cost_ratio_percent": percent(maintenance, revenue),
     }
+
+
+def depot_report_rows(report: Mapping[str, Any], message: str) -> list[dict[str, Any]]:
+    """Flatten a depot report to scalar rows; reasons join into one cell."""
+    depots = report.get("depots")
+    if not isinstance(depots, list) or not all(
+        isinstance(row, Mapping) and "depot_code" in row and "reasons" in row for row in depots
+    ):
+        raise ValidationError(message, code="bad_report")
+    rows: list[dict[str, Any]] = []
+    for row in depots:
+        flat = dict(row)
+        flat["reasons"] = ";".join(str(reason) for reason in flat.pop("reasons"))
+        rows.append(flat)
+    return rows

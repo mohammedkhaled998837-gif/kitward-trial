@@ -6,7 +6,17 @@ from typing import Any
 
 import pytest
 
-from conftest import CREATED, insert_asset, insert_category, insert_depot, raises_code
+from conftest import (
+    CREATED,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_category,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    unchanged,
+)
 from kitward import budget
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -58,11 +68,7 @@ def _received_asset(
     store.connection.execute(
         "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
         "VALUES ('tester', 'asset.create', 'asset', ?, ?, ?)",
-        (
-            asset_id,
-            f"{code} at {depot_code} from purchase order {po_id} line {line_id}",
-            CREATED,
-        ),
+        (asset_id, f"{code} at {depot_code} from purchase order {po_id} line {line_id}", CREATED),
     )
 
 
@@ -73,8 +79,7 @@ def seed_world(store: Store) -> None:
     Procurement ordered in February: 92,000, of which 55,000 is
     attributed through received assets and 37,000 is unattributed.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     east = insert_depot(store, "EAST", active=0)
     category = insert_category(store, "POWER")
     gen = insert_asset(store, "GEN-1", north, category)
@@ -277,11 +282,7 @@ def test_over_budget_and_zero_budget_flags(store: Store) -> None:
 def test_explicit_total_need_not_match_components(store: Store) -> None:
     seed_world(store)
     budgets = {
-        "SOUTH": {
-            "maintenance_cents": 10_000,
-            "procurement_cents": 40_000,
-            "total_cents": 60_000,
-        }
+        "SOUTH": {"maintenance_cents": 10_000, "procurement_cents": 40_000, "total_cents": 60_000}
     }
     south = depot_row(budget.budget_report(store, budgets, 2026, 2), "SOUTH")
     assert south["total"]["budget_cents"] == 60_000
@@ -311,11 +312,8 @@ def test_december_window_rolls_into_next_year(store: Store) -> None:
 
 def test_report_is_read_only(store: Store) -> None:
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    budget.budget_report(store, BUDGETS, 2026, 2)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        budget.budget_report(store, BUDGETS, 2026, 2)
 
 
 def test_validate_budgets_normalises(store: Store) -> None:
@@ -324,16 +322,8 @@ def test_validate_budgets_normalises(store: Store) -> None:
         store, {" NORTH ": 100_000, "SOUTH": {"maintenance_cents": 10_000}}
     )
     assert checked == {
-        "NORTH": {
-            "maintenance_cents": None,
-            "procurement_cents": None,
-            "total_cents": 100_000,
-        },
-        "SOUTH": {
-            "maintenance_cents": 10_000,
-            "procurement_cents": None,
-            "total_cents": None,
-        },
+        "NORTH": {"maintenance_cents": None, "procurement_cents": None, "total_cents": 100_000},
+        "SOUTH": {"maintenance_cents": 10_000, "procurement_cents": None, "total_cents": None},
     }
 
 
@@ -380,7 +370,7 @@ def test_budget_rows_flat(store: Store) -> None:
         "status": "at_risk",
         "maintenance_committed_cents": 15_000,
     }
-    with raises_code(ValidationError, "bad_report"):
-        budget.budget_rows({"depots": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        budget.budget_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: budget.budget_rows({"depots": "nope"})),
+        ("bad_report", lambda: budget.budget_rows({})),
+    )

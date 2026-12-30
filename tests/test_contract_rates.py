@@ -2,34 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
-import pytest
-
-from conftest import insert_asset, insert_category, raises_code, seed_fleet, set_asset_status
+from conftest import (
+    assert_refusals,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_category,
+    raises_code,
+    seeded_fleet_store,
+    set_asset_status,
+)
+from conftest import parse_instant as instant
 from kitward import contract_rates
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 
 
-def instant(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
+fleet = seeded_fleet_store
 
 
 def record(store: Store, **overrides: Any) -> dict[str, Any]:
@@ -169,10 +163,11 @@ def test_list_filters_and_states(fleet: Store) -> None:
     assert [c["category_code"] for c in only_tools["contracts"]] == ["TOOLS"]
     only_cust2 = contract_rates.list_contracts(fleet, customer_code="CUST-2", as_of=as_of)
     assert [c["percent"] for c in only_cust2["contracts"]] == [20]
-    with raises_code(NotFoundError, "customer_not_found"):
-        contract_rates.list_contracts(fleet, customer_code="NOPE")
-    with raises_code(NotFoundError, "category_not_found"):
-        contract_rates.list_contracts(fleet, category_code="NOPE")
+    assert_refusals(
+        NotFoundError,
+        ("customer_not_found", lambda: contract_rates.list_contracts(fleet, customer_code="NOPE")),
+        ("category_not_found", lambda: contract_rates.list_contracts(fleet, category_code="NOPE")),
+    )
     # Half-open boundaries: active at the start instant, expired at the end.
     at_start = contract_rates.list_contracts(
         fleet, customer_code="CUST-2", as_of=instant("2026-01-01T00:00:00Z")
@@ -279,11 +274,7 @@ def test_preview_percent_fully_covered_exact(fleet: Store) -> None:
 def test_preview_straddling_expiry_splits_exactly(fleet: Store) -> None:
     record(fleet, ends_at=instant("2026-02-04T09:00:00Z"))
     result = contract_rates.price_preview(
-        fleet,
-        "CUST-1",
-        ["GEN-1"],
-        instant("2026-02-02T09:00:00Z"),
-        instant("2026-02-06T09:00:00Z"),
+        fleet, "CUST-1", ["GEN-1"], instant("2026-02-02T09:00:00Z"), instant("2026-02-06T09:00:00Z")
     )
     # Block starts Feb 2 and Feb 3 are inside; Feb 4 starts exactly at
     # the expiry instant and Feb 5 after it, so both price at standard.
@@ -299,26 +290,14 @@ def test_preview_straddling_expiry_splits_exactly(fleet: Store) -> None:
 
 def test_preview_renewal_chain_applies_each_contract(fleet: Store) -> None:
     record(fleet, ends_at=instant("2026-02-04T09:00:00Z"), reference="AGR-1")
-    record(
-        fleet,
-        starts_at=instant("2026-02-04T09:00:00Z"),
-        percent=20,
-        reference="AGR-2",
-    )
+    record(fleet, starts_at=instant("2026-02-04T09:00:00Z"), percent=20, reference="AGR-2")
     result = contract_rates.price_preview(
-        fleet,
-        "CUST-1",
-        ["GEN-1"],
-        instant("2026-02-02T09:00:00Z"),
-        instant("2026-02-06T09:00:00Z"),
+        fleet, "CUST-1", ["GEN-1"], instant("2026-02-02T09:00:00Z"), instant("2026-02-06T09:00:00Z")
     )
     line = result["lines"][0]
     assert line["contract_days"] == 4
     assert line["contract_cents"] == 2 * 9000 + 2 * 8000
-    assert [(c["reference"], c["days"]) for c in line["contracts"]] == [
-        ("AGR-1", 2),
-        ("AGR-2", 2),
-    ]
+    assert [(c["reference"], c["days"]) for c in line["contracts"]] == [("AGR-1", 2), ("AGR-2", 2)]
     assert result["saving_cents"] == 6000
 
 
@@ -351,11 +330,7 @@ def test_preview_percent_rounds_per_day(fleet: Store) -> None:
     record(fleet, percent=20)
     insert_asset(fleet, "ODD-1", 1, 1, daily_rate_cents=9999, deposit_cents=10000)
     result = contract_rates.price_preview(
-        fleet,
-        "CUST-1",
-        ["ODD-1"],
-        instant("2026-02-02T09:00:00Z"),
-        instant("2026-02-05T09:00:00Z"),
+        fleet, "CUST-1", ["ODD-1"], instant("2026-02-02T09:00:00Z"), instant("2026-02-05T09:00:00Z")
     )
     # 20% of 9999 is 1999.8, rounded half away from zero to 2000 a day.
     line = result["lines"][0]
@@ -381,11 +356,7 @@ def test_preview_grace_day_judged_by_block_start(fleet: Store) -> None:
 
 def test_preview_no_contract_prices_at_standard(fleet: Store) -> None:
     result = contract_rates.price_preview(
-        fleet,
-        "CUST-2",
-        ["GEN-1"],
-        instant("2026-02-02T09:00:00Z"),
-        instant("2026-02-04T09:00:00Z"),
+        fleet, "CUST-2", ["GEN-1"], instant("2026-02-02T09:00:00Z"), instant("2026-02-04T09:00:00Z")
     )
     assert result["standard_rental_cents"] == 20000
     assert result["contract_rental_cents"] == 20000
@@ -414,12 +385,17 @@ def test_preview_refusals(fleet: Store) -> None:
         contract_rates.price_preview(fleet, "NOPE", ["GEN-1"], starts, ends)
     with raises_code(NotFoundError, "not_found"):
         contract_rates.price_preview(fleet, "CUST-1", ["NOPE"], starts, ends)
-    with raises_code(ValidationError, "duplicate_asset"):
-        contract_rates.price_preview(fleet, "CUST-1", ["GEN-1", "GEN-1"], starts, ends)
-    with raises_code(ValidationError, "empty_selection"):
-        contract_rates.price_preview(fleet, "CUST-1", [], starts, ends)
-    with raises_code(ValidationError, "bad_code"):
-        contract_rates.price_preview(fleet, "CUST-1", "GEN-1", starts, ends)  # type: ignore[arg-type]
+    assert_validation_refusals(
+        (
+            "duplicate_asset",
+            lambda: contract_rates.price_preview(fleet, "CUST-1", ["GEN-1", "GEN-1"], starts, ends),
+        ),
+        (
+            "empty_selection",
+            lambda: contract_rates.price_preview(fleet, "CUST-1", [], starts, ends),
+        ),
+        ("bad_code", lambda: contract_rates.price_preview(fleet, "CUST-1", "GEN-1", starts, ends)),
+    )
     set_asset_status(fleet, "GEN-1", "retired")
     with raises_code(StateError, "asset_unavailable"):
         contract_rates.price_preview(fleet, "CUST-1", ["GEN-1"], starts, ends)

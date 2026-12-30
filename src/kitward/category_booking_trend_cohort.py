@@ -12,11 +12,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
+from kitward.category_trend_support import category_code_lines
 from kitward.scoped_trend_support import cohort_blank_fn
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-
-STATUSES = ("draft", "confirmed", "fulfilled", "cancelled", "expired")
 
 blank_month = cohort_blank_fn(
     ("zero", "bookings lines quoted_cents converted_quoted_cents draft_quoted_cents"),
@@ -40,20 +40,7 @@ def collect(
         "FROM reservations WHERE created_at >= ? AND created_at < ? ORDER BY id",
         (format_instant(starts), format_instant(ends)),
     )
-    lines = store.fetch_all(
-        "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
-        "categories.code AS category_code, depots.code AS depot_code "
-        "FROM reservation_lines AS lines "
-        "JOIN assets ON assets.id = lines.asset_id "
-        "JOIN categories ON categories.id = assets.category_id "
-        "JOIN depots ON depots.id = assets.depot_id "
-        "WHERE lines.reservation_id IN "
-        "(SELECT id FROM reservations WHERE created_at >= ? AND created_at < ?)",
-        (format_instant(starts), format_instant(ends)),
-    )
-    lines_by_reservation: dict[int, list[dict[str, Any]]] = {}
-    for line in lines:
-        lines_by_reservation.setdefault(int(line["reservation_id"]), []).append(line)
+    lines_by_reservation = category_code_lines(store, starts, ends)
     by_category: dict[str, list[dict[str, Any]]] = {}
     fleet = [blank_month() for _ in range(count)]
     unattributed = [blank_month() for _ in range(count)]

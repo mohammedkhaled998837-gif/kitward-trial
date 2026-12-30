@@ -12,10 +12,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from kitward.depot_demand_trend import DIRECTIONS
 from kitward.scoped_trend_support import exposure_trend_core, series_reason_flags
-
-BOOKING_DIRECTIONS = tuple("no_bookings" if d == "no_demand" else d for d in DIRECTIONS)
+from kitward.trend_support import BOOKING_DIRECTIONS as BOOKING_DIRECTIONS
 
 
 def trend(

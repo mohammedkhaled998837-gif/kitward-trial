@@ -62,8 +62,7 @@ def load(
             (rental_id,),
         )
         charges = store.fetch_all(
-            "SELECT kind, amount_cents FROM charges WHERE rental_id = ?",
-            (rental_id,),
+            "SELECT kind, amount_cents FROM charges WHERE rental_id = ?", (rental_id,)
         )
         gross = sum(
             int(charge["amount_cents"])

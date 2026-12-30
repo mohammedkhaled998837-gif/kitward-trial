@@ -20,13 +20,14 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from kitward.customers import _customer_row
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, ValidationError
 from kitward.money import require_cents
 from kitward.registry import _now
 from kitward.store import Store
+from kitward.timeparse import zone_or_refuse
 from kitward.validation import optional_text, require_actor, require_int, require_text
 
 STATUSES = ("submitted", "approved", "rejected")
@@ -37,30 +38,21 @@ def _read(store: Store, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str
         return store.fetch_all(sql, params)
     except sqlite3.Error as exc:
         raise EnvironmentError_(
-            f"trade account applications could not be read: {exc}",
-            code="trade_account_read_failed",
+            f"trade account applications could not be read: {exc}", code="trade_account_read_failed"
         ) from exc
 
 
 def _zone(store: Store, timezone: str | None) -> tuple[tzinfo, str]:
     if timezone:
         name = require_text(timezone, field="timezone", max_length=64)
-        try:
-            return ZoneInfo(name), name
-        except (ZoneInfoNotFoundError, ValueError, KeyError):
-            raise ValidationError(
-                f"timezone {name!r} is not a known timezone", code="bad_timezone"
-            ) from None
+        return zone_or_refuse(name, "timezone {name!r} is not a known timezone"), name
     rows = _read(store, "SELECT timezone FROM shop_settings WHERE id = 1")
     if rows:
         name = str(rows[0]["timezone"]).strip()
-        try:
-            return ZoneInfo(name), name
-        except (ZoneInfoNotFoundError, ValueError, KeyError):
-            raise ValidationError(
-                f"configured shop timezone {name!r} is not a known timezone",
-                code="bad_timezone",
-            ) from None
+        return (
+            zone_or_refuse(name, "configured shop timezone {name!r} is not a known timezone"),
+            name,
+        )
     local = datetime.now().astimezone()
     return local.tzinfo or ZoneInfo("UTC"), local.tzname() or "local"
 
@@ -197,8 +189,7 @@ def approve_trade_account(
         )
         # The one limit checkout already enforces; no second copy to drift.
         conn.execute(
-            "UPDATE customers SET credit_limit_cents = ? WHERE id = ?",
-            (limit, customer["id"]),
+            "UPDATE customers SET credit_limit_cents = ? WHERE id = ?", (limit, customer["id"])
         )
         store.audit(
             actor, "customer.trade_approve", "customer", int(customer["id"]), str(customer["code"])
@@ -208,11 +199,7 @@ def approve_trade_account(
 
 
 def reject_trade_account(
-    store: Store,
-    actor: str,
-    code: str,
-    reason: str,
-    timezone: str | None = None,
+    store: Store, actor: str, code: str, reason: str, timezone: str | None = None
 ) -> dict[str, Any]:
     actor = require_actor(actor)
     cleaned_reason = require_text(reason, field="rejection reason")

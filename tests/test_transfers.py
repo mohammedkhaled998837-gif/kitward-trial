@@ -6,10 +6,12 @@ there and are imported so the seeding is defined exactly once.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from conftest import OffsetlessTz as _NoOffset
+from conftest import assert_refusals, raises_code
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.maintenance import schedule_maintenance
 from kitward.store import Store
@@ -39,30 +41,24 @@ def test_plan_transfer_happy_path(store: Store, actor: str, yard: dict[str, int]
 
 
 def test_plan_transfer_validation(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "same_depot"):
         plan_transfer(store, actor, "EXC-1", "NORTH", at(5), at(6))
-    assert caught.value.code == "same_depot"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "depot_not_found"):
         plan_transfer(store, actor, "EXC-1", "NOWHERE", at(5), at(6))
-    assert caught.value.code == "depot_not_found"
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "depot_inactive"):
         plan_transfer(store, actor, "EXC-1", "CLOSED", at(5), at(6))
-    assert caught.value.code == "depot_inactive"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         plan_transfer(store, actor, "NOPE", "SOUTH", at(5), at(6))
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_window"):
         plan_transfer(store, actor, "EXC-1", "SOUTH", at(6), at(5))
-    assert caught.value.code == "bad_window"
 
 
 def test_plan_transfer_conflicts_with_booking(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     seed_booking(store, yard["excavator"], at(5), at(8))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "transfer_conflict"):
         plan_transfer(store, actor, "EXC-1", "SOUTH", at(7), at(9))
-    assert caught.value.code == "transfer_conflict"
     # Touching the booking window is fine.
     transfer = plan_transfer(store, actor, "EXC-1", "SOUTH", at(8), at(9))
     assert transfer["status"] == "planned"
@@ -72,18 +68,16 @@ def test_plan_transfer_conflicts_with_maintenance(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(7))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "transfer_conflict"):
         plan_transfer(store, actor, "EXC-1", "SOUTH", at(6), at(8))
-    assert caught.value.code == "transfer_conflict"
 
 
 def test_plan_transfer_conflicts_with_other_transfer(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     first = plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "transfer_conflict"):
         plan_transfer(store, actor, "EXC-1", "SOUTH", at(5, 12), at(7))
-    assert caught.value.code == "transfer_conflict"
     dispatch_transfer(store, actor, int(first["id"]))
     with pytest.raises(ConflictError):
         plan_transfer(store, actor, "EXC-1", "SOUTH", at(5, 12), at(7))
@@ -112,9 +106,8 @@ def test_transfer_lifecycle_moves_asset(store: Store, actor: str, yard: dict[str
 
 def test_transfer_bad_transitions(store: Store, actor: str, yard: dict[str, int]) -> None:
     transfer = plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "bad_transition"):
         receive_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "bad_transition"
     dispatch_transfer(store, actor, int(transfer["id"]))
     with pytest.raises(StateError):
         dispatch_transfer(store, actor, int(transfer["id"]))
@@ -126,9 +119,8 @@ def test_transfer_bad_transitions(store: Store, actor: str, yard: dict[str, int]
     with pytest.raises(StateError):
         dispatch_transfer(store, actor, int(transfer["id"]))
     for operation in (dispatch_transfer, receive_transfer, cancel_transfer):
-        with pytest.raises(NotFoundError) as caught:
+        with raises_code(NotFoundError, "transfer_not_found"):
             operation(store, actor, 9999)
-        assert caught.value.code == "transfer_not_found"
 
 
 def test_cancel_planned_transfer(store: Store, actor: str, yard: dict[str, int]) -> None:
@@ -166,24 +158,20 @@ def test_list_transfers_filters_and_codes(store: Store, actor: str, yard: dict[s
     assert [row["id"] for row in list_transfers(store, asset_code="EXC-1")] == [late["id"]]
     assert [row["id"] for row in list_transfers(store, status="in_transit")] == [early["id"]]
     assert list_transfers(store, asset_code="EXC-1", status="in_transit") == []
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         list_transfers(store, asset_code="NOPE")
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_choice"):
         list_transfers(store, status="lost")
-    assert caught.value.code == "bad_choice"
 
 
 def test_transfer_huge_id_and_fractional_window_refused(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     for operation in (dispatch_transfer, receive_transfer, cancel_transfer):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             operation(store, actor, 10**30)
-        assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         plan_transfer(store, actor, "EXC-1", "SOUTH", at(5) + timedelta(microseconds=1), at(6))
-    assert caught.value.code == "bad_time"
     assert list_transfers(store) == []
 
 
@@ -192,9 +180,8 @@ def test_transfer_absurd_digit_id_is_typed_not_raw(
 ) -> None:
     for operation in (dispatch_transfer, receive_transfer, cancel_transfer):
         for absurd in (10**5000, -(10**5000)):
-            with pytest.raises(ValidationError) as caught:
+            with raises_code(ValidationError, "bad_int"):
                 operation(store, actor, absurd)
-            assert caught.value.code == "bad_int"
 
 
 def test_transfer_from_stale_origin_cannot_dispatch_or_receive(
@@ -210,12 +197,11 @@ def test_transfer_from_stale_origin_cannot_dispatch_or_receive(
     receive_transfer(store, actor, int(first["id"]))
     assert asset_row(store, "EXC-1")["depot_id"] == yard["south"]
     # The asset is no longer at the recorded origin of the other two.
-    with pytest.raises(StateError) as caught:
-        receive_transfer(store, actor, int(second["id"]))
-    assert caught.value.code == "asset_not_at_origin"
-    with pytest.raises(StateError) as caught:
-        dispatch_transfer(store, actor, int(third["id"]))
-    assert caught.value.code == "asset_not_at_origin"
+    assert_refusals(
+        StateError,
+        ("asset_not_at_origin", lambda: receive_transfer(store, actor, int(second["id"]))),
+        ("asset_not_at_origin", lambda: dispatch_transfer(store, actor, int(third["id"]))),
+    )
     statuses = {row["id"]: row["status"] for row in list_transfers(store)}
     assert statuses[second["id"]] == "in_transit"
     assert statuses[third["id"]] == "planned"
@@ -234,15 +220,13 @@ def test_transfer_cannot_move_asset_out_on_rental(
     )
     # The window itself is free; the asset is simply not at the depot.
     transfer = plan_transfer(store, actor, "EXC-1", "SOUTH", at(9), at(10))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_out_on_rental"):
         dispatch_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "asset_out_on_rental"
     store.connection.execute("UPDATE rentals SET status = 'returned'")
     dispatch_transfer(store, actor, int(transfer["id"]))
     store.connection.execute("UPDATE rentals SET status = 'out'")
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_out_on_rental"):
         receive_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "asset_out_on_rental"
     assert asset_row(store, "EXC-1")["depot_id"] == yard["north"]
     store.connection.execute("UPDATE rentals SET status = 'returned'")
     receive_transfer(store, actor, int(transfer["id"]))
@@ -254,32 +238,17 @@ def test_transfer_destination_deactivated_after_planning(
 ) -> None:
     transfer = plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6))
     store.connection.execute("UPDATE depots SET active = 0 WHERE id = ?", (yard["south"],))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "depot_inactive"):
         dispatch_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "depot_inactive"
     store.connection.execute("UPDATE depots SET active = 1 WHERE id = ?", (yard["south"],))
     dispatch_transfer(store, actor, int(transfer["id"]))
     store.connection.execute("UPDATE depots SET active = 0 WHERE id = ?", (yard["south"],))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "depot_inactive"):
         receive_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "depot_inactive"
     assert asset_row(store, "EXC-1")["depot_id"] == yard["north"]
     store.connection.execute("UPDATE depots SET active = 1 WHERE id = ?", (yard["south"],))
     receive_transfer(store, actor, int(transfer["id"]))
     assert asset_row(store, "EXC-1")["depot_id"] == yard["south"]
-
-
-class _NoOffset(tzinfo):
-    """A tzinfo that reports no offset: the datetime is naive in effect."""
-
-    def utcoffset(self, moment: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, moment: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, moment: datetime | None) -> str | None:
-        return None
 
 
 def test_plan_transfer_offsetless_tzinfo_is_typed_not_raw(
@@ -287,9 +256,8 @@ def test_plan_transfer_offsetless_tzinfo_is_typed_not_raw(
 ) -> None:
     start = datetime(2026, 1, 5, 9, tzinfo=_NoOffset())
     end = datetime(2026, 1, 6, 9, tzinfo=timezone.utc)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         plan_transfer(store, actor, "EXC-1", "SOUTH", start, end)
-    assert caught.value.code == "bad_time"
     assert list_transfers(store) == []
 
 
@@ -297,9 +265,8 @@ def test_list_transfers_absurd_status_is_typed_not_raw(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     for absurd in (10**5000, "x" * 10000, ["planned"]):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_choice") as caught:
             list_transfers(store, status=absurd)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_choice"
         assert len(str(caught.value)) < 200
 
 
@@ -307,9 +274,8 @@ def test_plan_transfer_non_text_note_refused_not_defaulted(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     for note in (None, b"needed", 42):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_text"):
             plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6), note=note)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_text"
     assert list_transfers(store) == []
 
 
@@ -318,9 +284,8 @@ def test_retired_or_lost_asset_cannot_be_transferred(
 ) -> None:
     for status in ("retired", "lost"):
         store.connection.execute("UPDATE assets SET status = ? WHERE code = 'EXC-1'", (status,))
-        with pytest.raises(StateError) as caught:
+        with raises_code(StateError, f"asset_{status}"):
             plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6))
-        assert caught.value.code == f"asset_{status}"
     assert list_transfers(store) == []
 
 
@@ -329,14 +294,12 @@ def test_asset_retired_or_lost_meanwhile_cannot_dispatch_or_receive(
 ) -> None:
     transfer = plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6))
     store.connection.execute("UPDATE assets SET status = 'lost' WHERE code = 'EXC-1'")
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_lost"):
         dispatch_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "asset_lost"
     store.connection.execute("UPDATE assets SET status = 'available' WHERE code = 'EXC-1'")
     dispatch_transfer(store, actor, int(transfer["id"]))
     store.connection.execute("UPDATE assets SET status = 'retired' WHERE code = 'EXC-1'")
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_retired"):
         receive_transfer(store, actor, int(transfer["id"]))
-    assert caught.value.code == "asset_retired"
     assert asset_row(store, "EXC-1")["depot_id"] == yard["north"]
     assert list_transfers(store)[0]["status"] == "in_transit"

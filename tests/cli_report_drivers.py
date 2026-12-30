@@ -12,9 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-import pytest
-
-from cli_drivers import CliAsset, _reservation_window_args, cli_ok, run_cli_json
+from cli_drivers import Capsys, CliAsset, _reservation_window_args, cli_ok, run_cli_json
 
 __all__ = [
     "DRILL_CLI_ASSET",
@@ -61,26 +59,24 @@ def window_cli_args(starts_at: str, ends_at: str) -> tuple[str, str, str, str]:
     return ("--from", starts_at, "--to", ends_at)
 
 
-def report_cli(db: str, capsys: pytest.CaptureFixture[str], name: str, *args: str) -> Any:
+def report_cli(db: str, capsys: Capsys, name: str, *args: str) -> Any:
     """One named report document through the CLI."""
     return cli_ok(db, capsys, "report", name, *args)
 
 
-def _windowed_report_cli(
-    db: str, capsys: pytest.CaptureFixture[str], name: str, starts_at: str, ends_at: str
-) -> Any:
+def _windowed_report_cli(db: str, capsys: Capsys, name: str, starts_at: str, ends_at: str) -> Any:
     """One windowed report document through the CLI."""
     return report_cli(db, capsys, name, *window_cli_args(starts_at, ends_at))
 
 
-def _at_cli(db: str, capsys: pytest.CaptureFixture[str], *args: str, at: str, ok_only: bool) -> Any:
+def _at_cli(db: str, capsys: Capsys, *args: str, at: str, ok_only: bool) -> Any:
     """One ``--at`` document through the CLI, asserting success or not."""
     if ok_only:
         return cli_ok(db, capsys, *args, "--at", at)
     return run_cli_json(db, capsys, *args, "--at", at)
 
 
-def _summary_cli(db: str, capsys: pytest.CaptureFixture[str], group: str, *, ok_only: bool) -> Any:
+def _summary_cli(db: str, capsys: Capsys, group: str, *, ok_only: bool) -> Any:
     """One group's summary document through the CLI."""
     if ok_only:
         return cli_ok(db, capsys, group, "summary")
@@ -89,29 +85,34 @@ def _summary_cli(db: str, capsys: pytest.CaptureFixture[str], group: str, *, ok_
 
 def quote_reservation_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     customer_code: str,
     starts_at: str,
     ends_at: str,
     *asset_codes: str,
-    at: str,
-) -> tuple[int, Any]:
+    at: str | None = None,
+    ok_only: bool = False,
+) -> Any:
     """Quote a window through the CLI; return (exit status, document).
 
     A quote over a held window is a negative answer (exit 1) with the
-    priced document, so callers get the status instead of an assert.
+    priced document, so callers get the status instead of an assert,
+    unless ``ok_only`` asserts success and returns the document alone.
     """
     args = _reservation_window_args("quote", customer_code, starts_at, ends_at, asset_codes)
-    args += ["--at", at]
+    if at is not None:
+        args += ["--at", at]
+    if ok_only:
+        return cli_ok(db, capsys, *args)
     return run_cli_json(db, capsys, *args)
 
 
-def customer_balance_cli(db: str, capsys: pytest.CaptureFixture[str], customer_code: str) -> Any:
+def customer_balance_cli(db: str, capsys: Capsys, customer_code: str) -> Any:
     """One customer's balance document through the CLI."""
     return cli_ok(db, capsys, "customer", "balance", customer_code)
 
 
-def balances_row_cli(db: str, capsys: pytest.CaptureFixture[str], customer_code: str) -> Any:
+def balances_row_cli(db: str, capsys: Capsys, customer_code: str) -> Any:
     """One customer's row from the balances report through the CLI."""
     balances = cli_ok(db, capsys, "report", "balances")
     return next(row for row in balances if row["customer_code"] == customer_code)
@@ -119,56 +120,46 @@ def balances_row_cli(db: str, capsys: pytest.CaptureFixture[str], customer_code:
 
 def show_invoice_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     rental_id: str,
     *,
     tax_percent: str,
-    at: str,
+    at: str | None = None,
 ) -> Any:
     """One rental's invoice document through the CLI."""
-    return cli_ok(
-        db, capsys, "invoice", "show", rental_id, "--tax-percent", tax_percent, "--at", at
-    )
+    args = ["invoice", "show", rental_id, "--tax-percent", tax_percent]
+    if at is not None:
+        args += ["--at", at]
+    return cli_ok(db, capsys, *args)
 
 
-def missing_documents_cli(
-    db: str, capsys: pytest.CaptureFixture[str], requirements_file: str
-) -> tuple[int, Any]:
+def missing_documents_cli(db: str, capsys: Capsys, requirements_file: str) -> tuple[int, Any]:
     """Document gaps against a requirements file; (exit status, document)."""
     return run_cli_json(db, capsys, "document", "missing", "--requirements-file", requirements_file)
 
 
 def maintenance_forecast_cli(
-    db: str, capsys: pytest.CaptureFixture[str], *, at: str, within_days: str
+    db: str, capsys: Capsys, *, at: str, within_days: str
 ) -> tuple[int, Any]:
     """Maintenance forecast; return (exit status, document)."""
     return run_cli_json(
-        db,
-        capsys,
-        "report",
-        "maintenance-forecast",
-        "--at",
-        at,
-        "--within-days",
-        within_days,
+        db, capsys, "report", "maintenance-forecast", "--at", at, "--within-days", within_days
     )
 
 
-def insurance_claim_summary_cli(db: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]:
+def insurance_claim_summary_cli(db: str, capsys: Capsys) -> tuple[int, Any]:
     """Insurance claim summary; return (exit status, document)."""
     return _summary_cli(db, capsys, "insurance-claim", ok_only=False)
 
 
-def payment_reminder_schedule_cli(
-    db: str, capsys: pytest.CaptureFixture[str], *, at: str
-) -> tuple[int, Any]:
+def payment_reminder_schedule_cli(db: str, capsys: Capsys, *, at: str) -> tuple[int, Any]:
     """Payment reminder schedule; return (exit status, document)."""
     return _at_cli(db, capsys, "payment-reminder", "schedule", at=at, ok_only=False)
 
 
 def record_quote_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     customer_code: str,
     asset_code: str,
     starts_at: str,
@@ -196,17 +187,13 @@ def record_quote_cli(
     )
 
 
-def show_rental_cli(db: str, capsys: pytest.CaptureFixture[str], rental_id: str) -> Any:
+def show_rental_cli(db: str, capsys: Capsys, rental_id: str) -> Any:
     """One rental's statement document through the CLI."""
     return cli_ok(db, capsys, "rental", "show", rental_id)
 
 
 def stocktake_cli(
-    db: str,
-    capsys: pytest.CaptureFixture[str],
-    action: str,
-    depot_code: str,
-    *seen_codes: str,
+    db: str, capsys: Capsys, action: str, depot_code: str, *seen_codes: str
 ) -> tuple[int, Any]:
     """Show or record a stocktake; return (exit status, document).
 
@@ -216,28 +203,22 @@ def stocktake_cli(
     return run_cli_json(db, capsys, "stocktake", action, depot_code, *seen_codes)
 
 
-def missing_photos_cli(
-    db: str, capsys: pytest.CaptureFixture[str], rental_id: str
-) -> tuple[int, Any]:
+def missing_photos_cli(db: str, capsys: Capsys, rental_id: str) -> tuple[int, Any]:
     """Photo-pair completeness for one rental; (exit status, document)."""
     return run_cli_json(db, capsys, "photo", "missing", "--rental", rental_id)
 
 
-def claim_summary_cli(db: str, capsys: pytest.CaptureFixture[str]) -> Any:
+def claim_summary_cli(db: str, capsys: Capsys) -> Any:
     """Damage-claim summary document through the CLI."""
     return _summary_cli(db, capsys, "claim", ok_only=True)
 
 
-def revenue_report_cli(
-    db: str, capsys: pytest.CaptureFixture[str], starts_at: str, ends_at: str
-) -> Any:
+def revenue_report_cli(db: str, capsys: Capsys, starts_at: str, ends_at: str) -> Any:
     """Revenue report over one window through the CLI."""
     return _windowed_report_cli(db, capsys, "revenue", starts_at, ends_at)
 
 
-def utilization_report_cli(
-    db: str, capsys: pytest.CaptureFixture[str], starts_at: str, ends_at: str
-) -> Any:
+def utilization_report_cli(db: str, capsys: Capsys, starts_at: str, ends_at: str) -> Any:
     """Utilization report over one window through the CLI."""
     return _windowed_report_cli(db, capsys, "utilization", starts_at, ends_at)
 
@@ -271,17 +252,17 @@ def months_by_label(entry: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return _index_rows(entry["months"], "label")
 
 
-def outstanding_balances_cli(db: str, capsys: pytest.CaptureFixture[str]) -> Any:
+def outstanding_balances_cli(db: str, capsys: Capsys) -> Any:
     """Customers still owing money, through the CLI."""
     return cli_ok(db, capsys, "report", "balances", "--outstanding")
 
 
-def doctor_report_cli(db: str, capsys: pytest.CaptureFixture[str], *, at: str) -> Any:
+def doctor_report_cli(db: str, capsys: Capsys, *, at: str) -> Any:
     """Doctor report at one instant through the CLI."""
     return _at_cli(db, capsys, "doctor", at=at, ok_only=True)
 
 
-def import_customers_cli(db: str, capsys: pytest.CaptureFixture[str], path: str) -> tuple[int, Any]:
+def import_customers_cli(db: str, capsys: Capsys, path: str) -> tuple[int, Any]:
     """Import customers from a file; return (exit status, document).
 
     A corrupt file exits 2 and a partial import exits 1, so callers
@@ -290,6 +271,6 @@ def import_customers_cli(db: str, capsys: pytest.CaptureFixture[str], path: str)
     return run_cli_json(db, capsys, "import", "customers", path)
 
 
-def handover_cli(db: str, capsys: pytest.CaptureFixture[str], *, at: str) -> Any:
+def handover_cli(db: str, capsys: Capsys, *, at: str) -> Any:
     """Shift-handover document at one instant through the CLI."""
     return _at_cli(db, capsys, "handover", "show", at=at, ok_only=True)

@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.service_compliance_judging import STATE_RANK, STATES, WORKING, percent, plan_summary
+from kitward.asset_report_support import RENTABLE as WORKING
+from kitward.service_compliance_judging import STATE_RANK, STATES, percent, plan_summary
 from kitward.store import Store
 
 

@@ -29,7 +29,6 @@ from kitward.procurement_checks import checked_lines as _checked_lines
 from kitward.procurement_checks import checked_optional_text as _checked_optional_text
 from kitward.procurement_checks import checked_po_id as _checked_po_id
 from kitward.procurement_checks import fields as _fields
-from kitward.procurement_checks import now as _now
 from kitward.procurement_checks import require_aware as _require_aware
 from kitward.procurement_queries import (
     PURCHASE_ORDER_STATUSES,
@@ -40,6 +39,7 @@ from kitward.procurement_queries import (
 from kitward.procurement_queries import order_dict as _order_dict
 from kitward.procurement_queries import order_row as _order_row
 from kitward.store import Store, utc_now
+from kitward.store import now_text as _now
 from kitward.timeparse import format_instant
 from kitward.validation import require_actor
 from kitward.vendors import _vendor_row

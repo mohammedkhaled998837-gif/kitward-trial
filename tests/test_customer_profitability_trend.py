@@ -2,74 +2,40 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
 
-from conftest import insert_customer, raises_code
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
+from conftest import (
+    OffsetlessTz,
+    assert_direction_counts,
+    assert_month_fields,
+    insert_customer,
+    raises_code,
+    seed_customer_money_world,
+)
 from kitward import customer_profitability, customer_profitability_trend
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
+from trend_seeders import assert_trend_limited, assert_trend_single
+from trend_seeders import customer_trend_rental as _rental
 
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
 CREATED = "2025-12-01T00:00:00Z"
-
-
-def _rental(store: Store, customer_id: int, charges: list[tuple[str, int, str]]) -> None:
-    """One rental carrying charges billed across several months."""
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, '2026-01-02T09:00:00Z', "
-        "'2026-01-09T09:00:00Z', 'fulfilled', 0, ?)",
-        (customer_id, CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2026-01-02T09:00:00Z', "
-        "'2026-01-09T09:00:00Z', '2026-01-09T09:00:00Z', 'returned', ?)",
-        (reservation_id, CREATED),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    for kind, amount, created_at in charges:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-            (rental_id, kind, amount, created_at),
-        )
-
-
-def _monthly(amounts: list[int]) -> list[tuple[str, int, str]]:
-    return [
-        ("rental", amount, f"2026-{month:02d}-05T09:00:00Z")
-        for month, amount in enumerate(amounts, start=1)
-        if amount
-    ]
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    alpha = insert_customer(store, "ALPHA")
-    _rental(
+    return seed_customer_money_world(
         store,
-        alpha,
-        [
-            *_monthly([10000, 20000, 30000, 40000]),
-            ("damage", 5000, "2026-02-06T09:00:00Z"),
-            ("damage", -5000, "2026-02-07T09:00:00Z"),
-            ("rental", 999999, "2025-12-31T23:59:59Z"),  # before window
-            ("rental", 888888, "2026-05-01T00:00:00Z"),  # window end excluded
-        ],
+        alpha=(10000, 20000, 30000, 40000),
+        beta=(40000, 30000, 20000, 10000),
+        gamma=(20000, 20000, 20000, 20000),
+        delta=(0, 0, 50000, 0),
+        excluded_end="2026-05-01T00:00:00Z",
     )
-    beta = insert_customer(store, "BETA")
-    _rental(store, beta, _monthly([40000, 30000, 20000, 10000]))
-    gamma = insert_customer(store, "GAMMA")
-    _rental(store, gamma, _monthly([20000, 20000, 20000, 20000]))
-    delta = insert_customer(store, "DELTA")
-    _rental(store, delta, _monthly([0, 0, 50000, 0]))
-    insert_customer(store, "EPSILON")
-    return store
 
 
 def _by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -78,12 +44,7 @@ def _by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def test_directions_slope_and_momentum_exact(world: Store) -> None:
     report = customer_profitability_trend.profitability_trend_report(world, START, END)
-    assert [segment["month"] for segment in report["months"]] == [
-        "2026-01",
-        "2026-02",
-        "2026-03",
-        "2026-04",
-    ]
+    assert_month_fields(report["months"], month=["2026-01", "2026-02", "2026-03", "2026-04"])
     assert all(segment["complete"] for segment in report["months"])
     # Net tie at 100000: ALPHA ranks first on gross (damage billed).
     assert [(row["rank"], row["customer_code"]) for row in report["customers"]] == [
@@ -97,20 +58,10 @@ def test_directions_slope_and_momentum_exact(world: Store) -> None:
 
     alpha = rows["ALPHA"]
     assert [month["net_cents"] for month in alpha["months"]] == [10000, 20000, 30000, 40000]
-    assert [month["cumulative_net_cents"] for month in alpha["months"]] == [
-        10000,
-        30000,
-        60000,
-        100000,
-    ]
+    assert_month_fields(alpha["months"], cumulative_net_cents=[10000, 30000, 60000, 100000])
     assert [month["change_cents"] for month in alpha["months"]] == [None, 10000, 10000, 10000]
     assert [month["change_percent"] for month in alpha["months"]] == [None, 100.0, 50.0, 33.33]
-    assert [month["share_of_fleet_net_percent"] for month in alpha["months"]] == [
-        14.29,
-        28.57,
-        25.0,
-        57.14,
-    ]
+    assert_month_fields(alpha["months"], share_of_fleet_net_percent=[14.29, 28.57, 25.0, 57.14])
     february = alpha["months"][1]
     assert february["gross_revenue_cents"] == 25000
     assert february["credits_cents"] == 5000
@@ -194,12 +145,7 @@ def test_fleet_months_and_totals_reconcile(world: Store) -> None:
     report = customer_profitability_trend.profitability_trend_report(world, START, END)
     fleet = report["fleet_months"]
     assert [month["net_cents"] for month in fleet] == [70000, 70000, 120000, 70000]
-    assert [month["cumulative_net_cents"] for month in fleet] == [
-        70000,
-        140000,
-        260000,
-        330000,
-    ]
+    assert [month["cumulative_net_cents"] for month in fleet] == [70000, 140000, 260000, 330000]
     assert [month["change_cents"] for month in fleet] == [None, 0, 50000, -50000]
     assert [month["change_percent"] for month in fleet] == [None, 0.0, 71.43, -41.67]
     assert [month["active_customer_count"] for month in fleet] == [3, 3, 4, 3]
@@ -215,12 +161,7 @@ def test_fleet_months_and_totals_reconcile(world: Store) -> None:
     assert totals["net_cents"] == 330000
     assert totals["core_cents"] == 330000
     assert totals["friction_cents"] == 0
-    assert totals["direction_counts"] == {
-        "improving": 1,
-        "stable": 1,
-        "declining": 1,
-        "insufficient_data": 2,
-    }
+    assert_direction_counts(totals, improving=1, stable=1, declining=1, insufficient_data=2)
     # Monthly nets sum to the window profitability report, per customer.
     window = customer_profitability.customer_profitability(world, START, END)
     window_rows = _by_code(window)
@@ -275,15 +216,30 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     assert report["totals"]["net_cents"] == 330000
     assert report["fleet_months"][0]["net_cents"] == 70000
 
-    limited = customer_profitability_trend.profitability_trend_report(world, START, END, limit=2)
-    assert [row["customer_code"] for row in limited["customers"]] == ["ALPHA", "BETA"]
-    assert limited["customer_count"] == 2
-    assert limited["truncated"] is True
-    assert limited["totals"]["customer_count"] == 5
+    assert_trend_limited(
+        customer_profitability_trend.profitability_trend_report,
+        world,
+        START,
+        END,
+        "customers",
+        "customer_code",
+        ["ALPHA", "BETA"],
+        limit=2,
+        count_field="customer_count",
+        count=2,
+        totals={"customer_count": 5},
+    )
 
-    single = customer_profitability_trend.customer_profitability_trend(world, "GAMMA", START, END)
-    assert single["customer"]["customer_code"] == "GAMMA"
-    assert single["customer"]["rank"] == 3
+    single = assert_trend_single(
+        customer_profitability_trend.customer_profitability_trend,
+        world,
+        "GAMMA",
+        START,
+        END,
+        "customer",
+        "customer_code",
+        3,
+    )
     assert single["customer"]["direction"] == "stable"
     assert single["totals"]["net_cents"] == 330000
 
@@ -339,17 +295,6 @@ def test_empty_store_and_single_month(store: Store) -> None:
     assert solo["momentum_percent"] is None
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_validation(world: Store) -> None:
     report = customer_profitability_trend.profitability_trend_report
     with raises_code(ValidationError, "bad_window"):
@@ -363,7 +308,7 @@ def test_validation(world: Store) -> None:
     with raises_code(ValidationError, "bad_time"):
         report(world, datetime(2026, 1, 1), END)
     with raises_code(ValidationError, "bad_time"):
-        report(world, datetime(2026, 1, 1, tzinfo=_Offsetless()), END)
+        report(world, datetime(2026, 1, 1, tzinfo=OffsetlessTz()), END)
     with raises_code(ValidationError, "bad_int"):
         report(world, START, END, limit=0)
     with raises_code(ValidationError, "bad_int"):

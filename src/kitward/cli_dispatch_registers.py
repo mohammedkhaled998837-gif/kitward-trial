@@ -8,9 +8,6 @@ No business rules live here.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from datetime import datetime
-from typing import Any
 
 from kitward import (
     accessories,
@@ -23,10 +20,9 @@ from kitward import (
 )
 from kitward.cli_dispatch_ops import _json_mapping_file
 from kitward.cli_dispatch_report_support import Command, dispatch_commands
+from kitward.cli_dispatch_report_support import Now as Now
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.store import Store
-
-Now = Callable[[], datetime]
-Result = tuple[Any, int]
 
 
 def dispatch_insurance(store: Store, actor: str, args: argparse.Namespace, *, now: Now) -> Result:
@@ -74,16 +70,9 @@ def dispatch_cash_drawer(store: Store, actor: str, args: argparse.Namespace) -> 
 
 
 _DOCUMENTS: dict[str, Command] = {
-    "register": (
-        asset_documents.register_document,
-        "* @asset @kind @title @reference expires_at",
-    ),
+    "register": (asset_documents.register_document, "* @asset @kind @title @reference expires_at"),
     "list": (asset_documents.list_documents, "@asset kind current_only"),
-    "expiring": (
-        asset_documents.expiring_documents,
-        "within_days",
-        "expired_count",
-    ),
+    "expiring": (asset_documents.expiring_documents, "within_days", "expired_count"),
     "*": (
         asset_documents.missing_required,
         lambda store, args: asset_documents.missing_required(

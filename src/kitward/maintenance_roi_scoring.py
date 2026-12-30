@@ -8,42 +8,21 @@ finished with. Loading and report assembly live in
 
 from __future__ import annotations
 
-import re
-from datetime import datetime, timezone
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import ValidationError
-from kitward.timeparse import parse_instant
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.maintenance_effectiveness_scoring import instant as instant
+from kitward.timeparse import UTC as UTC
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import MAX_WINDOW_DAYS as MAX_WINDOW_DAYS
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import merged_seconds as merged_seconds
 from kitward.trend_support import percent as percent
-from kitward.trend_support import rounded
+from kitward.trend_support import rounded as two_decimals
 from kitward.trend_support import rounded_cents as rounded_cents
 
-UTC = timezone.utc
-Instant = datetime | str
-
-SECONDS_PER_DAY = 86_400
-MAX_WINDOW_DAYS = 3_660
 BANDS = ("strong", "healthy", "marginal", "loss_making", "no_spend", "idle")
-FRACTIONAL = re.compile(r"\.\d")
-
-
-def instant(value: Instant, *, field: str) -> datetime:
-    """An aware whole-second instant; fractions refused, not truncated."""
-    if isinstance(value, str):
-        if FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return parse_instant(value, field=field)
-    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
-        raise ValidationError(f"{field} must be a timezone-aware datetime", code="bad_time")
-    if value.microsecond:
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    return value.astimezone(UTC)
-
-
-two_decimals = rounded
 
 
 def band(revenue_cents: int, roi: Fraction | None) -> str:
@@ -62,7 +41,7 @@ SUM_FIELDS = (
     "orders", "cost_cents", "preventive_orders", "preventive_cost_cents",
     "corrective_orders", "corrective_cost_cents", "open_orders", "committed_cents",
     "downtime_seconds", "rented_seconds", "exposure_seconds",
-    "lost_revenue_estimate_cents",
+    "lost_revenue_estimate_cents"
 )  # fmt: skip
 
 
@@ -119,7 +98,7 @@ def finish(figures: dict[str, Any]) -> dict[str, Any]:
         "mean_days_between_corrective": (
             two_decimals(Fraction(operating, corrective * SECONDS_PER_DAY))
             if corrective else None),
-        "lost_revenue_estimate_cents": figures["lost_revenue_estimate_cents"], "_roi": roi,
+        "lost_revenue_estimate_cents": figures["lost_revenue_estimate_cents"], "_roi": roi
     }  # fmt: skip
 
 

@@ -11,8 +11,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from kitward.meter_log_usage import anomalous_readings
 from kitward.store import Store
-from kitward.timeparse import format_instant, parse_instant
+from kitward.timeparse import format_instant
 
 
 def asset_hours(
@@ -84,24 +85,4 @@ def clock_anomalies(
     readings: list[dict[str, Any]], baseline: dict[str, Any] | None
 ) -> list[dict[str, Any]]:
     """Readings that gained more meter hours than the clock allowed."""
-    flagged: list[dict[str, Any]] = []
-    previous: dict[str, Any] | None = baseline
-    for reading in readings:
-        if previous is not None:
-            elapsed = int(
-                (
-                    parse_instant(str(reading["recorded_at"]))
-                    - parse_instant(str(previous["recorded_at"]))
-                ).total_seconds()
-            )
-            if int(reading["delta_hours"]) * 3600 > elapsed:
-                flagged.append(
-                    {
-                        "reading_id": int(reading["id"]),
-                        "recorded_at": reading["recorded_at"],
-                        "delta_hours": int(reading["delta_hours"]),
-                        "elapsed_seconds": elapsed,
-                    }
-                )
-        previous = reading
-    return flagged
+    return anomalous_readings(readings, baseline, clock_only=True)

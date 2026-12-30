@@ -10,17 +10,14 @@ a rate over no bookings is not zero percent, it is unknown.
 
 from __future__ import annotations
 
-from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import guarded_moment
 from kitward.trend_support import percent as percent
-
-Instant = datetime | str
-
-DAY = 86400
-MAX_LIMIT = 1000
 
 # (name, minimum lead seconds inclusive, maximum exclusive or None)
 BUCKETS: tuple[tuple[str, int | None, int | None], ...] = (

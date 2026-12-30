@@ -6,55 +6,14 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import insert_customer, raises_code
+from conftest import audit_count, insert_customer, raises_code, unchanged
+from conftest import customer_rental_row as _rental
+from conftest import customers_by_code as _by_code
 from kitward.customer_churn import churn_report, churn_rows, customer_churn
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-07-01T09:00:00Z"
-
-
-def _rental(
-    store: Store,
-    customer_id: int,
-    checked_out_at: str,
-    returned_at: str | None,
-    charge_cents: int,
-    *,
-    charge_created_at: str | None = None,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, 0, ?)",
-        (
-            customer_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            charge_cents,
-            checked_out_at,
-        ),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            returned_at,
-            "returned" if returned_at else "out",
-            checked_out_at,
-        ),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    if charge_cents:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, 'rental', ?, '', ?)",
-            (rental_id, charge_cents, charge_created_at or checked_out_at),
-        )
-    return rental_id
 
 
 def _booking(store: Store, customer_id: int, starts_at: str, status: str) -> None:
@@ -113,12 +72,6 @@ def _seed(store: Store) -> None:
     never = insert_customer(store, "NEVER-1")
     _booking(store, never, "2026-07-10T09:00:00Z", "draft")
     _booking(store, never, "2026-07-11T09:00:00Z", "cancelled")
-
-
-def _by_code(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    return {str(row["customer_code"]): row for row in customers}
 
 
 def test_bands_boundaries_and_totals_are_exact(store: Store) -> None:
@@ -279,15 +232,11 @@ def test_single_customer_and_rows(store: Store) -> None:
 
 def test_offset_text_matches_utc_and_report_is_read_only(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None
-    utc = churn_report(store, as_of=AS_OF)
-    offset = churn_report(store, as_of="2026-07-01T11:00:00+02:00")
-    assert offset["totals"] == utc["totals"]
-    assert offset["as_of"] == AS_OF
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        utc = churn_report(store, as_of=AS_OF)
+        offset = churn_report(store, as_of="2026-07-01T11:00:00+02:00")
+        assert offset["totals"] == utc["totals"]
+        assert offset["as_of"] == AS_OF
 
 
 def test_empty_store_has_no_invented_rates(store: Store) -> None:

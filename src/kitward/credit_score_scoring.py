@@ -11,12 +11,12 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.credit_score_allocation import Episode as _Episode
 from kitward.credit_score_allocation import allocate as _allocate
 from kitward.timeparse import parse_instant
 from kitward.trend_support import rounded_places as two_decimals
 
-_SECONDS_PER_DAY = 86_400
 _LATE_HORIZON_DAYS = 60
 _LIMIT_FACTORS = {
     "excellent": Fraction(2),

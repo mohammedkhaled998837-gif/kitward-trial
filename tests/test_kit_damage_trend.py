@@ -2,32 +2,36 @@
 
 from __future__ import annotations
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
+    assert_count_values,
+    assert_empty_trend,
+    assert_fields,
+    assert_month_fields,
+    assert_partial_offset_totals,
+    assert_rows_sum,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     by_code,
-    insert_asset,
-    insert_category,
+    entry_codes,
+    hire_span,
     insert_charge,
-    insert_customer,
-    insert_depot,
-    insert_kit,
-    insert_returned_rental,
     insert_still_out_hire,
     month_field,
-    raises_code,
+    read_only,
     seed_monthly_damage_hires,
+    seed_trend_registry,
+    trend_world,
 )
-from kitward.errors import NotFoundError, ValidationError
 from kitward.kit_damage_trend import (
     kit_damage_trend,
     kit_damage_trend_report,
     kit_damage_trend_rows,
 )
 from kitward.store import Store
+from trend_seeders import assert_trend_unknown
 
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
 A_DAMAGED = (0, 0, 1, 1, 2, 2)
 SAW_DAMAGED = (2, 2, 1, 1, 0, 0)
 
@@ -43,16 +47,22 @@ def seed_world(store: Store) -> None:
     the generator (200.00) and the drill (100.00). One whole A hire
     is still out at the window end with 700.00 damage charged.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, power)
-    insert_kit(store, "KIT-A", [gen, drill])
-    insert_kit(store, "KIT-B", [saw, drill])
-    insert_kit(store, "KIT-EMPTY", [])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER",),
+        ("CUST-1",),
+        (("GEN-1", "NORTH", "POWER"), ("DRILL-1", "NORTH", "POWER"), ("SAW-1", "SOUTH", "POWER")),
+        (("KIT-A", ("GEN-1", "DRILL-1")), ("KIT-B", ("SAW-1", "DRILL-1")), ("KIT-EMPTY", ())),
+    )
+    _north, _south, customer, gen, drill, saw = (
+        ids["NORTH"],
+        ids["SOUTH"],
+        ids["CUST-1"],
+        ids["GEN-1"],
+        ids["DRILL-1"],
+        ids["SAW-1"],
+    )
     march_a = seed_monthly_damage_hires(
         store,
         customer,
@@ -75,22 +85,16 @@ def seed_world(store: Store) -> None:
     store.connection.commit()
 
 
-def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
-    seed_world(store)
-    before = audit_count(store)
-    report = kit_damage_trend_report(store, START, END)
-    assert audit_count(store) == before
+world = trend_world(seed_world)
+
+
+def test_worsening_kit_and_shared_component_exact(world: Store) -> None:
+    with read_only(world):
+        report = kit_damage_trend_report(world, START, END)
     entries = by_code(report["kits"], "kit_code")
     kit_a, kit_b, empty = entries["KIT-A"], entries["KIT-B"], entries["KIT-EMPTY"]
 
-    assert month_field(kit_a["months"], "damage_rate_percent") == [
-        0.0,
-        0.0,
-        50.0,
-        50.0,
-        100.0,
-        100.0,
-    ]
+    assert_month_fields(kit_a["months"], damage_rate_percent=[0.0, 0.0, 50.0, 50.0, 100.0, 100.0])
     assert kit_a["returns"] == 12 and kit_a["damaged"] == 6 and kit_a["undamaged"] == 6
     assert kit_a["whole_returns"] == 12 and kit_a["partial_returns"] == 0
     assert kit_a["whole_damaged"] == 6 and kit_a["partial_damaged"] == 0
@@ -112,13 +116,16 @@ def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
     assert kit_a["max_net_cents"] == 60000 and kit_a["severe"] == 6
     assert kit_a["claims"] == 2 and kit_a["claimed_cents"] == 30000
     assert kit_a["open_damaged"] == 1 and kit_a["open_net_cents"] == 70000
-    assert kit_a["reasons"] == [
-        "rate_worsening",
-        "high_damage_rate",
-        "severe_damage",
-        "credits_present",
-        "open_damage",
-    ]
+    assert_fields(
+        kit_a,
+        reasons=[
+            "rate_worsening",
+            "high_damage_rate",
+            "severe_damage",
+            "credits_present",
+            "open_damage",
+        ],
+    )
 
     # B sees both hire streams through the drill: flat half damaged,
     # collecting the drill's 300.00 share of each A incident.
@@ -157,73 +164,61 @@ def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
     assert totals["fleet_slope_points_per_month"] == 7.62
     assert totals["fastest_worsening_kit"] == "KIT-A"
     assert totals["highest_rate_kit"] == "KIT-B"
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["stable"] == 1
-    assert totals["direction_counts"]["no_returns"] == 1
+    assert_count_values(totals, "direction_counts", strong_worsening=1, stable=1, no_returns=1)
     assert month_field(report["months"], "returns") == [6] * 6
     assert month_field(report["months"], "distinct_returns") == [4] * 6
     assert month_field(report["months"], "damaged") == [2, 2, 3, 3, 4, 4]
     assert all(month_field(report["months"], "complete"))
 
 
-def test_filter_limit_single_and_rows(store: Store) -> None:
-    seed_world(store)
-    only = kit_damage_trend_report(store, START, END, kit_code="KIT-A")
-    assert [e["kit_code"] for e in only["kits"]] == ["KIT-A"]
+def test_filter_limit_single_and_rows(world: Store) -> None:
+    only = kit_damage_trend_report(world, START, END, kit_code="KIT-A")
+    assert entry_codes(only, "kits", "kit_code") == ["KIT-A"]
     assert only["kits"][0]["rank"] == 2
     assert only["totals"]["returns"] == 36 and only["totals"]["damaged"] == 18
-    limited = kit_damage_trend_report(store, START, END, limit=1)
-    assert [e["kit_code"] for e in limited["kits"]] == ["KIT-B"]
+    limited = kit_damage_trend_report(world, START, END, limit=1)
+    assert entry_codes(limited, "kits", "kit_code") == ["KIT-B"]
     assert limited["totals"]["damaged"] == 18
 
-    single = kit_damage_trend(store, "KIT-A", START, END)
+    single = kit_damage_trend(world, "KIT-A", START, END)
     assert single["rank"] == 2 and single["fleet_damaged"] == 18
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_damage_trend(store, "NOPE", START, END)
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_damage_trend_report(store, START, END, kit_code="NOPE")
+    assert_trend_unknown(
+        world,
+        START,
+        END,
+        "NOPE",
+        single=kit_damage_trend,
+        entity="kit",
+        report=kit_damage_trend_report,
+        filters=("kit",),
+    )
 
-    rows = kit_damage_trend_rows(kit_damage_trend_report(store, START, END))
+    rows = kit_damage_trend_rows(kit_damage_trend_report(world, START, END))
     assert len(rows) == 18
-    assert sum(int(row["damaged"]) for row in rows) == 18
-    assert sum(int(row["net_cents"]) for row in rows) == 651000
+    assert_rows_sum(rows, "damaged", 18)
+    assert_rows_sum(rows, "net_cents", 651000)
     assert rows[0]["kit_code"] == "KIT-B" and rows[0]["label"] == "2026-01"
-    with raises_code(ValidationError, "bad_report"):
-        kit_damage_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_damage_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_damage_trend_rows, "kits", "kit_code", "X")
 
 
 def test_odd_cent_split_fully_credited_and_retired_component(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    category = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    first = insert_asset(store, "AAA-1", north, category)
-    second = insert_asset(store, "BBB-1", south, category, status="retired")
-    insert_kit(store, "KIT-X", [first, second])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER",),
+        ("CUST-1",),
+        (("AAA-1", "NORTH", "POWER"), ("BBB-1", "SOUTH", "POWER", "retired")),
+        (("KIT-X", ("AAA-1", "BBB-1")),),
+    )
+    customer, first, second = ids["CUST-1"], ids["AAA-1"], ids["BBB-1"]
     # Whole hire damaged 100.01 in February, credited in full later:
     # the incident still counts, net exactly zero.
-    insert_returned_rental(
-        store,
-        1,
-        customer,
-        [second, first],
-        checked_out_at="2026-02-08T00:00:00Z",
-        due_at="2026-02-10T00:00:00Z",
-        deposit_held_cents=100000,
+    hire_span(
+        store, 1, customer, [second, first], "2026-02-08T00:00:00Z", "2026-02-10T00:00:00Z", 100000
     )
     insert_charge(store, 1, "damage", 10001, "2026-02-10T00:00:00Z")
     insert_charge(store, 1, "damage", -10001, "2026-05-01T00:00:00Z")
-    insert_returned_rental(
-        store,
-        2,
-        customer,
-        [first],
-        checked_out_at="2026-03-08T00:00:00Z",
-        due_at="2026-03-10T00:00:00Z",
-        deposit_held_cents=50000,
-    )
+    hire_span(store, 2, customer, [first], "2026-03-08T00:00:00Z", "2026-03-10T00:00:00Z", 50000)
     store.connection.commit()
 
     report = kit_damage_trend_report(store, START, "2026-04-01T00:00:00Z")
@@ -236,42 +231,42 @@ def test_odd_cent_split_fully_credited_and_retired_component(store: Store) -> No
     assert kit["net_cents"] == 0 and kit["mean_gross_cents"] == 10001
     assert kit["direction"] == "insufficient_data"
     assert kit["unrentable_components"] == 1
-    assert kit["reasons"] == [
-        "credits_present",
-        "fully_credited",
-        "no_claims",
-        "unrentable_component",
-    ]
+    assert_fields(
+        kit, reasons=["credits_present", "fully_credited", "no_claims", "unrentable_component"]
+    )
     assert report["totals"]["distinct_returns"] == 2
     assert report["totals"]["net_cents"] == 0
     assert report["months"][0]["returns"] == 0
     assert report["months"][0]["damage_rate_percent"] is None
 
 
-def test_partial_months_and_offset_equivalence(store: Store) -> None:
-    seed_world(store)
-    report = kit_damage_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
-    assert month_field(report["months"], "label") == ["2026-01", "2026-02", "2026-03"]
-    assert month_field(report["months"], "complete") == [False, True, False]
+def test_partial_months_and_offset_equivalence(world: Store) -> None:
     # February and early-March returns, kit-attributed: A 4 returns
     # 1 damaged, B 8 returns 4 damaged; distinct rentals 8, damaged 4.
-    assert report["totals"]["returns"] == 12 and report["totals"]["damaged"] == 5
-    assert report["totals"]["distinct_returns"] == 8
-    assert report["totals"]["distinct_damaged"] == 4
-    offset = kit_damage_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+    assert_partial_offset_totals(
+        kit_damage_trend_report,
+        world,
+        START,
+        END,
+        returns=12,
+        damaged=5,
+        distinct_returns=8,
+        distinct_damaged=4,
     )
-    plain = kit_damage_trend_report(store, START, END)
-    assert offset["totals"] == plain["totals"]
 
 
 def test_empty_store(store: Store) -> None:
-    report = kit_damage_trend_report(store, START, END)
-    assert report["kits"] == []
-    assert report["totals"]["returns"] == 0
-    assert report["totals"]["damage_rate_percent"] is None
-    assert report["totals"]["fastest_worsening_kit"] is None
-    assert report["totals"]["highest_rate_kit"] is None
+    assert_empty_trend(
+        kit_damage_trend_report,
+        store,
+        START,
+        END,
+        "kits",
+        returns=0,
+        damage_rate_percent=None,
+        fastest_worsening_kit=None,
+        highest_rate_kit=None,
+    )
 
 
 def test_validation(store: Store) -> None:

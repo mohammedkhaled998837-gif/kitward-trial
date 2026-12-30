@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta
 
 import pytest
 
-from conftest import balance_cents, charge_pairs, raises_code
+from conftest import UTC, assert_validation_refusals, balance_cents, charge_pairs, raises_code
+from conftest import OffsetlessTz as _Offsetless
 from kitward import ledger, rentals
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -17,9 +18,6 @@ from test_rentals import (
     seed_reservation,
     two_asset_reservation,
 )
-
-UTC = timezone.utc
-
 
 # -- return -----------------------------------------------------------------
 
@@ -137,8 +135,7 @@ def test_refund_deposit_partial_then_rest(store: Store, actor: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("held", "already_refunded", "too_much"),
-    [(25_000, 20_000, 5_001), (0, 0, 1)],
+    ("held", "already_refunded", "too_much"), [(25_000, 20_000, 5_001), (0, 0, 1)]
 )
 def test_refund_deposit_capped_at_held(
     store: Store, actor: str, held: int, already_refunded: int, too_much: int
@@ -224,26 +221,21 @@ def test_absurd_checkout_and_return_inputs_are_refused_typed(store: Store, actor
     for bad_id in (absurd, -absurd):
         with raises_code(ValidationError, "bad_int"):
             rentals.return_rental(store, actor, bad_id, END)
-    with raises_code(ValidationError, "bad_money"):
-        rentals.return_rental(store, actor, rental["id"], END, damage_cents=-absurd)
-    with raises_code(ValidationError, "bad_money"):
-        rentals.return_rental(store, actor, rental["id"], END, cleaning_cents=-absurd)
-    with raises_code(ValidationError, "bad_int"):
-        rentals.return_rental(store, actor, rental["id"], END, meter_hours=-absurd)
+    assert_validation_refusals(
+        (
+            "bad_money",
+            lambda: rentals.return_rental(store, actor, rental["id"], END, damage_cents=-absurd),
+        ),
+        (
+            "bad_money",
+            lambda: rentals.return_rental(store, actor, rental["id"], END, cleaning_cents=-absurd),
+        ),
+        (
+            "bad_int",
+            lambda: rentals.return_rental(store, actor, rental["id"], END, meter_hours=-absurd),
+        ),
+    )
     assert rentals.list_rentals(store, status="out")[0]["id"] == rental["id"]
-
-
-class _Offsetless(tzinfo):
-    """A tzinfo that reports no offset: naive in effect, not aware."""
-
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-    def dst(self, dt: datetime | None) -> None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str:
-        return "offsetless"
 
 
 def test_offsetless_tzinfo_instants_are_refused_typed(store: Store, actor: str) -> None:

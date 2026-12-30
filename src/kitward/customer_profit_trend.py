@@ -26,51 +26,21 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
-from kitward.customer_profit_trend_cohort import (
-    Instant,
-)
-from kitward.customer_profit_trend_cohort import (
-    blank_months as _blank_months,
-)
-from kitward.customer_profit_trend_cohort import (
-    fill_charges as _fill_charges,
-)
-from kitward.customer_profit_trend_cohort import (
-    fill_depreciation as _fill_depreciation,
-)
-from kitward.customer_profit_trend_cohort import (
-    fill_writeoffs as _fill_writeoffs,
-)
-from kitward.customer_profit_trend_cohort import (
-    segments as _segments,
-)
-from kitward.customer_profit_trend_support import (
-    MAX_LIFE_YEARS as _MAX_LIFE_YEARS,
-)
-from kitward.customer_profit_trend_support import (
-    checked_int as _checked_int,
-)
-from kitward.customer_profit_trend_support import (
-    checked_limit as _checked_limit,
-)
-from kitward.customer_profit_trend_support import (
-    finish_months as _finish_months,
-)
-from kitward.customer_profit_trend_support import (
-    moment as _moment,
-)
-from kitward.customer_profit_trend_support import (
-    percent as _percent,
-)
-from kitward.customer_profit_trend_support import (
-    round_cents as _round_cents,
-)
-from kitward.customer_profit_trend_support import (
-    rounded as _rounded,
-)
-from kitward.customer_profit_trend_support import (
-    trend as _trend,
-)
+from kitward.customer_profit_trend_cohort import Instant
+from kitward.customer_profit_trend_cohort import blank_months as _blank_months
+from kitward.customer_profit_trend_cohort import fill_charges as _fill_charges
+from kitward.customer_profit_trend_cohort import fill_depreciation as _fill_depreciation
+from kitward.customer_profit_trend_cohort import fill_writeoffs as _fill_writeoffs
+from kitward.customer_profit_trend_cohort import segments as _segments
+from kitward.customer_profit_trend_support import MAX_LIFE_YEARS as _MAX_LIFE_YEARS
+from kitward.customer_profit_trend_support import checked_int as _checked_int
+from kitward.customer_profit_trend_support import checked_limit as _checked_limit
+from kitward.customer_profit_trend_support import finish_months as _finish_months
+from kitward.customer_profit_trend_support import moment as _moment
+from kitward.customer_profit_trend_support import percent as _percent
+from kitward.customer_profit_trend_support import round_cents as _round_cents
+from kitward.customer_profit_trend_support import rounded as _rounded
+from kitward.customer_profit_trend_support import trend as _trend
 from kitward.scoped_trend_support import customer_entry_head as _customer_entry_head
 from kitward.scoped_trend_support import direction_counts as _direction_counts
 from kitward.scoped_trend_support import fleet_months as _fleet_months
@@ -82,7 +52,7 @@ from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.validation import require_code
 
 __all__ = [
@@ -104,10 +74,8 @@ _SUM_KEYS = (
 )
 
 
-def customer_profit_trend_report(
-    store: Store, starts_at: Instant, ends_at: Instant, *, life_years: int = 10,
-    customer_code: str | None = None, limit: int | None = None,
-) -> dict[str, Any]:  # fmt: skip
+@trend_report("life_years", "customer_code", "limit")
+def customer_profit_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly customer profit trend; read-only.
 
     Fractional, naive or offset-less instants, reversed/empty windows
@@ -115,6 +83,8 @@ def customer_profit_trend_report(
     only that customer (unknown is ``customer_not_found``) at its fleet
     rank; fleet months and totals always cover every customer.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    life_years, customer_code, limit = call.life_years, call.customer_code, call.limit
     start, end = _ordered_window(starts_at, ends_at, _moment)
     require_window_cap(start, end)
     checked_life = _checked_int(life_years, field="life_years", minimum=1, maximum=_MAX_LIFE_YEARS)
@@ -152,7 +122,7 @@ def customer_profit_trend_report(
         entry: dict[str, Any] = {
             **_customer_entry_head(customer), "months": months,
             "rental_count": rental_counts.get(customer_id, 0),
-            "provisional_rental_count": provisional.get(customer_id, 0),
+            "provisional_rental_count": provisional.get(customer_id, 0)
         }  # fmt: skip
         entry.update(_month_sums(months, _SUM_KEYS))
         entry["hire_days"] = _rounded(sum(
@@ -235,7 +205,7 @@ def customer_profit_trend_report(
 
 def customer_profit_trend(
     store: Store, customer_code: str, starts_at: Instant, ends_at: Instant,
-    *, life_years: int = 10,
+    *, life_years: int = 10
 ) -> dict[str, Any]:  # fmt: skip
     """One customer's entry at fleet rank, with fleet months and totals."""
     report = customer_profit_trend_report(

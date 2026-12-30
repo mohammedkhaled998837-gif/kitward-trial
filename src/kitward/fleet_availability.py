@@ -45,6 +45,7 @@ from kitward.fleet_availability_blocks import (
 )
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import report_rows as _report_rows
 from kitward.validation import require_code
 
 __all__ = ["Instant", "asset_availability", "availability_rows", "fleet_availability_report"]
@@ -224,10 +225,10 @@ def asset_availability(
 
 def availability_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report to one row per asset; foreign mappings refused."""
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list) or any(
-        not isinstance(item, Mapping) or "asset_code" not in item or "state" not in item
-        for item in assets
-    ):
-        raise ValidationError("report is not a fleet availability report", code="bad_report")
-    return [{key: value for key, value in item.items() if key not in ROW_DROP} for item in assets]
+    return _report_rows(
+        report,
+        "assets",
+        "report is not a fleet availability report",
+        "asset_code state",
+        drop=ROW_DROP,
+    )

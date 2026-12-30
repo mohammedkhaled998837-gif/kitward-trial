@@ -12,19 +12,39 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from kitward.errors import ValidationError
-from kitward.trend_support import guarded_moment as moment  # noqa: F401  (re-exported)
+from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
+from kitward.timeparse import MAX_MONTHS as MAX_MONTHS
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import clipped_months
+from kitward.trend_support import guarded_moment as moment
 from kitward.trend_support import percent as percent
-from kitward.trend_support import split_share as split  # noqa: F401
+from kitward.trend_support import split_share as split
 
-Instant = datetime | str
+__all__ = [
+    "CHARGE_KINDS",
+    "MAX_MONTHS",
+    "UNATTRIBUTED",
+    "Bucket",
+    "Instant",
+    "moment",
+    "months",
+    "percent",
+    "split",
+]
 
-CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-UNATTRIBUTED = "unattributed"
+
 # Fifty years of monthly buckets is far beyond any real reporting
 # window; the cap keeps a forged or mistyped window from building an
 # unbounded month list.
-MAX_MONTHS = 600
+
+
+def bucket_for(table: dict[Any, Bucket], key: Any) -> Bucket:
+    """The bucket for ``key``, created empty on first sight."""
+    found = table.get(key)
+    if found is None:
+        found = table[key] = Bucket()
+    return found
 
 
 class Bucket:
@@ -61,17 +81,9 @@ class Bucket:
 
 def months(start: datetime, end: datetime) -> list[tuple[str, datetime, datetime]]:
     """UTC months intersecting ``[start, end)``, bounds clipped to it."""
-    result: list[tuple[str, datetime, datetime]] = []
-    cursor = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    while cursor < end:
-        if cursor.month == 12:
-            following = cursor.replace(year=cursor.year + 1, month=1)
-        else:
-            following = cursor.replace(month=cursor.month + 1)
-        result.append(
-            (f"{cursor.year:04d}-{cursor.month:02d}", max(cursor, start), min(following, end))
-        )
-        if len(result) > MAX_MONTHS:
-            raise ValidationError(f"window spans more than {MAX_MONTHS} months", code="bad_window")
-        cursor = following
-    return result
+    return clipped_months(
+        start,
+        end,
+        max_months=MAX_MONTHS,
+        limit_message=f"window spans more than {MAX_MONTHS} months",
+    )

@@ -4,7 +4,16 @@ from datetime import datetime, timedelta, timezone, tzinfo
 
 import pytest
 
-from conftest import START, at, raises_code
+from conftest import (
+    START,
+    BrokenTz,
+    OffsetlessTz,
+    TextOffsetTz,
+    WideTz,
+    assert_validation_refusals,
+    at,
+    raises_code,
+)
 from kitward import bookings
 from kitward.errors import ValidationError
 from kitward.store import Store
@@ -48,19 +57,6 @@ def test_absurd_reservation_ids_are_refused_typed(seeded: Store, actor: str) -> 
                 call()
 
 
-class _OffsetLess(tzinfo):
-    """A tzinfo that reports no offset: naive in effect, not aware."""
-
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-
 def test_offset_less_tzinfo_is_refused_typed_at_every_entry_point(
     seeded: Store, actor: str
 ) -> None:
@@ -68,18 +64,20 @@ def test_offset_less_tzinfo_is_refused_typed_at_every_entry_point(
     # the same wall time would expire (or free) different bookings
     # depending on where the process happens to run.
     result = draft(seeded, actor, ends=at(days=2), assets=["GEN-1"])
-    offset_less_end = at(days=2).replace(tzinfo=_OffsetLess())
+    offset_less_end = at(days=2).replace(tzinfo=OffsetlessTz())
     with raises_code(ValidationError, "bad_time"):
         bookings.expire_reservations(seeded, actor, offset_less_end)
     assert bookings.get_reservation(seeded, result["id"])["status"] == "draft"
     with raises_code(ValidationError, "bad_time"):
-        bookings.find_available_assets(seeded, START.replace(tzinfo=_OffsetLess()), offset_less_end)
+        bookings.find_available_assets(
+            seeded, START.replace(tzinfo=OffsetlessTz()), offset_less_end
+        )
     with raises_code(ValidationError, "bad_time"):
         bookings.create_reservation(
             seeded,
             actor,
             "CUST-1",
-            START.replace(tzinfo=_OffsetLess()),
+            START.replace(tzinfo=OffsetlessTz()),
             offset_less_end,
             asset_codes=["GEN-2"],
         )
@@ -125,52 +123,21 @@ def test_non_text_note_is_refused_not_defaulted(seeded: Store, actor: str) -> No
     assert seeded.fetch_all("SELECT * FROM reservations") == []
 
 
-class _BrokenOffset(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta:
-        return "not-a-timedelta"  # type: ignore[return-value]
-
-    def tzname(self, dt: datetime | None) -> str:
-        return "BROKEN"
-
-    def dst(self, dt: datetime | None) -> timedelta:
-        return timedelta(0)
-
-
-class _RaisingOffset(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta:
-        raise RuntimeError("offset unavailable")
-
-    def tzname(self, dt: datetime | None) -> str:
-        return "BROKEN"
-
-    def dst(self, dt: datetime | None) -> timedelta:
-        return timedelta(0)
-
-
-class _HugeOffset(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta:
-        return timedelta(hours=25)
-
-    def tzname(self, dt: datetime | None) -> str:
-        return "HUGE"
-
-    def dst(self, dt: datetime | None) -> timedelta:
-        return timedelta(0)
-
-
-@pytest.mark.parametrize("broken", [_BrokenOffset(), _RaisingOffset(), _HugeOffset()])
+@pytest.mark.parametrize("broken", [TextOffsetTz(), BrokenTz(), WideTz()])
 def test_broken_tzinfo_is_refused_typed(seeded: Store, actor: str, broken: tzinfo) -> None:
     # A tzinfo whose offset cannot be trusted must be refused typed,
     # never crash raw inside the conversion.
     moment = START.replace(tzinfo=broken)
-    with raises_code(ValidationError, "bad_time"):
-        bookings.expire_reservations(seeded, actor, moment)
-    with raises_code(ValidationError, "bad_time"):
-        bookings.find_available_assets(seeded, moment, at(days=1))
-    with raises_code(ValidationError, "bad_time"):
-        bookings.create_reservation(
-            seeded, actor, "CUST-1", moment, at(days=1), asset_codes=["GEN-1"]
-        )
+    assert_validation_refusals(
+        ("bad_time", lambda: bookings.expire_reservations(seeded, actor, moment)),
+        ("bad_time", lambda: bookings.find_available_assets(seeded, moment, at(days=1))),
+        (
+            "bad_time",
+            lambda: bookings.create_reservation(
+                seeded, actor, "CUST-1", moment, at(days=1), asset_codes=["GEN-1"]
+            ),
+        ),
+    )
     assert seeded.fetch_all("SELECT * FROM reservations") == []
 
 
@@ -179,10 +146,10 @@ def test_unrepresentable_instant_is_refused_typed(seeded: Store, actor: str) -> 
     # range must be refused typed, not overflow raw.
     too_early = datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=14)))
     too_late = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-14)))
-    with raises_code(ValidationError, "bad_time"):
-        bookings.expire_reservations(seeded, actor, too_early)
-    with raises_code(ValidationError, "bad_time"):
-        bookings.find_available_assets(seeded, START, too_late)
+    assert_validation_refusals(
+        ("bad_time", lambda: bookings.expire_reservations(seeded, actor, too_early)),
+        ("bad_time", lambda: bookings.find_available_assets(seeded, START, too_late)),
+    )
     assert seeded.fetch_all("SELECT * FROM reservations") == []
 
 

@@ -6,15 +6,14 @@ from __future__ import annotations
 
 import random
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from itertools import pairwise
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -26,21 +25,17 @@ from conftest import (
     run_cli_json,
     seed_cli,
 )
+from conftest import audit_count as _audit
+from conftest import fraction_2dp as _two
+from conftest import stamp as _text
 from kitward.customer_churn import churn_report, churn_rows, customer_churn
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 BASE = datetime(2026, 7, 1, 9, tzinfo=UTC)
 DAY = timedelta(days=1)
 SEC = timedelta(seconds=1)
 
-def _text(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def _two(value: Fraction) -> float:
-    return float((Decimal(value.numerator) / Decimal(value.denominator)).quantize(
-        Decimal("0.01"), ROUND_HALF_UP))
 
 class World:
     """Seeded customers plus the exact data the model judges from."""
@@ -223,11 +218,6 @@ def _seed(store: Store) -> World:
     world.rental("a-lower", BASE - 92 * DAY, BASE - 90 * DAY, [(BASE - 92 * DAY, 6000)])
     return world
 
-def _audit(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
-
 def test_seeded_sweep_matches_model_exactly(store: Store) -> None:
     world = _seed(store)
     before = _audit(store)
@@ -316,9 +306,8 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
         ({"as_of": b"2026-07-01T09:00:00Z"}, "bad_time"),
     ]
     for kwargs, code in cases:
-        with raises_code(ValidationError, code) as caught:
+        with raises_code(ValidationError, code, short=True):
             churn_report(store, **kwargs)
-        assert len(str(caught.value)) < 300
     # Exact threshold bounds admitted and model-exact.
     for at_risk, churned in ((1, 2), (3649, 3650)):
         assert churn_report(store, as_of=BASE, at_risk_days=at_risk,
@@ -385,8 +374,7 @@ def test_spellings_past_instant_and_default(store: Store) -> None:
     assert abs((datetime.now(UTC) - datetime.strptime(
         default["as_of"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds()) < 120
 
-def test_cli_churn_exact_and_refusals(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_churn_exact_and_refusals(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys)
     _, rental = hire_cli(db, capsys, "CUST-1", "2026-02-02T09:00:00Z",
                          "2026-02-04T09:00:00Z", "DRILL-1", deposit="100.00")

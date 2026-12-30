@@ -25,6 +25,7 @@ from typing import Any
 
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, ValidationError
 from kitward.ledger_rows import insert_charge
+from kitward.markers import detail_int, detail_text
 from kitward.money import format_money, require_cents
 from kitward.store import Store
 from kitward.validation import require_actor, require_code, require_int, require_text
@@ -65,17 +66,11 @@ def _markers(store: Store) -> list[dict[str, Any]]:
 
 
 def _detail_text(marker: dict[str, Any], field: str) -> str:
-    value = marker["detail"].get(field)
-    if not isinstance(value, str) or not value.strip():
-        raise _read_failed(f"marker {marker['id']} has no usable {field}")
-    return value
+    return detail_text(marker["detail"], field, marker["id"], _read_failed)
 
 
 def _detail_int(marker: dict[str, Any], field: str, *, minimum: int = 0) -> int:
-    value = marker["detail"].get(field)
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise _read_failed(f"marker {marker['id']} has no usable {field}")
-    return value
+    return detail_int(marker["detail"], field, marker["id"], _read_failed, minimum=minimum)
 
 
 def _definitions(markers: list[dict[str, Any]]) -> dict[tuple[str, int, str], dict[str, Any]]:
@@ -169,10 +164,7 @@ def define_accessory(
 
 
 def list_accessories(
-    store: Store,
-    *,
-    asset_code: str | None = None,
-    category_code: str | None = None,
+    store: Store, *, asset_code: str | None = None, category_code: str | None = None
 ) -> list[dict[str, Any]]:
     """Current expectations. For an asset, category definitions are
     inherited and asset definitions of the same name override them.
@@ -213,8 +205,7 @@ def _rental(store: Store, rental_id: int) -> dict[str, Any]:
     rental_id = require_int(rental_id, field="rental_id", minimum=1)
     try:
         row = store.fetch_one(
-            "SELECT id, reservation_id, status, returned_at FROM rentals WHERE id = ?",
-            (rental_id,),
+            "SELECT id, reservation_id, status, returned_at FROM rentals WHERE id = ?", (rental_id,)
         )
     except sqlite3.Error as exc:
         raise _read_failed(str(exc)) from exc
@@ -343,8 +334,7 @@ def _move(
         status = _status(store, rental_id)
         if status["settled"]:
             raise ConflictError(
-                f"rental {rental_id} accessories are already settled",
-                code="accessories_settled",
+                f"rental {rental_id} accessories are already settled", code="accessories_settled"
             )
         item = next(
             (
@@ -423,8 +413,7 @@ def settle_accessories(
         status = _status(store, rental_id)
         if status["settled"]:
             raise ConflictError(
-                f"rental {rental_id} accessories are already settled",
-                code="accessories_settled",
+                f"rental {rental_id} accessories are already settled", code="accessories_settled"
             )
         if status["rental_status"] != "returned":
             raise ConflictError(

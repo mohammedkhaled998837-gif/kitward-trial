@@ -8,12 +8,11 @@ kitward.cli_parser_reports4 and is registered from here in place.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
 
 from kitward.cli_parser_reports4 import register_report4
-from kitward.cli_parser_support import add_trend_pair
+from kitward.cli_parser_support import SubParsers, add_trend_pair
 
 # (command, filters in help order)
 _TRENDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -50,11 +49,7 @@ _TRENDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-def register_report3_tail(
-    report: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _instant: Callable[[str], datetime],
-) -> None:
+def register_report3_tail(report: SubParsers, *, _instant: Callable[[str], datetime]) -> None:
     for name, filters in _TRENDS:
         add_trend_pair(report, name, _instant, *filters)
     register_report4(report, _instant=_instant)

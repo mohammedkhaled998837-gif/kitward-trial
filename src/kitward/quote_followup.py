@@ -54,17 +54,12 @@ from kitward.quote_matching import quote_dict as _quote_dict
 from kitward.quote_matching import status as _status
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-from kitward.validation import (
-    _shown_value,
-    require_actor,
-    require_choice,
-    require_code,
-)
+from kitward.validation import MAX_ID as _MAX_STORED_ID
+from kitward.validation import _shown_value, require_actor, require_choice, require_code
 
 STATUSES = ("open", "converted", "lost", "expired")
 MAX_DUE_AFTER_HOURS = 720  # past a month only expired quotes would list
 
-_MAX_STORED_ID = 2**63 - 1
 
 __all__ = [
     "MAX_DUE_AFTER_HOURS",
@@ -207,12 +202,7 @@ def followup_list(
 
 
 def mark_quote_lost(
-    store: Store,
-    actor: str,
-    quote_id: int,
-    reason: str,
-    *,
-    at: datetime | str | None = None,
+    store: Store, actor: str, quote_id: int, reason: str, *, at: datetime | str | None = None
 ) -> dict[str, Any]:
     """Close a sent quote as lost, with the reason on record.
 
@@ -237,8 +227,7 @@ def mark_quote_lost(
         quote = next((entry for entry in log if entry["id"] == quote_id), None)
         if quote is None:
             row = store.fetch_one(
-                "SELECT id FROM audit_log WHERE id = ? AND action = ?",
-                (quote_id, SENT_ACTION),
+                "SELECT id FROM audit_log WHERE id = ? AND action = ?", (quote_id, SENT_ACTION)
             )
             if row is not None:
                 raise StateError(
@@ -263,11 +252,7 @@ def mark_quote_lost(
             LOST_ACTION,
             "customer",
             int(customer["id"]),
-            {
-                "quote_id": quote_id,
-                "reason": checked_reason,
-                "lost_at": format_instant(lost_at),
-            },
+            {"quote_id": quote_id, "reason": checked_reason, "lost_at": format_instant(lost_at)},
         )
         quote = {
             **quote,

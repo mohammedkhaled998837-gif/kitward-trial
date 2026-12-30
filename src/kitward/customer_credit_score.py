@@ -49,28 +49,21 @@ paying early can prepay later damage. The report is read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.credit_score_data import _deposit_refunds, _obligations, _settlements
 from kitward.credit_score_scoring import score_row as _score_row
-from kitward.credit_score_scoring import two_decimals as _two_decimals
+from kitward.customer_segments_support import customer_entry as _customer_entry
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
 from kitward.customer_segments_support import evaluation_instant as _evaluation_instant
-from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import rounded_places as _two_decimals
 from kitward.validation import require_code, require_int
 
-Instant = datetime | str
-
-__all__ = [
-    "Instant",
-    "credit_score_report",
-    "credit_score_rows",
-    "customer_credit_score",
-]
+__all__ = ["Instant", "credit_score_report", "credit_score_rows", "customer_credit_score"]
 
 _BANDS = ("excellent", "good", "fair", "poor", "critical", "unrated")
 _WATCHLIST_KEYS = (
@@ -105,10 +98,7 @@ _ROW_KEYS = (
 
 
 def credit_score_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    payment_terms_days: int = 14,
+    store: Store, *, as_of: Instant | None = None, payment_terms_days: int = 14
 ) -> dict[str, Any]:
     """Read-only scores for every customer; watchlist worst first.
 
@@ -175,23 +165,12 @@ def credit_score_report(
 
 
 def customer_credit_score(
-    store: Store,
-    customer_code: str,
-    *,
-    as_of: Instant | None = None,
-    payment_terms_days: int = 14,
+    store: Store, customer_code: str, *, as_of: Instant | None = None, payment_terms_days: int = 14
 ) -> dict[str, Any]:
     """One customer's score; unknown codes are ``customer_not_found``."""
     code = require_code(customer_code, field="customer code")
     report = credit_score_report(store, as_of=as_of, payment_terms_days=payment_terms_days)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {
-                "as_of": report["as_of"],
-                "payment_terms_days": report["payment_terms_days"],
-                **row,
-            }
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    return _customer_entry(report, code, "as_of", "payment_terms_days")
 
 
 credit_score_rows = _customer_rows_fn("band", "credit_score_report", _ROW_KEYS)

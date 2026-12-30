@@ -14,23 +14,10 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.trend_support import MONTH_NAMES as MONTH_NAMES
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded_places as rounded
 
-MONTH_NAMES = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-)
 # (name, calendar months) in meteorological order starting at winter.
 SEASONS = (
     ("winter", (12, 1, 2)),

@@ -2,16 +2,17 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
     insert_category, insert_customer, insert_depot, insert_reservation, raises_code,
-    run_cli_json, seed_cli)
+    run_cli_json, seed_cli,
+    stamp,
+    md_h as D,
+    unchanged,
+)
 from kitward import customer_surveys; from kitward import depot_performance as dp
 from kitward.errors import ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 def pts(fr):  # exact fraction presented half-up at 2dp
     n = fr * 100; return ((2 * n.numerator + n.denominator) // (2 * n.denominator)) / 100
 DEPOTS = [("EAST", "East depot", 0), ("NORTH", "North depot", 1), ("SOUTH", "South depot", 1), ("WEST", "West depot", 1)]
@@ -130,29 +131,30 @@ def model(start, end, depots=DEPOTS, assets=ASSETS):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": window,
         "depots": rows, "totals": totals, "survey_unreadable_records": UNREADABLE}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    windows = [(D(1, 1), D(4, 1)), (D(1, 6), D(1, 6, 21)), (D(1, 15), D(2, 1)), (D(2, 1), D(2, 2)),
-        (D(3, 1), D(3, 20)), (D(12, 1, y=2025), D(1, 5)), (D(1, 25), D(1, 27)), (D(2, 10), D(2, 17))]
-    for _ in range(160):
-        start = D(12, 15, y=2025) + timedelta(hours=rng.randrange(0, 100 * 24))
-        windows.append((start, start + timedelta(hours=rng.randrange(1, 60 * 24))))
-    cnt = dict.fromkeys(("unattributed", "no_unattributed", "overdue_none", "over_100",
-        "survey_cross", "no_survey", "negative_revenue", "east_revenue"), 0)
-    for start, end in windows:
-        result = dp.depot_scorecard(store, start, end); assert result == model(start, end)
-        codes = [r["depot_code"] for r in result["depots"]]
-        cnt["unattributed"] += "unattributed" in codes
-        cnt["no_unattributed"] += "unattributed" not in codes
-        cnt["overdue_none"] += any(r["overdue_rate_percent"] is None for r in result["depots"])
-        cnt["over_100"] += any((r["utilization_percent"] or 0) > 100 for r in result["depots"])
-        cnt["survey_cross"] += sum(r["survey_count"] for r in result["depots"]) > \
-            result["totals"]["survey_count"]
-        cnt["no_survey"] += result["totals"]["survey_count"] == 0
-        cnt["negative_revenue"] += any(r["revenue_cents"] < 0 for r in result["depots"])
-        cnt["east_revenue"] += next(r for r in result["depots"]
-            if r["depot_code"] == "EAST")["revenue_cents"] != 0
-    assert all(cnt[key] >= 3 for key in cnt if key != "over_100") and cnt["over_100"] >= 1, cnt
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        windows = [(D(1, 1), D(4, 1)), (D(1, 6), D(1, 6, 21)), (D(1, 15), D(2, 1)), (D(2, 1), D(2, 2)),
+            (D(3, 1), D(3, 20)), (D(12, 1, y=2025), D(1, 5)), (D(1, 25), D(1, 27)), (D(2, 10), D(2, 17))]
+        for _ in range(160):
+            start = D(12, 15, y=2025) + timedelta(hours=rng.randrange(0, 100 * 24))
+            windows.append((start, start + timedelta(hours=rng.randrange(1, 60 * 24))))
+        cnt = dict.fromkeys(("unattributed", "no_unattributed", "overdue_none", "over_100",
+            "survey_cross", "no_survey", "negative_revenue", "east_revenue"), 0)
+        for start, end in windows:
+            result = dp.depot_scorecard(store, start, end); assert result == model(start, end)
+            codes = [r["depot_code"] for r in result["depots"]]
+            cnt["unattributed"] += "unattributed" in codes
+            cnt["no_unattributed"] += "unattributed" not in codes
+            cnt["overdue_none"] += any(r["overdue_rate_percent"] is None for r in result["depots"])
+            cnt["over_100"] += any((r["utilization_percent"] or 0) > 100 for r in result["depots"])
+            cnt["survey_cross"] += sum(r["survey_count"] for r in result["depots"]) > \
+                result["totals"]["survey_count"]
+            cnt["no_survey"] += result["totals"]["survey_count"] == 0
+            cnt["negative_revenue"] += any(r["revenue_cents"] < 0 for r in result["depots"])
+            cnt["east_revenue"] += next(r for r in result["depots"]
+                if r["depot_code"] == "EAST")["revenue_cents"] != 0
+        assert all(cnt[key] >= 3 for key in cnt if key != "over_100") and cnt["over_100"] >= 1, cnt
     assert dp.depot_scorecard(store, "2026-01-05T11:00:00+02:00", " 2026-02-05T09:00:00z ") == \
         model(D(1, 5), D(2, 5))
 def test_boundaries_validation_rows_register(store: Store) -> None:
@@ -192,9 +194,8 @@ def test_boundaries_validation_rows_register(store: Store) -> None:
             datetime(2026, 1, 1, 9, tzinfo=OffsetlessTz()),
             datetime(2026, 1, 1, 9, tzinfo=BrokenTz()), datetime(2026, 1, 1, 9, tzinfo=WideTz())):
         for args in ((bad, D(2, 1)), (D(1, 1), bad)):
-            with raises_code(ValidationError, "bad_time") as caught:
+            with raises_code(ValidationError, "bad_time", short=True):
                 dp.depot_scorecard(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
     store.connection.execute("UPDATE depots SET name = 'North renamed', active = 0 "
         "WHERE code = 'NORTH'")
     south = store.fetch_one("SELECT id FROM depots WHERE code = 'SOUTH'")["id"]
@@ -204,8 +205,8 @@ def test_boundaries_validation_rows_register(store: Store) -> None:
         0 if code == "NORTH" else active) for code, name, active in DEPOTS]
     assets = [(code, "SOUTH" if code == "GEN-1" else depot) for code, depot in ASSETS]
     assert dp.depot_scorecard(store, D(1, 1), D(4, 1)) == model(D(1, 1), D(4, 1), depots, assets)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); store = Store.open(db)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); store = Store.open(db)
     cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]
     ex = store.connection.execute; rental_ids = []

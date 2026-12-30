@@ -4,34 +4,22 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from conftest import CREATED, START, raises_code, seed_fleet, set_asset_status, stamp
+from conftest import (
+    START,
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    seed_fleet,
+    set_asset_status,
+    unchanged,
+)
+from conftest import explicit_kit_reservation_row as _reservation
 from kitward import kit_utilization
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 DAY = 86_400
 END = START + timedelta(days=10)
-
-
-def _reservation(
-    store: Store,
-    reservation_id: int,
-    asset_ids: list[int],
-    starts: datetime,
-    ends: datetime,
-    status: str = "confirmed",
-) -> None:
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (reservation_id, stamp(starts), stamp(ends), status, CREATED),
-        )
-        conn.executemany(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            [(reservation_id, asset_id) for asset_id in asset_ids],
-        )
 
 
 def _seed_world(store: Store) -> None:
@@ -236,16 +224,24 @@ def test_empty_store_and_offset_equivalence(store: Store) -> None:
 
 def test_validation_matrix(store: Store) -> None:
     seed_fleet(store, kits=True)
-    with raises_code(ValidationError, "bad_time"):
-        kit_utilization.kit_utilization_report(store, datetime(2026, 2, 2, 9, 0), END)
-    with raises_code(ValidationError, "bad_time"):
-        kit_utilization.kit_utilization_report(store, "2026-02-02T09:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_window"):
-        kit_utilization.kit_utilization_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        kit_utilization.kit_utilization_report(store, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        kit_utilization.kit_utilization_report(store, START, START + timedelta(days=3661))
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: kit_utilization.kit_utilization_report(store, datetime(2026, 2, 2, 9, 0), END),
+        ),
+        (
+            "bad_time",
+            lambda: kit_utilization.kit_utilization_report(store, "2026-02-02T09:00:00.500Z", END),
+        ),
+        ("bad_window", lambda: kit_utilization.kit_utilization_report(store, END, START)),
+        ("bad_window", lambda: kit_utilization.kit_utilization_report(store, START, START)),
+        (
+            "bad_window",
+            lambda: kit_utilization.kit_utilization_report(
+                store, START, START + timedelta(days=3661)
+            ),
+        ),
+    )
     for bad_limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             kit_utilization.kit_utilization_report(store, START, END, limit=bad_limit)
@@ -259,8 +255,6 @@ def test_validation_matrix(store: Store) -> None:
 
 def test_read_only(store: Store) -> None:
     _seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    kit_utilization.kit_utilization_report(store, START, END)
-    kit_utilization.kit_utilization(store, "KIT-A", START, END)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    with unchanged(store, audit_count):
+        kit_utilization.kit_utilization_report(store, START, END)
+        kit_utilization.kit_utilization(store, "KIT-A", START, END)

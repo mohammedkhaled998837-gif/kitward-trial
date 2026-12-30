@@ -7,21 +7,25 @@ from pathlib import Path
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
-    BrokenTz,
-    WideTz,
+    assert_direction_counts,
+    assert_fields,
+    assert_rows_sum,
     assert_trend_validation,
-    audit_count,
     balance_cents,
     by_code,
     empty_trend_report,
+    entry_codes,
+    hire_span,
     insert_charge,
     insert_customer,
     insert_payment,
     insert_rental_less_payment,
-    insert_returned_rental,
     month_field,
     raises_code,
+    read_only,
 )
 from kitward.customer_balance_trend import (
     customer_balance_trend,
@@ -31,9 +35,6 @@ from kitward.customer_balance_trend import (
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
-
 
 @pytest.fixture()
 def world(store: Store) -> Store:
@@ -42,15 +43,7 @@ def world(store: Store) -> Store:
     gamma = insert_customer(store, "GAMMA", blocked=1)
     insert_customer(store, "EMPTY")
     for rental, customer in ((1, alpha), (2, beta), (3, gamma)):
-        insert_returned_rental(
-            store,
-            rental,
-            customer,
-            [],
-            checked_out_at="2025-12-20T09:00:00Z",
-            due_at="2026-01-09T09:00:00Z",
-            deposit_held_cents=0,
-        )
+        hire_span(store, rental, customer, [], "2025-12-20T09:00:00Z", "2026-01-09T09:00:00Z")
     # ALPHA: 15k opening owed, growing to 55k and over the credit limit.
     insert_charge(store, 1, "rental", 20000, "2025-12-20T09:00:00Z")
     insert_payment(store, alpha, 1, "payment", 5000, "2025-12-21T09:00:00Z")
@@ -76,16 +69,10 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = customer_balance_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = customer_balance_trend_report(world, START, END)
     assert month_field(report["months"], "month") == ["2026-01", "2026-02", "2026-03", "2026-04"]
-    assert [e["customer_code"] for e in report["customers"]] == [
-        "ALPHA",
-        "BETA",
-        "EMPTY",
-        "GAMMA",
-    ]
+    assert [e["customer_code"] for e in report["customers"]] == ["ALPHA", "BETA", "EMPTY", "GAMMA"]
     customers = by_code(report["customers"], "customer_code")
 
     alpha = customers["ALPHA"]
@@ -108,12 +95,15 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert alpha["share_of_scope_closing_percent"] == 100.0
     assert alpha["months_owed_count"] == 4 and alpha["months_in_credit_count"] == 0
     assert alpha["peak_month"] == "2026-04" and alpha["trough_month"] == "2026-01"
-    assert alpha["reasons"] == [
-        "balance_growing",
-        "over_credit_limit",
-        "balance_concentrated",
-        "writeoffs_present",
-    ]
+    assert_fields(
+        alpha,
+        reasons=[
+            "balance_growing",
+            "over_credit_limit",
+            "balance_concentrated",
+            "writeoffs_present",
+        ],
+    )
 
     beta = customers["BETA"]
     assert beta["opening_cents"] == 40000
@@ -150,27 +140,22 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert totals["excluded_deposit_refund_count"] == 1
     assert totals["customers_owed_count"] == 1 and totals["customers_in_credit_count"] == 0
     assert totals["over_credit_limit_count"] == 1
-    assert totals["direction_counts"] == {
-        "growing": 2,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 1,
-    }
+    assert_direction_counts(totals, growing=2, stable=0, declining=1, insufficient_data=1)
 
 
 def test_filter_limit_single_and_rows(world: Store) -> None:
     filtered = customer_balance_trend_report(world, START, END, customer_code="BETA")
-    assert [e["customer_code"] for e in filtered["customers"]] == ["BETA"]
+    assert entry_codes(filtered, "customers", "customer_code") == ["BETA"]
     assert filtered["customers"][0]["rank"] == 2  # fleet rank kept
     assert filtered["totals"]["closing_cents"] == 55000  # totals cover everyone
     limited = customer_balance_trend_report(world, START, END, limit=2)
-    assert [e["customer_code"] for e in limited["customers"]] == ["ALPHA", "BETA"]
+    assert entry_codes(limited, "customers", "customer_code") == ["ALPHA", "BETA"]
     assert limited["truncated"] is True and limited["totals"]["customer_count"] == 4
     single = customer_balance_trend(world, "ALPHA", START, END)
     assert single["customer"]["closing_cents"] == 55000
     rows = customer_balance_trend_rows(customer_balance_trend_report(world, START, END))
     assert len(rows) == 16
-    assert sum(int(r["net_movement_cents"]) for r in rows) == 0
+    assert_rows_sum(rows, "net_movement_cents", 0)
     with raises_code(ValidationError, "bad_report"):
         customer_balance_trend_rows({"customers": [{"customer_code": "X"}]})
     with raises_code(NotFoundError, "customer_not_found"):
@@ -195,11 +180,12 @@ def test_partial_months_offset_and_empty(world: Store, tmp_path: Path) -> None:
 
 def test_validation(world: Store) -> None:
     assert_trend_validation(
-        customer_balance_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
+        customer_balance_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+        broken_tz=True,
     )
-    for bad in (BrokenTz(), WideTz()):
-        with raises_code(ValidationError, "bad_time"):
-            customer_balance_trend_report(world, datetime(2026, 1, 1, tzinfo=bad), END)
     with raises_code(ValidationError, "bad_time"):
         customer_balance_trend_report(
             world, datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-14))), END

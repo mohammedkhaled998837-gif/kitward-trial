@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
     audit_count,
     insert_asset,
     insert_category,
@@ -276,17 +277,6 @@ def test_offset_text_equivalence(world: Store) -> None:
     assert text["quality"] == aware["quality"]
 
 
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return "X"
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_validation_matrix(world: Store) -> None:
     cases: list[tuple[dict[str, Any], str]] = [
         ({"starts_at": END, "ends_at": START}, "bad_window"),
@@ -294,7 +284,7 @@ def test_validation_matrix(world: Store) -> None:
         ({"starts_at": START, "ends_at": START + timedelta(days=3661)}, "bad_window"),
         ({"starts_at": "2026-01-15T00:00:00.5Z", "ends_at": END}, "bad_time"),
         ({"starts_at": datetime(2026, 1, 15), "ends_at": END}, "bad_time"),
-        ({"starts_at": datetime(2026, 1, 15, tzinfo=_OffsetLess()), "ends_at": END}, "bad_time"),
+        ({"starts_at": datetime(2026, 1, 15, tzinfo=OffsetlessTz()), "ends_at": END}, "bad_time"),
         (
             {
                 "starts_at": START,

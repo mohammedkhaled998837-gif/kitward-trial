@@ -44,7 +44,6 @@ day-splitting stays bounded.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
@@ -52,15 +51,15 @@ from kitward.errors import ValidationError
 from kitward.seasonality_loading import Buckets as _Buckets
 from kitward.seasonality_loading import booked_intervals as _booked_intervals
 from kitward.seasonality_loading import revenue as _revenue
-from kitward.store import Store
+from kitward.timeparse import WEEKDAY_NAMES as WEEKDAY_NAMES
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import MONTH_NAMES as MONTH_NAMES
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import category_depot_filters as _filters
 from kitward.trend_support import moment as _instant
 from kitward.trend_support import percent as _percent
-from kitward.trend_support import require_window_cap
 from kitward.trend_support import rounded as _rounded
-
-Instant = datetime | str
 
 __all__ = [
     "MONTH_NAMES",
@@ -69,30 +68,6 @@ __all__ = [
     "seasonality_report",
     "seasonality_rows",
 ]
-
-MONTH_NAMES = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-)
-WEEKDAY_NAMES = (
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-)
 
 
 def _index(bucket: int, exposure: int, total: int, window_seconds: int) -> float | None:
@@ -160,14 +135,8 @@ def _peak_trough(rows: list[dict[str, Any]]) -> tuple[str | None, str | None]:
     return peak, trough
 
 
-def seasonality_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    depot_code: str | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "depot_code")
+def seasonality_report(call: TrendCall) -> dict[str, Any]:
     """Month and weekday seasonality indices over a half-open window.
 
     Read-only. Every calendar month and weekday appears, zero-filled,
@@ -175,11 +144,12 @@ def seasonality_report(
     daily-rate indices; month and weekday views reconcile to the same
     totals. Unknown filter codes are refused, never read as empty.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     starts = _instant(starts_at, field="starts_at")
     ends = _instant(ends_at, field="ends_at")
     require_window(starts, ends)
     require_window_cap(starts, ends)
-    category, depot = _filters(store, category_code, depot_code)
+    category, depot = _filters(store, call.category_code, call.depot_code)
     window_seconds = int((ends - starts).total_seconds())
 
     buckets = _Buckets()

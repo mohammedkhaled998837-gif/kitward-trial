@@ -35,7 +35,7 @@ cap; ``limit`` caps the ranked list only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Mapping
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
@@ -45,14 +45,12 @@ from kitward.asset_late_trend_cohort import still_out as _still_out
 from kitward.asset_late_trend_reading import DIRECTIONS
 from kitward.asset_late_trend_reading import reasons as _reasons
 from kitward.asset_late_trend_reading import trend as _trend
-from kitward.category_demand_trend import (
-    _moment,
-    _month_segments,
-    _percent,
-)
+from kitward.category_demand_trend import _month_segments, _percent
 from kitward.rentals import LATE_GRACE
-from kitward.store import Store
 from kitward.timeparse import require_window
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import finish_rate_report as _finish
 from kitward.trend_support import month_customers as _month_customers
 from kitward.trend_support import month_ints as _month_ints
@@ -66,8 +64,6 @@ from kitward.trend_support import rate_flat_rows_fn as _flat_rows_fn
 from kitward.trend_support import rate_month_head as _month_head
 from kitward.trend_support import rate_scaffold_fn as _scaffold_fn
 from kitward.trend_support import rate_totals_tail as _totals_tail
-
-Instant = datetime | str
 
 __all__ = [
     "DIRECTIONS",
@@ -92,22 +88,17 @@ _scaffold = _scaffold_fn(
 )
 
 
-def asset_late_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_late_trend_report(call: TrendCall) -> dict[str, Any]:
     """Late trend per asset; read-only, zero-filled, ranked by late."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     scope, assets, cohort, fleet_months, fleet_trend, still_out = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit
     )
     segments, labels = scope.segments, scope.labels
 
-    def build(asset: dict[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
+    def build(asset: Mapping[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
         trend = _trend(months, labels)
         late = int(trend["late"])
         expected = _total(months, "expected_cents")
@@ -127,8 +118,7 @@ def asset_late_trend_report(
             variance_cents=charged - expected,
             customers=_month_customers(months),
             **still_out.get(
-                code,
-                {"still_out_overdue": 0, "still_out_billable": 0, "still_out_max_days": 0},
+                code, {"still_out_overdue": 0, "still_out_billable": 0, "still_out_max_days": 0}
             ),
             **trend,
         )
@@ -140,8 +130,7 @@ def asset_late_trend_report(
                     int(months[pos]["late"]), int(months[pos]["returns"])
                 ),
                 **_month_ints(
-                    months[pos],
-                    "late_days late_seconds max_late_days expected_cents charged_cents",
+                    months[pos], "late_days late_seconds max_late_days expected_cents charged_cents"
                 ),
                 "customers": len(months[pos]["customers"]),
             }
@@ -152,7 +141,7 @@ def asset_late_trend_report(
     entries = _rate_entries(
         assets,
         cohort,
-        segments,
+        [{} for _ in segments],  # rate_entries reads only the count
         _blank_month,
         build,
         _reasons,
@@ -192,13 +181,7 @@ def asset_late_trend_report(
                 ),
             ),
             **_totals_tail(
-                scope,
-                assets,
-                entries,
-                fleet_trend,
-                extremes,
-                "late",
-                "assets_with_late",
+                scope, assets, entries, fleet_trend, extremes, "late", "assets_with_late"
             ),
         },
         grace_seconds=int(LATE_GRACE.total_seconds()),

@@ -145,9 +145,7 @@ def insert_reservation(
 
 
 def _insert_reservation_lines(
-    connection: sqlite3.Connection,
-    reservation_id: int,
-    lines: Sequence[tuple[int, int, int]],
+    connection: sqlite3.Connection, reservation_id: int, lines: Sequence[tuple[int, int, int]]
 ) -> None:
     """Reservation line rows; lines are (asset_id, daily rate, deposit)."""
     connection.executemany(
@@ -252,6 +250,80 @@ def insert_asset(
     )
 
 
+def make_asset(
+    store: Store,
+    code: str,
+    *,
+    replacement_cents: int = 100000,
+    created_at: str = "2025-01-01T00:00:00Z",
+    depot_code: str = "NORTH",
+    category_code: str = "POWER",
+    status: str = "available",
+    meter_hours: int = 0,
+    service_interval_hours: int | None = None,
+    last_service_meter: int = 0,
+) -> int:
+    """Insert one asset, creating its depot and category if absent."""
+    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
+    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
+    category = store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_code,))
+    category_id = int(category["id"]) if category else insert_category(store, category_code)
+    cursor = store.connection.execute(
+        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
+        "deposit_cents, replacement_cents, meter_hours, service_interval_hours, "
+        "last_service_meter, status, created_at) "
+        "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?, ?, ?, ?)",
+        (
+            code,
+            f"Asset {code}",
+            category_id,
+            depot_id,
+            replacement_cents,
+            meter_hours,
+            service_interval_hours,
+            last_service_meter,
+            status,
+            created_at,
+        ),
+    )
+    return int(cursor.lastrowid or 0)
+
+
+def delivery_rental(
+    store: Store,
+    suffix: str | int,
+    *,
+    status: str = "out",
+    checked_out_at: str = "2026-01-05T09:00:00Z",
+    due_at: str = "2026-01-08T09:00:00Z",
+) -> int:
+    """One customer, reservation and rental, written straight to the tables."""
+    returned_at = "2026-01-07T09:00:00Z" if status == "returned" else None
+    with store.transaction():
+        customer = store.connection.execute(
+            "INSERT INTO customers(code, name, created_at) VALUES (?, ?, ?)",
+            (f"CUST-{suffix}", f"Customer {suffix}", "2026-01-01T00:00:00Z"),
+        )
+        reservation = store.connection.execute(
+            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
+            "VALUES (?, ?, ?, 'fulfilled', ?)",
+            (customer.lastrowid, checked_out_at, due_at, "2026-01-01T00:00:00Z"),
+        )
+        rental = store.connection.execute(
+            "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
+            "status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                reservation.lastrowid,
+                checked_out_at,
+                due_at,
+                returned_at,
+                status,
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+    return int(rental.lastrowid or 0)
+
+
 def insert_returned_rental(
     store: Store,
     rental_id: int,
@@ -316,13 +388,7 @@ def insert_payment(
 
 
 def insert_maintenance_order(
-    store: Store,
-    asset_id: int,
-    starts_at: str,
-    status: str,
-    cost_cents: int,
-    *,
-    ends_at: str,
+    store: Store, asset_id: int, starts_at: str, status: str, cost_cents: int, *, ends_at: str
 ) -> None:
     """One maintenance order row with an exact cost and status."""
     _execute(
@@ -334,9 +400,7 @@ def insert_maintenance_order(
 
 def insert_vendor(store: Store, code: str, name: str) -> int:
     return _insert_id(
-        store,
-        "INSERT INTO vendors(code, name, created_at) VALUES (?, ?, ?)",
-        (code, name, CREATED),
+        store, "INSERT INTO vendors(code, name, created_at) VALUES (?, ?, ?)", (code, name, CREATED)
     )
 
 
@@ -458,10 +522,7 @@ def seed_fleet(store: Store, *, kits: bool = False, pump_in_maintenance: bool = 
 
 
 def seed_registry_fleet(
-    store: Store,
-    actor: str,
-    asset_codes: Sequence[str],
-    kit_codes: Sequence[str] = (),
+    store: Store, actor: str, asset_codes: Sequence[str], kit_codes: Sequence[str] = ()
 ) -> None:
     """Part of the shared fleet through the registry API.
 

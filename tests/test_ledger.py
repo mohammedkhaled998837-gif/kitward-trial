@@ -12,16 +12,7 @@ from typing import Any
 
 import pytest
 
-from conftest import (
-    at,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
-    insert_returned_rental,
-    raises_code,
-    stamp,
-)
+from conftest import assert_refusals, assert_validation_refusals, raises_code, returned_rental_world
 from kitward import ledger
 from kitward.errors import ConflictError, NotFoundError, ValidationError
 from kitward.store import Store
@@ -30,33 +21,20 @@ from kitward.store import Store
 @pytest.fixture()
 def world(store: Store) -> dict[str, int]:
     """Two customers and one returned rental (id 1) for CUST-1."""
-    depot_id = insert_depot(store, "NORTH")
-    category_id = insert_category(store, "POWER")
-    asset_id = insert_asset(store, "GEN-1", depot_id, category_id)
-    customer_id = insert_customer(store, "CUST-1")
-    other_id = insert_customer(store, "CUST-2")
-    insert_returned_rental(
-        store,
-        1,
-        customer_id,
-        [asset_id],
-        checked_out_at=stamp(at()),
-        due_at=stamp(at(days=2)),
-        deposit_held_cents=50_000,
-    )
-    return {"customer_id": customer_id, "other_id": other_id, "rental_id": 1}
+    return returned_rental_world(store, deposit_held_cents=50_000, other_customer=True)
 
 
 def test_absurd_kind_is_typed_not_raw(store: Store, world: dict[str, int]) -> None:
     absurd: Any = 10**5000
-    with raises_code(ValidationError, "bad_choice"):
-        ledger.add_charge(store, "tester", 1, absurd, 100)
-    with raises_code(ValidationError, "bad_choice"):
-        ledger.record_payment(store, "tester", "CUST-1", 100, kind=absurd)
-    with raises_code(ValidationError, "bad_choice"):
-        ledger.insert_charge(store, 1, absurd, 100, "note")
-    with raises_code(ValidationError, "bad_choice"):
-        ledger.insert_payment(store, world["customer_id"], 1, absurd, 100, "", "")
+    assert_validation_refusals(
+        ("bad_choice", lambda: ledger.add_charge(store, "tester", 1, absurd, 100)),
+        ("bad_choice", lambda: ledger.record_payment(store, "tester", "CUST-1", 100, kind=absurd)),
+        ("bad_choice", lambda: ledger.insert_charge(store, 1, absurd, 100, "note")),
+        (
+            "bad_choice",
+            lambda: ledger.insert_payment(store, world["customer_id"], 1, absurd, 100, "", ""),
+        ),
+    )
     assert store.fetch_all("SELECT id FROM charges") == []
     assert store.fetch_all("SELECT id FROM payments") == []
 
@@ -92,40 +70,44 @@ def test_insert_helpers_refuse_non_text_note_and_method(
 ) -> None:
     missing: Any = None
     blob: Any = b"deposit refund"
-    with raises_code(ValidationError, "bad_text"):
-        ledger.insert_charge(store, 1, "rental", 100, missing)
-    with raises_code(ValidationError, "bad_text"):
-        ledger.insert_payment(store, world["customer_id"], 1, "payment", 100, missing, "")
-    with raises_code(ValidationError, "bad_text"):
-        ledger.insert_payment(store, world["customer_id"], 1, "payment", 100, "", blob)
-    with raises_code(ValidationError, "too_long"):
-        ledger.insert_charge(store, 1, "rental", 100, "x" * 5_000)
+    assert_validation_refusals(
+        ("bad_text", lambda: ledger.insert_charge(store, 1, "rental", 100, missing)),
+        (
+            "bad_text",
+            lambda: ledger.insert_payment(
+                store, world["customer_id"], 1, "payment", 100, missing, ""
+            ),
+        ),
+        (
+            "bad_text",
+            lambda: ledger.insert_payment(store, world["customer_id"], 1, "payment", 100, "", blob),
+        ),
+        ("too_long", lambda: ledger.insert_charge(store, 1, "rental", 100, "x" * 5_000)),
+    )
     assert store.fetch_all("SELECT id FROM charges") == []
     assert store.fetch_all("SELECT id FROM payments") == []
 
 
 def test_balance_and_lines_for_unknown_rows_are_typed(store: Store, world: dict[str, int]) -> None:
     # A mistyped id must not read as "owes nothing" / "no lines".
-    with raises_code(NotFoundError, "not_found"):
-        ledger.balance_for_customer_id(store, 999_999)
-    with raises_code(NotFoundError, "not_found"):
-        ledger.reservation_lines(store, 999_999)
+    assert_refusals(
+        NotFoundError,
+        ("not_found", lambda: ledger.balance_for_customer_id(store, 999_999)),
+        ("not_found", lambda: ledger.reservation_lines(store, 999_999)),
+    )
 
 
 def test_public_api_refuses_non_text_note_and_method(store: Store, world: dict[str, int]) -> None:
     # optional_text defaults None to ""; the public ledger entry points
     # must refuse it like the insert helpers, never silently default.
     missing: Any = None
-    with raises_code(ValidationError, "bad_text"):
-        ledger.add_charge(store, "tester", 1, "rental", 100, note=missing)
-    with raises_code(ValidationError, "bad_text"):
-        ledger.record_payment(store, "tester", "CUST-1", 100, method=missing)
-    with raises_code(ValidationError, "bad_text"):
-        ledger.record_payment(store, "tester", "CUST-1", 100, note=missing)
-    with raises_code(ValidationError, "bad_text"):
-        ledger.refund_deposit(store, "tester", 1, 100, method=missing)
-    with raises_code(ValidationError, "bad_text"):
-        ledger.refund_deposit(store, "tester", 1, 100, note=missing)
+    assert_validation_refusals(
+        ("bad_text", lambda: ledger.add_charge(store, "tester", 1, "rental", 100, note=missing)),
+        ("bad_text", lambda: ledger.record_payment(store, "tester", "CUST-1", 100, method=missing)),
+        ("bad_text", lambda: ledger.record_payment(store, "tester", "CUST-1", 100, note=missing)),
+        ("bad_text", lambda: ledger.refund_deposit(store, "tester", 1, 100, method=missing)),
+        ("bad_text", lambda: ledger.refund_deposit(store, "tester", 1, 100, note=missing)),
+    )
     assert store.fetch_all("SELECT id FROM charges") == []
     assert store.fetch_all("SELECT id FROM payments") == []
 

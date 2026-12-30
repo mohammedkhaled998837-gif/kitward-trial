@@ -2,30 +2,38 @@
 
 Every charge and payment is inserted exactly one way, through
 :func:`insert_charge` and :func:`insert_payment`, so the deposit-refund
-marker cannot be forged through the general payment path; only the
-deposit-refund operation in :mod:`kitward.ledger` writes it, through
-:func:`insert_payment_row`, after its returned/cap checks. Amounts and
+and applied-deposit markers cannot be forged through the general
+payment path; only the deposit-refund and apply operations in
+:mod:`kitward.ledger` write them, through :func:`insert_payment_row`,
+after their returned/cap checks. Amounts and
 ids are checked by hand so absurd values refuse typed instead of
 crashing a SQLite binding or an error message that renders them.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from kitward.errors import ConflictError, NotFoundError, ValidationError
 from kitward.money import format_money, require_cents
-from kitward.store import Store, utc_now
+from kitward.store import Store, coded_row, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
+from kitward.validation import MAX_ID as MAX_ID
 from kitward.validation import checked_choice as checked_choice
+from kitward.validation import checked_id as _checked_id
 from kitward.validation import checked_optional_text as checked_optional_text
-from kitward.validation import require_code
+from kitward.validation import cleaned_identifier
 
 CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 PAYMENT_KINDS = ("payment", "refund", "writeoff")
 
 # Deposit refunds carry this note prefix; see the ledger module docstring.
 DEPOSIT_REFUND_MARKER = "deposit refund"
+
+# Deposit kept against the balance carries this note prefix, written
+# only by apply_deposit_to_balance together with its custody twin row.
+APPLIED_PAYMENT_NOTE = "deposit applied to balance"
 
 # Largest single amount the ledger will store, in cents ($1 trillion).
 # SQLite integers are signed 64-bit and balance queries SUM amounts, so an
@@ -35,31 +43,42 @@ MAX_AMOUNT_CENTS = 10**14
 
 # SQLite integers are signed 64-bit; an id past that crashes the binding
 # with a raw OverflowError instead of a typed refusal.
-MAX_ID = 2**63 - 1
+
+# The two method labels that carry money meaning beyond their name:
+# "deposit" keeps custody against the balance and crosses no counter,
+# and "cash" is drawer money. Every other method is a free label.
+_MEANINGFUL_METHODS = ("deposit", "cash")
+
+
+def method_identity(method: object) -> str:
+    """The method a spelling reads as, in ordinary characters.
+
+    Case, surrounding space, invisible characters inside the word,
+    fullwidth or look-alike letters and combining marks do not make
+    a second method: ``"depo\\u200bsit"`` pasted from a spreadsheet
+    is the deposit method a clerk sees, so it must meet the same cap
+    and the same refusal as ``"deposit"`` instead of slipping past
+    both and handing custody back across no counter.
+    """
+    if not isinstance(method, str):
+        return ""
+    return cleaned_identifier(method.casefold())
+
+
+def is_deposit_method(method: object) -> bool:
+    """Whether a method spelling is the deposit method."""
+    return method_identity(method) == "deposit"
 
 
 def checked_id(value: int, *, field: str) -> int:
-    # Checked by hand, not require_int: its message embeds the value, and
-    # formatting an integer with thousands of digits raises ValueError.
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ID:
-        raise ValidationError(f"{field} must be a whole number id", code="bad_int")
-    return value
+    return _checked_id(value, field=field, wording="must be a whole number id")
 
 
 def checked_amount(amount_cents: int, *, field: str, minimum: int | None = None) -> int:
-    """Integer cents within the storable bound, checked before formatting.
-
-    ``require_cents`` formats the offending value into its message, which
-    itself raises ``ValueError`` for an integer with thousands of digits;
-    refuse those here, without ever rendering the value.
-    """
-    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
-        raise ValidationError(f"{field} must be integer cents", code="bad_money")
-    if abs(amount_cents) > MAX_AMOUNT_CENTS:
-        raise ValidationError(
-            f"{field} must be at most {format_money(MAX_AMOUNT_CENTS)}", code="bad_money"
-        )
-    return require_cents(amount_cents, field=field, minimum=minimum)
+    """Integer cents within the storable bound, checked before formatting."""
+    return require_cents(
+        require_storable_cents(amount_cents, field=field), field=field, minimum=minimum
+    )
 
 
 def require_storable_cents(amount_cents: int, *, field: str = "amount_cents") -> int:
@@ -77,24 +96,29 @@ def require_storable_cents(amount_cents: int, *, field: str = "amount_cents") ->
 def rental_row(store: Store, rental_id: int) -> dict[str, Any]:
     """One rental joined with its customer, or ``not_found``."""
     rental_id = checked_id(rental_id, field="rental_id")
-    row = store.fetch_one(
-        "SELECT rt.*, r.customer_id AS customer_id, c.code AS customer_code "
-        "FROM rentals rt "
-        "JOIN reservations r ON r.id = rt.reservation_id "
-        "JOIN customers c ON c.id = r.customer_id WHERE rt.id = ?",
+    return row_or_refuse(
+        store,
+        (
+            "SELECT rt.*, r.customer_id AS customer_id, c.code AS customer_code "
+            "FROM rentals rt "
+            "JOIN reservations r ON r.id = rt.reservation_id "
+            "JOIN customers c ON c.id = r.customer_id WHERE rt.id = ?"
+        ),
         (rental_id,),
+        f"rental {rental_id} does not exist",
     )
-    if row is None:
-        raise NotFoundError(f"rental {rental_id} does not exist", code="not_found")
-    return row
 
 
 def reservation_lines(store: Store, reservation_id: int) -> list[dict[str, Any]]:
     """The reservation's asset lines in asset-code order."""
     reservation_id = checked_id(reservation_id, field="reservation_id")
     # An unknown reservation must not read as a reservation with no lines.
-    if store.fetch_one("SELECT id FROM reservations WHERE id = ?", (reservation_id,)) is None:
-        raise NotFoundError(f"reservation {reservation_id} does not exist", code="not_found")
+    row_or_refuse(
+        store,
+        "SELECT id FROM reservations WHERE id = ?",
+        (reservation_id,),
+        f"reservation {reservation_id} does not exist",
+    )
     return store.fetch_all(
         "SELECT l.asset_id, a.code AS asset_code, l.daily_rate_cents, l.deposit_cents "
         "FROM reservation_lines l JOIN assets a ON a.id = l.asset_id "
@@ -108,17 +132,44 @@ def is_deposit_refund(note: object) -> bool:
 
 
 def customer_row(store: Store, customer_code: str) -> dict[str, Any]:
-    code = require_code(customer_code, field="customer_code")
-    row = store.fetch_one("SELECT * FROM customers WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"customer {code!r} does not exist", code="not_found")
-    return row
+    return coded_row(
+        store,
+        "customers",
+        customer_code,
+        field="customer_code",
+        noun="customer",
+        exists_message=True,
+    )
+
+
+def _event_text(event_at: datetime | None) -> str:
+    """The movement's own instant; write time only when it is the event."""
+    if event_at is None:
+        return format_instant(utc_now())
+    if not isinstance(event_at, datetime) or event_at.tzinfo is None:
+        raise ValidationError(
+            "event_at must be an aware datetime with an explicit offset", code="bad_time"
+        )
+    if event_at.microsecond:
+        raise ValidationError("event_at must not carry fractional seconds", code="bad_time")
+    return format_instant(event_at)
 
 
 def insert_charge(
-    store: Store, rental_id: int, kind: str, amount_cents: int, note: str
+    store: Store,
+    rental_id: int,
+    kind: str,
+    amount_cents: int,
+    note: str,
+    *,
+    event_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Insert one charge row and return it as stored."""
+    """Insert one charge row and return it as stored.
+
+    ``event_at`` is when the charge happened (checkout, return,
+    settlement, scheduled job, swap); it defaults to now only for
+    movements whose event is the recording itself.
+    """
     kind = checked_choice(kind, CHARGE_KINDS, field="kind")
     rental_id = checked_id(rental_id, field="rental_id")
     amount_cents = checked_amount(amount_cents, field="amount_cents")
@@ -128,7 +179,7 @@ def insert_charge(
     cursor = store.connection.execute(
         "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
-        (rental_id, kind, amount_cents, note, format_instant(utc_now())),
+        (rental_id, kind, amount_cents, note, _event_text(event_at)),
     )
     row = store.fetch_one("SELECT * FROM charges WHERE id = ?", (cursor.lastrowid,))
     assert row is not None  # just inserted in this transaction
@@ -143,12 +194,15 @@ def insert_payment(
     amount_cents: int,
     method: str,
     note: str,
+    *,
+    event_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Insert one payment row and return it joined with its customer code.
 
-    The deposit-refund marker is refused here exactly as in the ledger's
-    payment operation; only the deposit-refund operation may write it,
-    through the private row helper, after its returned/cap checks.
+    The deposit-refund and applied-deposit markers are refused here
+    exactly as in the ledger's payment operation; only the
+    deposit-refund and apply operations may write them, through the
+    private row helper, after their returned/cap checks.
     """
     kind = checked_choice(kind, (*PAYMENT_KINDS, "deposit"), field="kind")
     cleaned_note = checked_optional_text(note, field="note", max_length=600)
@@ -157,7 +211,16 @@ def insert_payment(
             "deposit refunds go through refund_deposit, not insert_payment",
             code="bad_choice",
         )
-    return insert_payment_row(store, customer_id, rental_id, kind, amount_cents, method, note)
+    if kind == "payment" and cleaned_note.lower().startswith(APPLIED_PAYMENT_NOTE):
+        raise ValidationError(
+            "deposit kept against the balance goes through "
+            "apply_deposit_to_balance, not a payment noted "
+            "'deposit applied to balance'",
+            code="bad_choice",
+        )
+    return insert_payment_row(
+        store, customer_id, rental_id, kind, amount_cents, method, note, event_at=event_at
+    )
 
 
 def insert_payment_row(
@@ -168,6 +231,8 @@ def insert_payment_row(
     amount_cents: int,
     method: str,
     note: str,
+    *,
+    event_at: datetime | None = None,
 ) -> dict[str, Any]:
     kind = checked_choice(kind, (*PAYMENT_KINDS, "deposit"), field="kind")
     customer_id = checked_id(customer_id, field="customer_id")
@@ -175,6 +240,12 @@ def insert_payment_row(
         rental_id = checked_id(rental_id, field="rental_id")
     amount_cents = checked_amount(amount_cents, field="amount_cents", minimum=1)
     method = checked_optional_text(method, field="method", max_length=60)
+    if method_identity(method) in _MEANINGFUL_METHODS:
+        # Stored in its ordinary spelling, so every reader that totals
+        # deposit-method or cash rows sees the row the clerk meant;
+        # a pasted zero-width spelling stored raw would vanish from
+        # those totals while the custody or drawer money still moved.
+        method = method_identity(method)
     # 600, not the usual 500: a deposit-refund note carries the marker
     # prefix in front of a note that may itself be 500 characters.
     note = checked_optional_text(note, field="note", max_length=600)
@@ -202,7 +273,7 @@ def insert_payment_row(
             amount_cents,
             method,
             note,
-            format_instant(utc_now()),
+            _event_text(event_at),
         ),
     )
     row = store.fetch_one(

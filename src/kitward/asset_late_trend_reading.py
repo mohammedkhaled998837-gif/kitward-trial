@@ -9,29 +9,15 @@ beside one asset's figures.
 
 from __future__ import annotations
 
+from kitward.trend_support import RETURN_DIRECTIONS as DIRECTIONS
 from kitward.trend_support import pooled_rate_fn as _pooled_rate_fn
 from kitward.trend_support import rate_reasons_fn as _rate_reasons_fn
 from kitward.trend_support import rate_series_trend_fn as _rate_trend_fn
 from kitward.trend_support import returns_direction
 
-DIRECTIONS = (
-    "strong_worsening",
-    "worsening",
-    "stable",
-    "improving",
-    "strong_improvement",
-    "insufficient_data",
-    "no_returns",
-)
 _SEVERE_LATE_DAYS = 8
 
-__all__ = [
-    "DIRECTIONS",
-    "direction",
-    "pooled_rate",
-    "reasons",
-    "trend",
-]
+__all__ = ["DIRECTIONS", "direction", "pooled_rate", "reasons", "trend"]
 
 
 direction = returns_direction

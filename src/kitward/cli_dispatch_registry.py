@@ -8,7 +8,6 @@ live here.
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from kitward import (
     asset_condition,
@@ -26,10 +25,9 @@ from kitward import (
     registry,
     trade_accounts,
 )
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.errors import ValidationError
 from kitward.store import Store
-
-Result = tuple[Any, int]
 
 
 def dispatch_registry(store: Store, actor: str, args: argparse.Namespace) -> Result:
@@ -180,12 +178,7 @@ def dispatch_registry(store: Store, actor: str, args: argparse.Namespace) -> Res
             ), 0
         if action == "trade-approve":
             return trade_accounts.approve_trade_account(
-                store,
-                actor,
-                args.code,
-                args.credit_limit,
-                args.terms_days,
-                timezone=args.timezone,
+                store, actor, args.code, args.credit_limit, args.terms_days, timezone=args.timezone
             ), 0
         if action == "trade-reject":
             return trade_accounts.reject_trade_account(

@@ -12,57 +12,52 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    Capsys,
+    charge_rental_cli,
+    checkout_cli,
     cli_ok,
+    complete_maintenance_cli,
+    confirm_reservation_cli,
+    create_payment_plan_cli,
+    create_reservation_cli,
     customer_balance_cli,
     hire_cli,
+    pay_payment_plan_cli,
     pay_rental_cli,
     refund_deposit_cli,
+    report_cli,
     return_rental_cli,
     run_cli_json,
+    schedule_maintenance_cli,
     seed_cli,
+    show_rental_cli,
+    start_maintenance_cli,
+    window_cli_args,
     write_json_file,
 )
 
 
-def test_pricing_stack_discount_code_and_plain_late_rate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_pricing_stack_discount_code_and_plain_late_rate(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
-    seed_cli(
-        db,
-        capsys,
-        assets=(("GEN-1", "Generator", "100.00", "500.00", "5000.00"),),
-    )
+    seed_cli(db, capsys, assets=(("GEN-1", "Generator", "100.00", "500.00", "5000.00"),))
 
     # Friday 6 February to Monday 9 February: three billable days
     # whose blocks start Friday, Saturday and Sunday. Base 300.00,
     # weekend uplift 25% on two days = 50.00, subtotal 350.00; the
     # 10% long-rental discount takes 35.00, then the 10% customer
     # discount takes 31.50 of what remains: 283.50, not 280.00.
-    reservation = cli_ok(
+    reservation = create_reservation_cli(
         db,
         capsys,
-        "reservation",
-        "create",
-        "--customer",
         "CUST-1",
-        "--from",
         "2026-02-06T09:00:00Z",
-        "--to",
         "2026-02-09T09:00:00Z",
-        "--asset",
         "GEN-1",
-        "--weekend-uplift-percent",
-        "25",
-        "--long-rental-threshold-days",
-        "3",
-        "--long-rental-discount-percent",
-        "10",
-        "--customer-discount-percent",
-        "10",
+        weekend_uplift_percent="25",
+        long_rental_threshold_days="3",
+        long_rental_discount_percent="10",
+        customer_discount_percent="10",
     )
     assert reservation["quoted_cents"] == 28_350
     assert reservation["deposit_cents"] == 50_000
@@ -71,8 +66,7 @@ def test_pricing_stack_discount_code_and_plain_late_rate(
     # records one use; it does not rewrite the reservation, so the
     # checkout below still charges the ruled 283.50.
     codes = write_json_file(
-        tmp_path / "codes.json",
-        {"SAVE10": {"percent": 10, "min_spend_cents": 5000, "max_uses": 5}},
+        tmp_path / "codes.json", {"SAVE10": {"percent": 10, "min_spend_cents": 5000, "max_uses": 5}}
     )
     preview = cli_ok(
         db,
@@ -108,27 +102,19 @@ def test_pricing_stack_discount_code_and_plain_late_rate(
     assert usage[0]["discount_cents"] == 2_835
     assert usage[0]["total_cents"] == 25_515
 
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-06T09:00:00Z",
-        "--deposit-held",
-        "500.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-06T09:00:00Z", deposit_held="500.00"
     )
     rental_id = str(rental["id"])
-    statement = cli_ok(db, capsys, "rental", "show", rental_id)
+    statement = show_rental_cli(db, capsys, rental_id)
     assert statement["charges_cents"] == 28_350
 
     # Back Tuesday 10:00, 25 hours past due: one late day at the
     # plain snapshotted 100.00 rate, with no uplift or discount.
     returned = return_rental_cli(db, capsys, rental_id, at="2026-02-10T10:00:00Z")
     assert returned["late_days"] == 1
-    statement = cli_ok(db, capsys, "rental", "show", rental_id)
+    statement = show_rental_cli(db, capsys, rental_id)
     assert statement["charges_cents"] == 38_350
     by_kind = {}
     for charge in statement["charges"]:
@@ -140,9 +126,7 @@ def test_pricing_stack_discount_code_and_plain_late_rate(
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 0
 
 
-def test_payment_plan_arrears_catch_up_and_complete(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_payment_plan_arrears_catch_up_and_complete(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys)
     _, rental_id = hire_cli(
@@ -158,19 +142,8 @@ def test_payment_plan_arrears_catch_up_and_complete(
     return_rental_cli(db, capsys, str(rental_id), at="2026-02-04T09:00:00Z", damage="70.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 12_000
 
-    plan = cli_ok(
-        db,
-        capsys,
-        "payment-plan",
-        "create",
-        "--customer",
-        "CUST-1",
-        "--instalments",
-        "4",
-        "--first-due",
-        "2027-01-01T09:00:00Z",
-        "--interval-days",
-        "30",
+    plan = create_payment_plan_cli(
+        db, capsys, "CUST-1", instalments="4", first_due="2027-01-01T09:00:00Z", interval_days="30"
     )
     assert plan["total_cents"] == 12_000
     assert [entry["amount_cents"] for entry in plan["schedule"]] == [3_000] * 4
@@ -203,18 +176,7 @@ def test_payment_plan_arrears_catch_up_and_complete(
 
     # Paying the first instalment catches the plan up at the same
     # instant; the balance falls by the same 30.00.
-    cli_ok(
-        db,
-        capsys,
-        "payment-plan",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "30.00",
-        "--method",
-        "card",
-    )
+    pay_payment_plan_cli(db, capsys, "CUST-1", "30.00", "card")
     code, document = status("2027-01-15T09:00:00Z")
     assert code == 0
     assert document["status"] == "on_track"
@@ -225,18 +187,7 @@ def test_payment_plan_arrears_catch_up_and_complete(
 
     # Settling the rest early completes the plan; the deposit refund
     # is custody and never counted as an instalment.
-    cli_ok(
-        db,
-        capsys,
-        "payment-plan",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "90.00",
-        "--method",
-        "card",
-    )
+    pay_payment_plan_cli(db, capsys, "CUST-1", "90.00", "card")
     refund_deposit_cli(db, capsys, str(rental_id), "100.00")
     code, document = status("2027-01-15T09:00:00Z")
     assert code == 0
@@ -248,17 +199,10 @@ def test_payment_plan_arrears_catch_up_and_complete(
     assert document["next_due"] is None
 
 
-def test_profit_waterfall_and_rental_profitability_agree(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_profit_waterfall_and_rental_profitability_agree(db: str, capsys: Capsys) -> None:
     # Replacement 3650.00 over a ten-year life is exactly 1.00 of
     # depreciation per hire day.
-    seed_cli(
-        db,
-        capsys,
-        assets=(("GEN-1", "Generator", "50.00", "100.00", "3650.00"),),
-    )
+    seed_cli(db, capsys, assets=(("GEN-1", "Generator", "50.00", "100.00", "3650.00"),))
     _, rental_id = hire_cli(
         db,
         capsys,
@@ -271,68 +215,42 @@ def test_profit_waterfall_and_rental_profitability_agree(
     # Rental 100.00 plus 20.00 damage, less a 10.00 goodwill credit:
     # gross billed 120.00, credits 10.00, net revenue 110.00.
     return_rental_cli(db, capsys, str(rental_id), at="2026-02-04T09:00:00Z", damage="20.00")
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        str(rental_id),
-        "--kind",
-        "other",
-        "--amount",
-        "-10.00",
-        "--note",
-        "Goodwill: late delivery by us",
+    charge_rental_cli(
+        db, capsys, str(rental_id), "other", "-10.00", note="Goodwill: late delivery by us"
     )
     pay_rental_cli(db, capsys, "CUST-1", str(rental_id), "100.00", "card")
-    cli_ok(
+    pay_rental_cli(
         db,
         capsys,
-        "rental",
-        "pay",
-        "--customer",
         "CUST-1",
-        "--amount",
-        "10.00",
-        "--kind",
-        "writeoff",
-        "--rental",
         str(rental_id),
-        "--note",
-        "Uncollectable balance agreed",
+        "10.00",
+        kind="writeoff",
+        note="Uncollectable balance agreed",
     )
     refund_deposit_cli(db, capsys, str(rental_id), "100.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 0
 
     # A completed 30.00 service order starting after the hire.
-    order = cli_ok(
+    order = schedule_maintenance_cli(
         db,
         capsys,
-        "maintenance",
-        "schedule",
-        "--asset",
         "GEN-1",
-        "--kind",
-        "service",
-        "--from",
-        "2026-02-05T09:00:00Z",
-        "--to",
-        "2026-02-06T09:00:00Z",
+        kind="service",
+        starts_at="2026-02-05T09:00:00Z",
+        ends_at="2026-02-06T09:00:00Z",
+        ok_only=True,
     )
-    cli_ok(db, capsys, "maintenance", "start", str(order["id"]))
-    cli_ok(db, capsys, "maintenance", "complete", str(order["id"]), "--cost", "30.00")
+    start_maintenance_cli(db, capsys, str(order["id"]))
+    complete_maintenance_cli(db, capsys, str(order["id"]), cost="30.00")
 
     # Charges stamp at recording time, so the waterfall window is
     # the whole of 2026; the maintenance order starts inside it too.
-    waterfall = cli_ok(
+    waterfall = report_cli(
         db,
         capsys,
-        "report",
         "profit-waterfall",
-        "--from",
-        "2026-01-01T00:00:00Z",
-        "--to",
-        "2027-01-01T00:00:00Z",
+        *window_cli_args("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
     )
     totals = waterfall["totals"]
     assert waterfall["band"] == "profitable"
@@ -354,15 +272,11 @@ def test_profit_waterfall_and_rental_profitability_agree(
     # depreciation and the 10.00 writeoff is 98.00 of profit. The
     # 30.00 maintenance order hangs off the asset, not the hire, so
     # it is in the waterfall above and deliberately not here.
-    profitability = cli_ok(
+    profitability = report_cli(
         db,
         capsys,
-        "report",
         "rental-profitability",
-        "--from",
-        "2026-02-01T00:00:00Z",
-        "--to",
-        "2026-03-01T00:00:00Z",
+        *window_cli_args("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"),
     )
     totals = profitability["totals"]
     assert totals["rental_count"] == 1

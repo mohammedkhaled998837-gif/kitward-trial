@@ -15,30 +15,27 @@ from datetime import datetime
 from fractions import Fraction
 from functools import partial
 
-from kitward.errors import ValidationError
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.asset_report_support import MAX_LIFE_YEARS as MAX_LIFE_YEARS
+from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
 from kitward.scoped_trend_support import scoped_moment
 from kitward.store import Store
 from kitward.timeparse import parse_instant
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import merged_seconds as merged_seconds
+from kitward.trend_support import profit_band as band
+from kitward.validation import bounded_check
 
-Instant = datetime | str
-
-UNATTRIBUTED = "unattributed"
-MAX_LIMIT = 1000
-MAX_LIFE_YEARS = 50
-DAY_SECONDS = 86400
-CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-RENTABLE = ("available", "maintenance")
+__all__ = ["band"]
 
 
 moment = partial(scoped_moment, offset_name="a UTC offset")
 
 
-def checked(value: int, *, field: str, low: int, high: int) -> int:
-    # Hand-checked: an absurd digit count is refused unrendered, so it
-    # never reaches Python's integer text conversion limit.
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValidationError(f"{field} must be a whole number {low}-{high}", code="bad_int")
-    return value
+checked = bounded_check("{field} must be a whole number {low}-{high}")
 
 
 def round_half_up(value: Fraction) -> int:
@@ -54,36 +51,6 @@ def two_decimals(value: Fraction) -> float:
 
 def percent(part: Fraction, total: Fraction) -> float | None:
     return None if total <= 0 else two_decimals(part * 100 / total)
-
-
-def merged_seconds(intervals: list[tuple[datetime, datetime]]) -> int:
-    """Total covered seconds, overlaps counted once."""
-    total = 0
-    current_start: datetime | None = None
-    current_end: datetime | None = None
-    for starts, ends in sorted(intervals):
-        if current_start is None or current_end is None or starts > current_end:
-            if current_start is not None and current_end is not None:
-                total += int((current_end - current_start).total_seconds())
-            current_start, current_end = starts, ends
-        elif ends > current_end:
-            current_end = ends
-    if current_start is not None and current_end is not None:
-        total += int((current_end - current_start).total_seconds())
-    return total
-
-
-def band(net: int, profit: int) -> str:
-    if net <= 0:
-        return "no_revenue"
-    if profit < 0:
-        return "loss_making"
-    margin = Fraction(profit * 100, net)
-    if margin >= 40:
-        return "strong"
-    if margin >= 20:
-        return "healthy"
-    return "thin"
 
 
 class Category:

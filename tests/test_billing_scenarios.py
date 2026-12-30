@@ -12,9 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    Capsys,
     checkout_cli,
     confirm_reservation_cli,
     create_reservation_cli,
@@ -30,14 +29,7 @@ from conftest import cli_ok as ok
 from conftest import run_cli_json as run_json
 
 
-def seed(
-    db: str,
-    capsys: pytest.CaptureFixture[str],
-    *,
-    daily_rate: str,
-    deposit: str,
-    credit_limit: str,
-) -> None:
+def seed(db: str, capsys: Capsys, *, daily_rate: str, deposit: str, credit_limit: str) -> None:
     seed_cli(
         db,
         capsys,
@@ -48,21 +40,14 @@ def seed(
     )
 
 
-def test_seasonal_quote_sent_and_converted(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_seasonal_quote_sent_and_converted(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed(db, capsys, daily_rate="100.00", deposit="500.00", credit_limit="10000.00")
     calendar = write_json_file(
         tmp_path / "seasons.json",
         {
             "seasons": [
-                {
-                    "name": "peak",
-                    "starts_on": "2026-07-01",
-                    "ends_on": "2026-08-01",
-                    "percent": 25,
-                }
+                {"name": "peak", "starts_on": "2026-07-01", "ends_on": "2026-08-01", "percent": 25}
             ]
         },
     )
@@ -96,12 +81,7 @@ def test_seasonal_quote_sent_and_converted(
     assert preview["difference_cents"] == 5_000
     assert preview["deposit_cents"] == 50_000
     assert preview["seasonal_upfront_cents"] == 95_000
-    assert [day["season"] for day in preview["day_breakdown"]] == [
-        None,
-        None,
-        "peak",
-        "peak",
-    ]
+    assert [day["season"] for day in preview["day_breakdown"]] == [None, None, "peak", "peak"]
 
     # Send the seasonal total, then book the same window. The plain
     # reservation quotes standard rates, so the conversion honestly
@@ -156,10 +136,7 @@ def test_seasonal_quote_sent_and_converted(
     assert summary["by_status"]["lost"] == {"count": 1, "total_cents": 20_000}
 
 
-def test_credit_control_holds_over_limit_customer(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_credit_control_holds_over_limit_customer(db: str, capsys: Capsys) -> None:
     seed(db, capsys, daily_rate="200.00", deposit="150.00", credit_limit="300.00")
     reservation = create_reservation_cli(
         db, capsys, "ACME", "2026-03-02T09:00:00Z", "2026-03-04T09:00:00Z", "GEN-1"
@@ -169,13 +146,7 @@ def test_credit_control_holds_over_limit_customer(
 
     # Without a deposit the projection is 400.00 against a 300.00 limit.
     code, refused = run_json(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-03-02T09:00:00Z",
+        db, capsys, "rental", "checkout", str(reservation["id"]), "--at", "2026-03-02T09:00:00Z"
     )
     assert code == 1 and refused["error"] == "credit_limit"
 
@@ -249,8 +220,7 @@ def test_credit_control_holds_over_limit_customer(
     assert ok(db, capsys, "customer", "show", "ACME")["blocked"] == 0
 
 
-def test_deposit_settlement_and_invoice(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_deposit_settlement_and_invoice(db: str, capsys: Capsys) -> None:
     seed(db, capsys, daily_rate="25.00", deposit="100.00", credit_limit="500.00")
     reservation = create_reservation_cli(
         db, capsys, "ACME", "2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", "GEN-1"
@@ -261,12 +231,7 @@ def test_deposit_settlement_and_invoice(tmp_path: Path, capsys: pytest.CaptureFi
     )
     # One late day plus damage and cleaning: 50 + 25 + 15 + 5 = 95.00.
     returned = return_rental_cli(
-        db,
-        capsys,
-        str(rental["id"]),
-        at="2026-01-08T10:00:00Z",
-        damage="15.00",
-        cleaning="5.00",
+        db, capsys, str(rental["id"]), at="2026-01-08T10:00:00Z", damage="15.00", cleaning="5.00"
     )
     assert returned["late_days"] == 1
 

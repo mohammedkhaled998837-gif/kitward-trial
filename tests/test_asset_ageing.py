@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
-import pytest
-
+from conftest import OffsetlessTz as _NoOffset
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward.asset_ageing import ageing_report, ageing_rows, asset_ageing
 from kitward.errors import NotFoundError, ValidationError
@@ -67,14 +68,10 @@ def _returned(
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     customer = insert_customer(store, "CUST-1")
-    dead = _asset(
-        store, "DEAD-1", north, power, "2024-01-01T09:00:00Z", replacement_cents=1_000_000
-    )
+    dead = _asset(store, "DEAD-1", north, power, "2024-01-01T09:00:00Z", replacement_cents=1000000)
     dormant = _asset(
         store,
         "DORMANT-1",
@@ -88,9 +85,7 @@ def _seed(store: Store) -> None:
     ageing = _asset(
         store, "AGEING-1", north, power, "2025-01-01T09:00:00Z", replacement_cents=300_000
     )
-    fresh = _asset(
-        store, "FRESH-1", south, power, "2025-01-01T09:00:00Z", replacement_cents=200_000
-    )
+    fresh = _asset(store, "FRESH-1", south, power, "2025-01-01T09:00:00Z", replacement_cents=200000)
     out = _asset(store, "OUT-1", south, tool, "2025-01-01T09:00:00Z", replacement_cents=250_000)
     _asset(store, "NEVER-1", north, power, "2026-01-01T09:00:00Z", replacement_cents=600_000)
     _asset(store, "BABY-1", south, tool, "2026-06-15T09:00:00Z", replacement_cents=100_000)
@@ -139,9 +134,8 @@ def _seed(store: Store) -> None:
 
 def test_ageing_exact_buckets_and_totals(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = ageing_report(store, as_of=AS_OF)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = ageing_report(store, as_of=AS_OF)
     assert report["as_of"] == AS_OF
     assert report["stale_days"] == 90
     # Stalest first; the 181-day tie breaks by replacement value.
@@ -297,37 +291,20 @@ def test_empty_store_and_validation(store: Store) -> None:
     assert report["totals"]["stale_share_percent"] is None
     assert report["totals"]["stalest_asset_code"] is None
     assert all(bucket["asset_count"] == 0 for bucket in report["buckets"])
-    with raises_code(ValidationError, "bad_report"):
-        ageing_rows({"assets": [{"nope": 1}]})
-    with raises_code(ValidationError, "bad_time"):
-        ageing_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        ageing_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0))  # naive
-
-    class _NoOffset(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> None:
-            return None
-
-        def tzname(self, dt: datetime | None) -> str:
-            return "none"
-
-        def dst(self, dt: datetime | None) -> None:
-            return None
+    assert_validation_refusals(
+        ("bad_report", lambda: ageing_rows({"assets": [{"nope": 1}]})),
+        ("bad_time", lambda: ageing_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: ageing_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0))),
+    )
 
     with raises_code(ValidationError, "bad_time"):
         ageing_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0, tzinfo=_NoOffset()))
     aware = ageing_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0, tzinfo=timezone.utc))
     assert aware["as_of"] == AS_OF
-    for kwargs in (
-        {"stale_days": 0},
-        {"stale_days": True},
-        {"limit": 0},
-        {"limit": 1001},
-    ):
+    for kwargs in ({"stale_days": 0}, {"stale_days": True}, {"limit": 0}, {"limit": 1001}):
         with raises_code(ValidationError, "bad_int"):
             ageing_report(store, as_of=AS_OF, **kwargs)  # type: ignore[arg-type]
     # Absurd digit counts are refused without rendering the value.
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int") as caught:
         ageing_report(store, as_of=AS_OF, limit=10**5000)
-    assert caught.value.code == "bad_int"
     assert "1000" in str(caught.value)

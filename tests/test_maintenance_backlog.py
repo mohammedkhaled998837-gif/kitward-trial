@@ -6,14 +6,18 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import audit_count, insert_asset, insert_category, insert_depot, raises_code
-from kitward.errors import NotFoundError, ValidationError
-from kitward.maintenance_backlog import (
-    asset_backlog,
-    backlog_report,
-    backlog_rows,
-    overdue_backlog,
+from conftest import (
+    assert_refusals,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_depots,
+    raises_code,
+    unchanged,
 )
+from kitward.errors import NotFoundError
+from kitward.maintenance_backlog import asset_backlog, backlog_report, backlog_rows, overdue_backlog
 from kitward.store import Store
 
 AS_OF = "2026-03-15T09:00:00Z"
@@ -40,10 +44,8 @@ def _order(
 
 @pytest.fixture()
 def world(store: Store) -> dict[str, int]:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     gen1 = insert_asset(
         store,
         "GEN-1",
@@ -172,9 +174,8 @@ def world(store: Store) -> dict[str, int]:
 
 
 def test_backlog_states_aging_and_priority_exact(store: Store, world: dict[str, int]) -> None:
-    before = audit_count(store)
-    report = backlog_report(store, AS_OF)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = backlog_report(store, AS_OF)
     assert report["as_of"] == AS_OF
     assert [entry["order_id"] for entry in report["entries"]] == [
         world["overrun"],
@@ -186,15 +187,7 @@ def test_backlog_states_aging_and_priority_exact(store: Store, world: dict[str, 
         world["upcoming"],
     ]
     assert [entry["rank"] for entry in report["entries"]] == [1, 2, 3, 4, 5, 6, 7]
-    assert [entry["priority_score"] for entry in report["entries"]] == [
-        101,
-        88,
-        47,
-        46,
-        40,
-        30,
-        1,
-    ]
+    assert [entry["priority_score"] for entry in report["entries"]] == [101, 88, 47, 46, 40, 30, 1]
     assert [entry["priority_band"] for entry in report["entries"]] == [
         "critical",
         "critical",
@@ -365,10 +358,7 @@ def test_filters_limit_and_offset_equivalence(store: Store, world: dict[str, int
     assert lift["totals"]["open_count"] == 4
     leaks = backlog_report(store, AS_OF, kind="HYDRAULIC LEAK")
     assert leaks["kind"] == "hydraulic leak"
-    assert [entry["order_id"] for entry in leaks["entries"]] == [
-        world["overrun"],
-        world["on_time"],
-    ]
+    assert [entry["order_id"] for entry in leaks["entries"]] == [world["overrun"], world["on_time"]]
     unmatched = backlog_report(store, AS_OF, kind="gearbox")
     assert unmatched["entries"] == []
     assert unmatched["totals"]["open_count"] == 0
@@ -379,12 +369,12 @@ def test_filters_limit_and_offset_equivalence(store: Store, world: dict[str, int
     assert limited["totals"]["planned_cost_cents"] == 193000
     offset = backlog_report(store, "2026-03-15T11:00:00+02:00")
     assert offset == backlog_report(store, AS_OF)
-    with raises_code(NotFoundError, "depot_not_found"):
-        backlog_report(store, AS_OF, depot_code="EAST")
-    with raises_code(NotFoundError, "category_not_found"):
-        backlog_report(store, AS_OF, category_code="STEAM")
-    with raises_code(NotFoundError, "asset_not_found"):
-        backlog_report(store, AS_OF, asset_code="GEN-9")
+    assert_refusals(
+        NotFoundError,
+        ("depot_not_found", lambda: backlog_report(store, AS_OF, depot_code="EAST")),
+        ("category_not_found", lambda: backlog_report(store, AS_OF, category_code="STEAM")),
+        ("asset_not_found", lambda: backlog_report(store, AS_OF, asset_code="GEN-9")),
+    )
 
 
 def test_overdue_action_list_and_asset_backlog(store: Store, world: dict[str, int]) -> None:
@@ -442,10 +432,10 @@ def test_rows_flatten_exact(store: Store, world: dict[str, int]) -> None:
         "priority_band": "critical",
         "actionable": True,
     }
-    with raises_code(ValidationError, "bad_report"):
-        backlog_rows({"entries": [{"nope": 1}]})
-    with raises_code(ValidationError, "bad_report"):
-        backlog_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: backlog_rows({"entries": [{"nope": 1}]})),
+        ("bad_report", lambda: backlog_rows({})),
+    )
 
 
 def test_empty_store_and_validation(store: Store) -> None:
@@ -457,17 +447,15 @@ def test_empty_store_and_validation(store: Store) -> None:
     assert report["totals"]["mean_age_days"] is None
     assert report["by_depot"] == []
     assert overdue_backlog(store, AS_OF)["count"] == 0
-    with raises_code(ValidationError, "bad_time"):
-        backlog_report(store, "2026-03-15T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        backlog_report(store, datetime(2026, 3, 15, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        backlog_report(store, datetime(2026, 3, 15, 9, 0, 0, 1, tzinfo=timezone.utc))
-    with raises_code(ValidationError, "bad_int"):
-        backlog_report(store, AS_OF, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        backlog_report(store, AS_OF, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        overdue_backlog(store, AS_OF, min_overdue_days=-1)
-    with raises_code(ValidationError, "bad_int"):
-        overdue_backlog(store, AS_OF, min_overdue_days=10**5000)
+    assert_validation_refusals(
+        ("bad_time", lambda: backlog_report(store, "2026-03-15T09:00:00.500Z")),
+        ("bad_time", lambda: backlog_report(store, datetime(2026, 3, 15, 9, 0))),
+        (
+            "bad_time",
+            lambda: backlog_report(store, datetime(2026, 3, 15, 9, 0, 0, 1, tzinfo=timezone.utc)),
+        ),
+        ("bad_int", lambda: backlog_report(store, AS_OF, limit=0)),
+        ("bad_int", lambda: backlog_report(store, AS_OF, limit=10**5000)),
+        ("bad_int", lambda: overdue_backlog(store, AS_OF, min_overdue_days=-1)),
+        ("bad_int", lambda: overdue_backlog(store, AS_OF, min_overdue_days=10**5000)),
+    )

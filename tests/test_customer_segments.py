@@ -6,7 +6,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import (
+    assert_validation_refusals,
+    audit_count,
+    insert_customer,
+    raises_code,
+    unchanged,
+)
+from conftest import customers_by_code as _by_code
 from kitward.customer_segments import customer_segment, segment_report, segment_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -94,12 +101,6 @@ def _seed_ladder(store: Store) -> None:
     )
 
 
-def _by_code(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    return {str(row["customer_code"]): row for row in customers}
-
-
 def _segments(report: dict[str, object]) -> dict[str, dict[str, object]]:
     segments = report["segments"]
     assert isinstance(segments, list)
@@ -108,9 +109,8 @@ def _segments(report: dict[str, object]) -> dict[str, dict[str, object]]:
 
 def test_ladder_scores_segments_and_totals(store: Store) -> None:
     _seed_ladder(store)
-    before = audit_count(store)
-    report = segment_report(store, as_of=AS_OF)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = segment_report(store, as_of=AS_OF)
     rows = _by_code(report)
 
     alpha = rows["ALPHA"]
@@ -286,10 +286,10 @@ def test_limit_single_rows_and_offset(store: Store) -> None:
     assert rows[0]["customer_code"] == "ALPHA"
     assert rows[0]["rfm_cell"] == "555"
     assert rows[-1]["segment"] == "never_rented"
-    with raises_code(ValidationError, "bad_report"):
-        segment_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        segment_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: segment_rows({"customers": "nope"})),
+        ("bad_report", lambda: segment_rows({})),
+    )
 
     offset = segment_report(store, as_of="2026-07-01T11:00:00+02:00")
     assert offset["as_of"] == AS_OF
@@ -329,13 +329,11 @@ def test_validation_matrix(store: Store) -> None:
         with raises_code(ValidationError, "bad_int"):
             segment_report(store, as_of=AS_OF, limit=bad_limit)  # type: ignore[arg-type]
     # Absurd digit counts are refused without rendering the value.
-    with raises_code(ValidationError, "bad_int"):
-        segment_report(store, as_of=AS_OF, limit=10**5000)
-    with raises_code(ValidationError, "bad_time"):
-        segment_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        segment_report(store, as_of=datetime(2026, 7, 1, 9))  # naive
-    with raises_code(ValidationError, "bad_time"):
-        segment_report(store, as_of="2026-07-01T09:00:00")  # no offset
+    assert_validation_refusals(
+        ("bad_int", lambda: segment_report(store, as_of=AS_OF, limit=10**5000)),
+        ("bad_time", lambda: segment_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: segment_report(store, as_of=datetime(2026, 7, 1, 9))),
+        ("bad_time", lambda: segment_report(store, as_of="2026-07-01T09:00:00")),
+    )
     with pytest.raises(ValidationError):
         customer_segment(store, "bad code!", as_of=AS_OF)

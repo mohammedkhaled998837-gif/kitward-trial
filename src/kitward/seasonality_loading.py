@@ -53,17 +53,24 @@ class Buckets:
             self.weekday_exposure[day.weekday()] += seconds
 
 
-def booked_intervals(
+def reservation_window_rows(
     store: Store,
     starts: datetime,
     ends: datetime,
     category: str | None,
     depot: str | None,
-) -> list[tuple[datetime, datetime]]:
-    """Merged booked intervals per asset, clipped to the window."""
-    rows = store.fetch_all(
-        "SELECT lines.asset_id AS asset_id, reservations.starts_at AS starts_at, "
-        "reservations.ends_at AS ends_at FROM reservation_lines AS lines "
+    *,
+    select: str,
+    order: str = "",
+) -> list[dict[str, Any]]:
+    """Confirmed/fulfilled reservation lines overlapping the window.
+
+    ``select`` and ``order`` are internal constants naming the columns
+    and ordering each report needs; every value stays bound.
+    """
+    return store.fetch_all(
+        f"SELECT {select} "  # noqa: S608
+        "FROM reservation_lines AS lines "
         "JOIN reservations ON reservations.id = lines.reservation_id "
         "JOIN assets ON assets.id = lines.asset_id "
         "JOIN categories ON categories.id = assets.category_id "
@@ -71,9 +78,27 @@ def booked_intervals(
         "WHERE reservations.status IN ('confirmed', 'fulfilled') "
         "AND reservations.starts_at < ? AND reservations.ends_at > ? "
         "AND (? IS NULL OR categories.code = ?) "
-        "AND (? IS NULL OR depots.code = ?) "
-        "ORDER BY lines.asset_id, reservations.starts_at",
+        "AND (? IS NULL OR depots.code = ?)"
+        f"{order}",
         (format_instant(ends), format_instant(starts), category, category, depot, depot),
+    )
+
+
+def booked_intervals(
+    store: Store, starts: datetime, ends: datetime, category: str | None, depot: str | None
+) -> list[tuple[datetime, datetime]]:
+    """Merged booked intervals per asset, clipped to the window."""
+    rows = reservation_window_rows(
+        store,
+        starts,
+        ends,
+        category,
+        depot,
+        select=(
+            "lines.asset_id AS asset_id, reservations.starts_at AS starts_at, "
+            "reservations.ends_at AS ends_at"
+        ),
+        order=" ORDER BY lines.asset_id, reservations.starts_at",
     )
     merged: list[tuple[datetime, datetime]] = []
     current_asset: int | None = None

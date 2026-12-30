@@ -11,6 +11,7 @@ from typing import Any
 
 from kitward.scoped_trend_support import aggregate_setup, finish_seen_counts, scoped_blank_month_fn
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 SUM_KEYS = (
     "taken_cents",
@@ -67,13 +68,12 @@ def lines(store: Store, end_text: str) -> dict[int, list[tuple[int, str, str]]]:
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
     category: str | None,
 ) -> dict[str, Any]:
     """Opening custody, monthly flow in scope, stock, reconciliation."""
+    start_text, end_text, segments = cohort
 
     def in_scope(reservation_lines: list[tuple[int, str, str]]) -> bool:
         return (

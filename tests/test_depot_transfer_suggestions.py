@@ -6,16 +6,20 @@ from datetime import timedelta
 
 from conftest import (
     START,
+    assert_validation_refusals,
     at,
+    audit_count,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance,
     insert_reservation,
     insert_transfer,
     raises_code,
     stamp,
+    unchanged,
 )
 from kitward import depot_transfer_suggestions as suggestions
 from kitward.errors import NotFoundError, ValidationError
@@ -29,8 +33,7 @@ def _world(store: Store) -> dict[str, int]:
     SOUTH, so the four-asset fleet targets three at NORTH, one at
     SOUTH.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     ids = {
@@ -92,10 +95,8 @@ def _row(report: dict, depot: str, category: str = "POWER") -> dict:
 
 def test_demand_weighted_rebalance_exact(store: Store) -> None:
     _world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = suggestions.transfer_suggestions(store, as_of=START, within_days=14)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after  # read-only
+    with unchanged(store, audit_count):
+        report = suggestions.transfer_suggestions(store, as_of=START, within_days=14)
 
     assert report["as_of"] == "2026-02-02T09:00:00Z"
     assert report["horizon_end"] == "2026-02-16T09:00:00Z"
@@ -172,8 +173,7 @@ def test_capacity_limit_caps_target_and_redistributes(store: Store) -> None:
 
 
 def test_unmovable_surplus_stays_visible(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     n1 = insert_asset(store, "N1", north, power)
@@ -234,8 +234,7 @@ def test_live_transfer_projects_supply_and_blocks_offer(store: Store) -> None:
 
 
 def test_peak_demand_and_horizon_clipping(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     n1 = insert_asset(store, "N1", north, power)
@@ -271,8 +270,7 @@ def test_peak_demand_and_horizon_clipping(store: Store) -> None:
 
 
 def test_no_demand_no_moves_without_limits(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     insert_asset(store, "N1", north, power)
     insert_asset(store, "N2", north, power)
@@ -285,17 +283,13 @@ def test_no_demand_no_moves_without_limits(store: Store) -> None:
 
 
 def test_over_capacity_relief_without_demand(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     insert_asset(store, "N1", north, power)
     insert_asset(store, "N2", north, power)
     insert_asset(store, "S1", south, power)
     report = suggestions.transfer_suggestions(
-        store,
-        as_of=START,
-        within_days=14,
-        limits={"NORTH": {"POWER": 1}, "SOUTH": {"POWER": 5}},
+        store, as_of=START, within_days=14, limits={"NORTH": {"POWER": 1}, "SOUTH": {"POWER": 5}}
     )
     north_row = _row(report, "NORTH")
     assert (north_row["target"], north_row["over_limit_by"]) == (1, 1)
@@ -303,11 +297,7 @@ def test_over_capacity_relief_without_demand(store: Store) -> None:
     assert len(report["suggestions"]) == 1
     item = report["suggestions"][0]
     assert item["reason"] == "over_capacity_relief"
-    assert (item["from_depot"], item["to_depot"], item["asset_codes"]) == (
-        "NORTH",
-        "SOUTH",
-        ["N1"],
-    )
+    assert (item["from_depot"], item["to_depot"], item["asset_codes"]) == ("NORTH", "SOUTH", ["N1"])
     assert _row(report, "NORTH")["projected_after"] == 1
 
 
@@ -348,16 +338,26 @@ def test_validation_matrix(store: Store) -> None:
     for bad_days in (0, 366, True, 1.5, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             suggestions.transfer_suggestions(store, as_of=START, within_days=bad_days)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_time"):
-        suggestions.transfer_suggestions(
-            store, as_of=START + timedelta(microseconds=1), within_days=14
-        )
-    with raises_code(ValidationError, "bad_time"):
-        suggestions.transfer_suggestions(store, as_of=START.replace(tzinfo=None), within_days=14)
-    with raises_code(ValidationError, "bad_limits"):
-        suggestions.transfer_suggestions(
-            store, as_of=START, within_days=14, limits={"NORTH": {"POWER": 10**5000}}
-        )
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: suggestions.transfer_suggestions(
+                store, as_of=START + timedelta(microseconds=1), within_days=14
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: suggestions.transfer_suggestions(
+                store, as_of=START.replace(tzinfo=None), within_days=14
+            ),
+        ),
+        (
+            "bad_limits",
+            lambda: suggestions.transfer_suggestions(
+                store, as_of=START, within_days=14, limits={"NORTH": {"POWER": 10**5000}}
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         suggestions.transfer_suggestions(
             store, as_of=START, within_days=14, limits={"WEST": {"POWER": 1}}

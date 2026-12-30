@@ -14,10 +14,10 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import rounded_places as percent
 
-SECONDS_PER_DAY = 86_400
 WORKING_STATUSES = ("available", "maintenance")
 
 

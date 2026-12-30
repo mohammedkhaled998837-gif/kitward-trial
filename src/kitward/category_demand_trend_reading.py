@@ -18,22 +18,16 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.scoped_trend_support import activity_streaks
 from kitward.scoped_trend_support import exact_slope as slope
+from kitward.trend_support import DEMAND_DIRECTIONS
 from kitward.trend_support import growth_direction as _growth_direction
 from kitward.trend_support import growth_reasons as _growth_reasons
 from kitward.trend_support import peak_trough as _peak_trough
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded_places as rounded
 
-DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_demand",
-)
+DIRECTIONS = DEMAND_DIRECTIONS
 
 
 def change_percent(new: Fraction, old: Fraction) -> float | None:
@@ -45,11 +39,7 @@ def direction(slope: Fraction, mean_rate: Fraction, months: int, total: int) -> 
 
 
 def streaks(demand: list[int]) -> tuple[int, int]:
-    best_active = best_silent = active = silent = 0
-    for seconds in demand:
-        active, silent = (active + 1, 0) if seconds > 0 else (0, silent + 1)
-        best_active, best_silent = max(best_active, active), max(best_silent, silent)
-    return best_active, best_silent
+    return activity_streaks(demand)
 
 
 def trend(
@@ -131,10 +121,7 @@ def bookings_trend(
     the demand-named fields are renamed, in place.
     """
     result = trend(
-        [count * 86400 for count in counts],
-        exposure,
-        [total * 86400 for total in fleet],
-        labels,
+        [count * 86400 for count in counts], exposure, [total * 86400 for total in fleet], labels
     )
     renamed: dict[str, Any] = {}
     for key, value in result.items():

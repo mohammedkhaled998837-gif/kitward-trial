@@ -2,63 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Any
+from datetime import datetime
+from functools import partial
 
-from conftest import insert_category, insert_customer, insert_depot, raises_code
+from conftest import (
+    UTC,
+    OffsetlessTz,
+    assert_validation_refusals,
+    asset_row,
+    audit_count,
+    insert_customer,
+    raises_code,
+    unchanged,
+)
+from conftest import asset_entry as entry
+from conftest import inspection_row as make_inspection
+from conftest import maintenance_order_row as make_order
 from kitward import asset_reliability
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = "2026-03-01T00:00:00Z"
 END = "2026-04-30T00:00:00Z"  # sixty days
 
 
-def make_asset(
-    store: Store,
-    code: str,
-    *,
-    created_at: str = "2026-01-01T00:00:00Z",
-    depot_code: str = "NORTH",
-    status: str = "available",
-) -> int:
-    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
-    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
-    category = store.fetch_one("SELECT id FROM categories WHERE code = 'POWER'")
-    category_id = int(category["id"]) if category else insert_category(store, "POWER")
-    cursor = store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, 900000, ?, ?)",
-        (code, f"Asset {code}", category_id, depot_id, status, created_at),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def make_order(
-    store: Store,
-    asset_id: int,
-    starts_at: str,
-    ends_at: str,
-    *,
-    status: str = "done",
-    cost_cents: int = 0,
-) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, 'repair', ?, ?, ?, ?, ?)",
-        (asset_id, starts_at, ends_at, status, cost_cents, starts_at),
-    )
-
-
-def make_inspection(
-    store: Store, asset_id: int, result: str, created_at: str, damage_cents: int = 0
-) -> None:
-    store.connection.execute(
-        "INSERT INTO inspections(asset_id, result, damage_cents, created_at) VALUES (?, ?, ?, ?)",
-        (asset_id, result, damage_cents, created_at),
-    )
+make_asset = partial(asset_row, replacement_cents=900000, created_at="2026-01-01T00:00:00Z")
 
 
 def make_hire(store: Store, asset_id: int, checked_out: str, returned: str) -> None:
@@ -79,10 +47,6 @@ def make_hire(store: Store, asset_id: int, checked_out: str, returned: str) -> N
         "status, created_at) VALUES (?, ?, ?, ?, 'returned', ?)",
         (reservation_id, checked_out, returned, returned, checked_out),
     )
-
-
-def entry(report: dict[str, Any], code: str) -> dict[str, Any]:
-    return next(asset for asset in report["assets"] if asset["asset_code"] == code)
 
 
 def seed_world(store: Store) -> None:
@@ -257,15 +221,12 @@ def test_short_exposure_and_worsening(store: Store) -> None:
 
 def test_offset_text_equivalence_and_read_only(store: Store) -> None:
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    plain = asset_reliability.reliability_report(store, START, END)
-    offset = asset_reliability.reliability_report(
-        store, "2026-03-01T02:00:00+02:00", "2026-04-30T02:00:00+02:00"
-    )
-    assert offset == plain
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert int(after["n"]) == int(before["n"])
+    with unchanged(store, audit_count):
+        plain = asset_reliability.reliability_report(store, START, END)
+        offset = asset_reliability.reliability_report(
+            store, "2026-03-01T02:00:00+02:00", "2026-04-30T02:00:00+02:00"
+        )
+        assert offset == plain
 
 
 def test_empty_store(store: Store) -> None:
@@ -277,33 +238,35 @@ def test_empty_store(store: Store) -> None:
     assert report["totals"]["worst_asset_code"] is None
 
 
-class OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_validation(store: Store) -> None:
     seed_world(store)
-    with raises_code(ValidationError, "bad_time"):
-        asset_reliability.reliability_report(store, "2026-03-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        asset_reliability.reliability_report(store, datetime(2026, 3, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        asset_reliability.reliability_report(store, datetime(2026, 3, 1, tzinfo=OffsetLess()), END)
-    with raises_code(ValidationError, "bad_time"):
-        asset_reliability.reliability_report(
-            store, datetime(2026, 3, 1, microsecond=1, tzinfo=UTC), END
-        )
-    with raises_code(ValidationError, "bad_window"):
-        asset_reliability.reliability_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        asset_reliability.reliability_report(store, "2015-01-01T00:00:00Z", END)
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: asset_reliability.reliability_report(store, "2026-03-01T00:00:00.500Z", END),
+        ),
+        (
+            "bad_time",
+            lambda: asset_reliability.reliability_report(store, datetime(2026, 3, 1), END),
+        ),
+        (
+            "bad_time",
+            lambda: asset_reliability.reliability_report(
+                store, datetime(2026, 3, 1, tzinfo=OffsetlessTz()), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: asset_reliability.reliability_report(
+                store, datetime(2026, 3, 1, microsecond=1, tzinfo=UTC), END
+            ),
+        ),
+        ("bad_window", lambda: asset_reliability.reliability_report(store, END, START)),
+        (
+            "bad_window",
+            lambda: asset_reliability.reliability_report(store, "2015-01-01T00:00:00Z", END),
+        ),
+    )
     for bad_limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             asset_reliability.reliability_report(store, START, END, limit=bad_limit)  # type: ignore[arg-type]

@@ -27,7 +27,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
-from kitward.category_revenue_trend_cohort import KINDS as _KINDS
+from kitward.asset_report_support import CHARGE_KINDS as _KINDS
 from kitward.category_revenue_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.category_revenue_trend_cohort import UNATTRIBUTED as _UNATTRIBUTED
 from kitward.category_revenue_trend_cohort import allocations as _allocations
@@ -39,17 +39,18 @@ from kitward.category_revenue_trend_support import change_percent as _change_per
 from kitward.category_revenue_trend_support import checked_limit as _checked_limit
 from kitward.category_revenue_trend_support import moment as _moment
 from kitward.category_revenue_trend_support import month_segments as _month_segments
+from kitward.category_trend_support import category_money_close as _category_money_close
 from kitward.errors import NotFoundError, ValidationError
 from kitward.scoped_trend_support import direction_counts as _direction_counts
+from kitward.scoped_trend_support import filled_month
 from kitward.scoped_trend_support import kind_fields as _kind_fields
 from kitward.scoped_trend_support import kind_totals as _kind_totals
 from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import scoped_report as _scoped_report
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.validation import require_code
 
 __all__ = [
@@ -60,19 +61,15 @@ __all__ = [
 ]
 
 
-def category_revenue_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "limit")
+def category_revenue_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly revenue trend per category; read-only. Fractional, naive
     or offset-less instants and reversed/empty/over-ten-year windows are
     refused. ``category_code`` lists only that category (unknown is
     ``category_not_found``; ``unattributed`` names the no-line row when
     it exists) at its fleet rank; totals cover every category."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    category_code, limit = call.category_code, call.limit
     start, end = _moment(starts_at, field="starts_at"), _moment(ends_at, field="ends_at")
     if end <= start or end - start > timedelta(days=3660):
         raise ValidationError("window must be positive and within ten years", code="bad_window")
@@ -94,13 +91,7 @@ def category_revenue_trend_report(
         raise NotFoundError(f"category {wanted!r} does not exist", code="category_not_found")
 
     def filled(segment: Mapping[str, Any], bucket: dict[str, Any] | None) -> dict[str, Any]:
-        month = _blank_month(segment)
-        if bucket is not None:
-            for key in _SUM_KEYS:
-                month[key] = int(bucket[key])
-            month["charge_count"] = len(bucket["charge_ids"])
-            month["rental_count"] = len(bucket["rental_ids"])
-        return month
+        return filled_month(_blank_month, _SUM_KEYS, segment, bucket)
 
     fleet_months = [filled(segment, fleet.get(str(segment["month"]))) for segment in segments]
 
@@ -189,23 +180,22 @@ def category_revenue_trend_report(
         "direction_counts": direction_counts,
         "top_category": ranked[0]["category_code"] if ranked else None,
     }
-    return _scoped_report(
+    return _category_money_close(
         ranked,
-        code_key="category_code",
-        wanted=wanted,
-        limit=checked_limit,
-        window=(start_text, end_text),
-        months=(segments, fleet_months),
-        totals=totals,
-        entries_key="categories",
+        wanted,
+        checked_limit,
+        start_text,
+        end_text,
+        segments,
+        fleet_months,
+        totals,
+        None,
+        head={},
     )
 
 
 category_revenue_trend = _scoped_single_fn(
-    category_revenue_trend_report,
-    "category",
-    "category_code",
-    entries_key="categories",
+    category_revenue_trend_report, "category", "category_code", entries_key="categories"
 )
 
 

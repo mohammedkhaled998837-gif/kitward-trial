@@ -46,22 +46,15 @@ fleet months always cover everyone in scope. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.category_demand_trend import (
-    DIRECTIONS,
-    _checked_limit,
-    _rounded,
-    _trend,
-)
+from kitward.category_demand_trend import DIRECTIONS, _checked_limit, _rounded, _trend
 from kitward.customer_demand_trend_cohort import demand as _demand
 from kitward.customer_demand_trend_entry import customer_entries as _customer_entries
 from kitward.scoped_trend_support import complete_flags as _complete_flags
 from kitward.scoped_trend_support import customer_scope_filters as _customer_scope_filters
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import rate_window as _rate_window
@@ -69,10 +62,9 @@ from kitward.scoped_trend_support import scoped_code_filter as _scope_filter
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -83,21 +75,16 @@ __all__ = [
 ]
 
 
-def customer_demand_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def customer_demand_trend_report(call: TrendCall) -> dict[str, Any]:
     """Demand trend per customer over a window of calendar months.
 
     Read-only; every customer zero-filled, ranked by demand then code.
     A customer filter lists only that customer, keeping its fleet rank.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, depot_code = call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
     wanted, depot, category = _customer_scope_filters(
         store, customer_code, depot_code, category_code
@@ -129,13 +116,13 @@ def customer_demand_trend_report(
     entries = _rank_entries(
         entries, lambda entry: (-int(entry["demand_seconds"]), str(entry["customer_code"]))
     )
-    fastest, steepest = _finish_exact(
+    fastest, steepest, direction_counts = _finish_exact_counts(
         entries,
+        DIRECTIONS,
         slope_key="_exact_slope_share",
         eligible=lambda e: len(segments) >= 3,
         drop_keys=("_exact_share_shift",),
     )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
     fleet_trend = _trend(fleet_demand, exposure, fleet_demand, labels)
     top = entries[0] if entries and int(entries[0]["demand_seconds"]) > 0 else None
     concentration = (

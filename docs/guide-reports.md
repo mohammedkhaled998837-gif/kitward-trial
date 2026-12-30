@@ -179,16 +179,19 @@ difference is January's 10000¢ already held when February opened.
 Flow and stock reconcile only through the opening figure, and
 mistaking one for the other is the commonest month-end false alarm.
 
-Receivables aging takes the positive balances and ages them by
-rental due date, allocating each customer's balance to rentals
-oldest-due first, each rental carrying at most its charges less
-settlements recorded against it. At 8 March, ACME's 66279¢ splits
-into 10000¢ at 31–60 days (the January hire, due 20 January) and
-56279¢ at 1–30 days (the joint hire, due 6 February, exactly 30
-days); BETA's 8888¢ is 1–30 days; GAMMA owes nothing and is omitted.
-The buckets sum to 75167¢, the outstanding balances total. A balance
-with no rental capacity behind it — an unallocated refund, say — has
-no due date and ages as current rather than disappearing.
+Receivables aging counts only movements recorded at or before the
+``--as-of`` instant, so it agrees with a statement closing then, and
+ages each charge from the later of its rental's due date and its own
+date: correcting an old debt upward never ages the increase with the
+unchanged part, and the unchanged part keeps its first date. At
+8 March, ACME's 66279¢ splits into 5999¢ at 31–60 days (the January
+hire's unpaid 5000¢ due 20 January plus its 999¢ February cleaning)
+and 60280¢ at 1–30 days (the joint hire's 56279¢ due 6 February plus
+the January hire's 4001¢ late charge recorded 10 February); BETA's
+8888¢ is 1–30 days; GAMMA owes nothing and is omitted. The buckets
+sum to 75167¢, the outstanding balances total. A balance with no
+rental behind it — an unallocated refund, say — has no due date and
+ages as current rather than disappearing.
 
 ## Depot profit: revenue less completed maintenance
 

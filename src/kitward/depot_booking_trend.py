@@ -32,20 +32,14 @@ from typing import Any
 from kitward.depot_booking_trend_cohort import blank_month as _blank_month
 from kitward.depot_booking_trend_cohort import cohort as _cohort
 from kitward.depot_booking_trend_entry import depot_entries as _depot_entries
+from kitward.depot_booking_trend_entry import fleet_shapes as _fleet_shapes
 from kitward.depot_booking_trend_reading import BOOKING_DIRECTIONS as _BOOKING_DIRECTIONS
 from kitward.depot_booking_trend_reading import trend as _trend
-from kitward.depot_demand_trend import (
-    _checked_limit,
-    _moment,
-    _percent,
-    _rounded,
-)
+from kitward.depot_demand_trend import _checked_limit, _moment, _percent, _rounded
 from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
 from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
 from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rate_window as _rate_window
@@ -53,8 +47,8 @@ from kitward.scoped_trend_support import require_category_code as _require_categ
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.validation import require_code
 
 Instant = datetime | str
@@ -81,14 +75,10 @@ _ROW_KEYS = (
 )
 
 
-def depot_booking_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "limit")
+def depot_booking_trend_report(call: TrendCall) -> dict[str, Any]:
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    category_code, limit = call.category_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(
         starts_at, ends_at, moment_fn=_moment
     )
@@ -109,28 +99,15 @@ def depot_booking_trend_report(
                 bucket[key] += 1
         if booking["confirmed"]:
             bucket["confirmed_quoted_cents"] += int(booking["quoted_cents"])
-    fleet_months = _cohort_fleet_months(_blank_month, by_depot.values(), segments)
+    fleet_months = _cohort_fleet_months(
+        _blank_month,
+        by_depot.values(),
+        [{"year": y, "month": m, "seconds": s} for y, m, s in segments],
+    )
     fleet_bookings = [bucket["bookings"] for bucket in fleet_months]
     fleet_total = sum(fleet_bookings)
     depots = _depot_register(store, "fleet")
-    shapes: list[dict[str, Any]] = [
-        dict(
-            **_depot_entry_head(depot),
-            fleet_assets=int(depot["fleet_assets"]),
-            rentable_assets=int(depot["rentable_assets"]),
-        )
-        for depot in depots
-    ]
-    if "unattributed" in by_depot:
-        shapes.append(
-            dict(
-                depot_code="unattributed",
-                name="Unattributed",
-                active=True,
-                fleet_assets=0,
-                rentable_assets=0,
-            )
-        )
+    shapes = _fleet_shapes(depots, unattributed="unattributed" in by_depot)
     entries = _depot_entries(
         shapes,
         by_depot,
@@ -140,13 +117,13 @@ def depot_booking_trend_report(
         fleet_total=fleet_total,
         labels=labels,
     )
-    fastest, steepest = _finish_exact(
+    fastest, steepest, direction_counts = _finish_exact_counts(
         entries,
+        _BOOKING_DIRECTIONS,
         slope_key="_exact_slope_share",
         eligible=lambda e: len(segments) >= 3 and e["depot_code"] != "unattributed",
         drop_keys=("_exact_share_shift",),
     )
-    direction_counts = _direction_counts(entries, _BOOKING_DIRECTIONS)
     fleet_trend = _trend(fleet_bookings, exposure, fleet_bookings, labels)
     fleet_totals = _month_sums(fleet_months, _blank_month())
     complete = _complete_flags(segments)

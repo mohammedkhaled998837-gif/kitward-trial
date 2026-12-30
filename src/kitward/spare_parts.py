@@ -20,20 +20,14 @@ from kitward.errors import (
     StateError,
     ValidationError,
 )
+from kitward.registry_places import check_duplicate
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant
+from kitward.validation import bounded_whole as _checked_int
 from kitward.validation import require_actor, require_code, require_text
 
 _MAX_QUANTITY = 1_000_000
 _MAX_CENTS = 10**15
-
-
-def _checked_int(value: int, *, field: str, minimum: int, maximum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(f"{field} must be a whole number", code="bad_int")
-    if not minimum <= value <= maximum:
-        raise ValidationError(f"{field} must be between {minimum} and {maximum}", code="bad_int")
-    return value
 
 
 def _read_failed(exc: Exception) -> EnvironmentError_:
@@ -92,9 +86,7 @@ def add_spare_part(
         unit_cost_cents, field="unit_cost_cents", minimum=0, maximum=_MAX_CENTS
     )
     with store.transaction():
-        existing = store.fetch_one("SELECT id FROM spare_parts WHERE code = ?", (code,))
-        if existing is not None:
-            raise ConflictError(f"spare part {code!r} already exists", code="duplicate_code")
+        check_duplicate(store, "SELECT code FROM spare_parts", code, "spare part")
         cursor = store.connection.execute(
             "INSERT INTO spare_parts(code, name, stock, reorder_level, unit_cost_cents, "
             "created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -121,11 +113,7 @@ def list_spare_parts(store: Store, low_only: bool = False) -> list[dict[str, Any
 
 
 def restock_spare_part(
-    store: Store,
-    actor: str,
-    code: str,
-    quantity: int,
-    unit_cost_cents: int | None = None,
+    store: Store, actor: str, code: str, quantity: int, unit_cost_cents: int | None = None
 ) -> dict[str, Any]:
     """Add delivered stock, optionally repricing the part's unit cost."""
     actor = require_actor(actor)
@@ -200,15 +188,7 @@ def issue_spare_part(
             "INSERT INTO spare_part_issues(maintenance_order_id, spare_part_id, quantity, "
             "unit_cost_cents, total_cents, issued_by, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                order_id,
-                part["id"],
-                quantity,
-                unit_cost,
-                total,
-                actor,
-                format_instant(utc_now()),
-            ),
+            (order_id, part["id"], quantity, unit_cost, total, actor, format_instant(utc_now())),
         )
         store.connection.execute(
             "UPDATE maintenance_orders SET cost_cents = cost_cents + ? WHERE id = ?",

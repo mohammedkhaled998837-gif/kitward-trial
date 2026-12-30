@@ -16,6 +16,7 @@ cannot be planned for transfer at all.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -23,18 +24,19 @@ from kitward.blocks import (
     asset_by_code,
     check_window_free,
     depot_by_code,
+    filtered_asset_window_rows,
     require_serviceable,
     window_text,
 )
-from kitward.errors import NotFoundError, StateError, ValidationError
-from kitward.store import Store, utc_now
+from kitward.errors import StateError, ValidationError
+from kitward.store import Store, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
+from kitward.validation import MAX_ID as _MAX_ID
 from kitward.validation import optional_text, require_actor
 
 TRANSFER_STATUSES = ("planned", "in_transit", "received", "cancelled")
 
 # Largest id SQLite can bind; anything beyond crashes raw on binding.
-_MAX_ID = 2**63 - 1
 
 
 def _checked_id(transfer_id: int) -> int:
@@ -48,17 +50,19 @@ def _checked_id(transfer_id: int) -> int:
 
 
 def _transfer_row(store: Store, transfer_id: int) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT t.*, a.code AS asset_code, f.code AS from_depot_code, "
-        "d.code AS to_depot_code FROM transfers t "
-        "JOIN assets a ON a.id = t.asset_id "
-        "JOIN depots f ON f.id = t.from_depot_id "
-        "JOIN depots d ON d.id = t.to_depot_id WHERE t.id = ?",
+    return row_or_refuse(
+        store,
+        (
+            "SELECT t.*, a.code AS asset_code, f.code AS from_depot_code, "
+            "d.code AS to_depot_code FROM transfers t "
+            "JOIN assets a ON a.id = t.asset_id "
+            "JOIN depots f ON f.id = t.from_depot_id "
+            "JOIN depots d ON d.id = t.to_depot_id WHERE t.id = ?"
+        ),
         (transfer_id,),
+        f"no transfer with id {transfer_id}",
+        error_code="transfer_not_found",
     )
-    if row is None:
-        raise NotFoundError(f"no transfer with id {transfer_id}", code="transfer_not_found")
-    return row
 
 
 def plan_transfer(
@@ -177,96 +181,109 @@ def _check_movable(store: Store, transfer: dict[str, Any]) -> None:
         )
 
 
+def _run_transition(
+    store: Store,
+    actor: str,
+    transfer_id: int,
+    *,
+    allowed: tuple[str, ...],
+    refused: Callable[[dict[str, Any]], str],
+    movable: bool,
+    updates: Callable[[dict[str, Any]], list[tuple[str, tuple[Any, ...]]]],
+    action: str,
+    detail: Callable[[dict[str, Any]], str],
+) -> dict[str, Any]:
+    """One transfer transition: guard, movable check, updates, audit."""
+    with store.transaction():
+        transfer = _transfer_row(store, transfer_id)
+        if transfer["status"] not in allowed:
+            raise StateError(refused(transfer), code="bad_transition")
+        if movable:
+            _check_movable(store, transfer)
+        for sql, params in updates(transfer):
+            store.connection.execute(sql, params)
+        store.audit(actor, action, "transfer", transfer_id, detail(transfer))
+        return _transfer_row(store, transfer_id)
+
+
 def dispatch_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, Any]:
     """Mark a planned transfer as on the road."""
     actor = require_actor(actor)
     transfer_id = _checked_id(transfer_id)
-    with store.transaction():
-        transfer = _transfer_row(store, transfer_id)
-        if transfer["status"] != "planned":
-            raise StateError(
-                f"transfer {transfer_id} is {transfer['status']}, not planned",
-                code="bad_transition",
-            )
-        _check_movable(store, transfer)
-        store.connection.execute(
-            "UPDATE transfers SET status = 'in_transit' WHERE id = ?", (transfer_id,)
-        )
-        store.audit(
-            actor,
-            "transfer.dispatch",
-            "transfer",
-            transfer_id,
-            f"asset {transfer['asset_code']} to depot {transfer['to_depot_code']}",
-        )
-        return _transfer_row(store, transfer_id)
+    return _run_transition(
+        store,
+        actor,
+        transfer_id,
+        allowed=("planned",),
+        refused=lambda transfer: f"transfer {transfer_id} is {transfer['status']}, not planned",
+        movable=True,
+        updates=lambda transfer: [
+            ("UPDATE transfers SET status = 'in_transit' WHERE id = ?", (transfer_id,))
+        ],
+        action="transfer.dispatch",
+        detail=lambda transfer: (
+            f"asset {transfer['asset_code']} to depot {transfer['to_depot_code']}"
+        ),
+    )
 
 
 def receive_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, Any]:
     """Receive an in-transit transfer, moving the asset to its new depot."""
     actor = require_actor(actor)
     transfer_id = _checked_id(transfer_id)
-    with store.transaction():
-        transfer = _transfer_row(store, transfer_id)
-        if transfer["status"] != "in_transit":
-            raise StateError(
-                f"transfer {transfer_id} is {transfer['status']}, not in transit",
-                code="bad_transition",
-            )
-        _check_movable(store, transfer)
-        store.connection.execute(
-            "UPDATE transfers SET status = 'received' WHERE id = ?", (transfer_id,)
-        )
-        store.connection.execute(
-            "UPDATE assets SET depot_id = ? WHERE id = ?",
-            (transfer["to_depot_id"], transfer["asset_id"]),
-        )
-        store.audit(
-            actor,
-            "transfer.receive",
-            "transfer",
-            transfer_id,
-            f"asset {transfer['asset_code']} now at depot {transfer['to_depot_code']}",
-        )
-        return _transfer_row(store, transfer_id)
+    return _run_transition(
+        store,
+        actor,
+        transfer_id,
+        allowed=("in_transit",),
+        refused=lambda transfer: f"transfer {transfer_id} is {transfer['status']}, not in transit",
+        movable=True,
+        updates=lambda transfer: [
+            ("UPDATE transfers SET status = 'received' WHERE id = ?", (transfer_id,)),
+            (
+                "UPDATE assets SET depot_id = ? WHERE id = ?",
+                (transfer["to_depot_id"], transfer["asset_id"]),
+            ),
+        ],
+        action="transfer.receive",
+        detail=lambda transfer: (
+            f"asset {transfer['asset_code']} now at depot {transfer['to_depot_code']}"
+        ),
+    )
 
 
 def cancel_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, Any]:
     """Cancel a planned or in-transit transfer; the asset stays at its origin."""
     actor = require_actor(actor)
     transfer_id = _checked_id(transfer_id)
-    with store.transaction():
-        transfer = _transfer_row(store, transfer_id)
-        if transfer["status"] not in ("planned", "in_transit"):
-            raise StateError(
-                f"transfer {transfer_id} is {transfer['status']} and cannot be cancelled",
-                code="bad_transition",
-            )
-        store.connection.execute(
-            "UPDATE transfers SET status = 'cancelled' WHERE id = ?", (transfer_id,)
-        )
-        store.audit(
-            actor,
-            "transfer.cancel",
-            "transfer",
-            transfer_id,
-            f"asset {transfer['asset_code']} stays at depot {transfer['from_depot_code']}",
-        )
-        return _transfer_row(store, transfer_id)
+    return _run_transition(
+        store,
+        actor,
+        transfer_id,
+        allowed=("planned", "in_transit"),
+        refused=lambda transfer: (
+            f"transfer {transfer_id} is {transfer['status']} and cannot be cancelled"
+        ),
+        movable=False,
+        updates=lambda transfer: [
+            ("UPDATE transfers SET status = 'cancelled' WHERE id = ?", (transfer_id,))
+        ],
+        action="transfer.cancel",
+        detail=lambda transfer: (
+            f"asset {transfer['asset_code']} stays at depot {transfer['from_depot_code']}"
+        ),
+    )
 
 
 def list_transfers(
     store: Store, asset_code: str | None = None, status: str | None = None
 ) -> list[dict[str, Any]]:
     """Transfers, earliest window first, optionally filtered."""
-    asset_id = asset_by_code(store, asset_code)["id"] if asset_code is not None else None
-    if status is not None and status not in TRANSFER_STATUSES:
-        # Hand-checked so an absurd value is refused without rendering
-        # it (int-to-text limits crash error formatting).
-        raise ValidationError(
-            f"status must be one of {', '.join(TRANSFER_STATUSES)}", code="bad_choice"
-        )
-    return store.fetch_all(
+    return filtered_asset_window_rows(
+        store,
+        asset_code,
+        status,
+        TRANSFER_STATUSES,
         "SELECT t.*, a.code AS asset_code, f.code AS from_depot_code, "
         "d.code AS to_depot_code FROM transfers t "
         "JOIN assets a ON a.id = t.asset_id "
@@ -274,5 +291,4 @@ def list_transfers(
         "JOIN depots d ON d.id = t.to_depot_id "
         "WHERE (? IS NULL OR t.asset_id = ?) AND (? IS NULL OR t.status = ?) "
         "ORDER BY t.starts_at, t.id",
-        (asset_id, asset_id, status, status),
     )

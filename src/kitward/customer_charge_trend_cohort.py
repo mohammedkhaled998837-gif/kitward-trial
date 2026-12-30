@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_KINDS as KINDS
 from kitward.scoped_trend_support import (
     aggregate_setup,
     charge_reservation_lines,
@@ -19,8 +20,8 @@ from kitward.scoped_trend_support import (
     scoped_blank_month_fn,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 CORE, FRICTION = ("rental", "delivery"), ("late", "damage", "cleaning")
 SUM_KEYS = (
     "gross_cents",
@@ -62,9 +63,7 @@ def add_charge(cell: dict[str, Any], kind: str, amount: int) -> None:
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
     category: str | None,
 ) -> dict[str, Any]:
@@ -72,6 +71,7 @@ def aggregates(
 
     Two set-based queries; the rental's first line decides scope.
     """
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     rentals_seen: dict[tuple[int, str], set[int]] = {}
     assets_seen: dict[tuple[int, str], set[int]] = {}

@@ -14,6 +14,7 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _DAY_SECONDS
 from kitward.asset_utilization_trend2_reading import sums as _sums
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import Interval
@@ -27,7 +28,6 @@ from kitward.trend_support import subtract_intervals as _subtract
 from kitward.trend_support import utilization_band as _band
 from kitward.trend_support import utilization_percent as _percent
 
-_DAY_SECONDS = 86_400
 _RENTABLE = ("available", "maintenance")
 
 

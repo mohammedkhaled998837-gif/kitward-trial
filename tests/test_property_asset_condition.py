@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -28,16 +29,16 @@ from conftest import (
     insert_depot,
     raises_code,
     run_cli_json,
+    unchanged,
 )
+from conftest import stamp_utc as stamp
 from kitward import asset_condition as cond
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2026-04-01T00:00:00Z"
 
 def moment(text: str) -> datetime: return datetime.fromisoformat(text.replace("Z", "+00:00"))
-def stamp(when: datetime) -> str: return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def present(value: Fraction) -> float:
     exact = Decimal(value.numerator) / Decimal(value.denominator)
     return float(exact.quantize(Decimal("0.01"), ROUND_HALF_UP))
@@ -204,8 +205,7 @@ def score_at(asset: dict[str, Any], when: datetime, window: int) -> tuple[dict[s
     if not inspection_photos:
         photo_deduction += 5
     score = max(Fraction(0), 100 - inspection_deduction - damage_deduction - photo_deduction)
-    reasons = [name for name, holds in [
-        ("no_recent_inspection", latest is None),
+    reasons = [name for name, holds in [("no_recent_inspection", latest is None),
         ("latest_inspection_failed", latest is not None and latest[0] == "fail"),
         ("inspection_failures_in_window", bool(fails)), ("damage_in_window", damage > 0),
         ("missing_condition_photos", bool(missing)),
@@ -364,50 +364,48 @@ def test_boundaries_bands_and_caps(store: Store) -> None:
         assert result["deteriorating"] is falling
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
-    build_world(store); before = audit_count(store)  # noqa: E702
-    # as_of judged before window, window before compare, compare before threshold.
-    for kwargs, code in [
-            ({"as_of": "garbage", "window_days": 0}, "bad_time"),
-            ({"window_days": 0, "compare_days": 0}, "bad_int"),
-            ({"compare_days": 0, "deterioration_threshold": 0}, "bad_int"),
-            ({"as_of": "2026-04-01T00:00:00.500Z"}, "bad_time"),
-            ({"as_of": datetime(2026, 4, 1, 0, 0, 0, 500000, tzinfo=UTC)}, "bad_time"),
-            ({"as_of": datetime(2026, 4, 1)}, "bad_time"),
-            ({"as_of": ""}, "bad_time"), ({"as_of": "2026-04-01"}, "bad_time"),
-            ({"as_of": 20260401}, "bad_time"), ({"as_of": b"2026-04-01"}, "bad_time"),
-            ({"as_of": True}, "bad_time"), ({"as_of": "x" * 5000}, "bad_time"),
-            ({"as_of": datetime(2026, 4, 1, tzinfo=OffsetlessTz())}, "bad_time"),
-            ({"as_of": datetime(2026, 4, 1, tzinfo=BrokenTz())}, "bad_time"),
-            ({"as_of": datetime(2026, 4, 1, tzinfo=WideTz())}, "bad_time")]:
-        with raises_code(ValidationError, code) as caught:
-            cond.condition_report(store, **kwargs)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    for field in ("window_days", "compare_days"):
-        for bad in (0, -1, 3651, True, 1.5, "365", None, 10**5000):
-            with raises_code(ValidationError, "bad_int") as caught:
-                cond.condition_report(store, **{field: bad})  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-    for bad in (0, -1, 101, False, 2.5, "10", 10**5000):
-        with raises_code(ValidationError, "bad_int"):
-            cond.condition_report(store, deterioration_threshold=bad)  # type: ignore[arg-type]
-    # Exact bounds admitted; offset spellings reproduce the report.
-    for field, value in (("window_days", 1), ("window_days", 3650), ("compare_days", 1),
-                         ("compare_days", 3650), ("deterioration_threshold", 1),
-                         ("deterioration_threshold", 100)):
-        report = cond.condition_report(store, as_of=AS_OF, **{field: value})
-        assert report["asset_count"] == 5
-    offset = cond.condition_report(store, as_of="2026-04-01T02:00:00+02:00")
-    assert offset == cond.condition_report(store, as_of=AS_OF) == \
-        cond.condition_report(store, as_of=moment(AS_OF))
-    # Single view: code shape, then parameters, then existence, then birth.
-    for args, kwargs, error, code in [
-            (("not a code!",), {"window_days": 0}, ValidationError, "bad_code"),
-            (("NOPE-1",), {"window_days": 0}, ValidationError, "bad_int"),
-            (("gen-1",), {"as_of": AS_OF}, NotFoundError, "asset_not_found"),
-            (("FUTURE-1",), {"as_of": AS_OF}, ValidationError, "bad_time")]:
-        with raises_code(error, code):
-            cond.asset_condition(store, *args, **kwargs)
-    assert audit_count(store) == before
+    build_world(store)
+    with unchanged(store, audit_count):
+        # as_of judged before window, window before compare, compare before threshold.
+        for kwargs, code in [
+                ({"as_of": "garbage", "window_days": 0}, "bad_time"),
+                ({"window_days": 0, "compare_days": 0}, "bad_int"),
+                ({"compare_days": 0, "deterioration_threshold": 0}, "bad_int"),
+                ({"as_of": "2026-04-01T00:00:00.500Z"}, "bad_time"),
+                ({"as_of": datetime(2026, 4, 1, 0, 0, 0, 500000, tzinfo=UTC)}, "bad_time"),
+                ({"as_of": datetime(2026, 4, 1)}, "bad_time"),
+                ({"as_of": ""}, "bad_time"), ({"as_of": "2026-04-01"}, "bad_time"),
+                ({"as_of": 20260401}, "bad_time"), ({"as_of": b"2026-04-01"}, "bad_time"),
+                ({"as_of": True}, "bad_time"), ({"as_of": "x" * 5000}, "bad_time"),
+                ({"as_of": datetime(2026, 4, 1, tzinfo=OffsetlessTz())}, "bad_time"),
+                ({"as_of": datetime(2026, 4, 1, tzinfo=BrokenTz())}, "bad_time"),
+                ({"as_of": datetime(2026, 4, 1, tzinfo=WideTz())}, "bad_time")]:
+            with raises_code(ValidationError, code, short=True):
+                cond.condition_report(store, **kwargs)  # type: ignore[arg-type]
+        for field in ("window_days", "compare_days"):
+            for bad in (0, -1, 3651, True, 1.5, "365", None, 10**5000):
+                with raises_code(ValidationError, "bad_int", short=True):
+                    cond.condition_report(store, **{field: bad})  # type: ignore[arg-type]
+        for bad in (0, -1, 101, False, 2.5, "10", 10**5000):
+            with raises_code(ValidationError, "bad_int"):
+                cond.condition_report(store, deterioration_threshold=bad)  # type: ignore[arg-type]
+        # Exact bounds admitted; offset spellings reproduce the report.
+        for field, value in (("window_days", 1), ("window_days", 3650), ("compare_days", 1),
+                             ("compare_days", 3650), ("deterioration_threshold", 1),
+                             ("deterioration_threshold", 100)):
+            report = cond.condition_report(store, as_of=AS_OF, **{field: value})
+            assert report["asset_count"] == 5
+        offset = cond.condition_report(store, as_of="2026-04-01T02:00:00+02:00")
+        assert offset == cond.condition_report(store, as_of=AS_OF) == \
+            cond.condition_report(store, as_of=moment(AS_OF))
+        # Single view: code shape, then parameters, then existence, then birth.
+        for args, kwargs, error, code in [
+                (("not a code!",), {"window_days": 0}, ValidationError, "bad_code"),
+                (("NOPE-1",), {"window_days": 0}, ValidationError, "bad_int"),
+                (("gen-1",), {"as_of": AS_OF}, NotFoundError, "asset_not_found"),
+                (("FUTURE-1",), {"as_of": AS_OF}, ValidationError, "bad_time")]:
+            with raises_code(error, code):
+                cond.asset_condition(store, *args, **kwargs)
 
 def test_rows_foreign_and_current_register(store: Store) -> None:
     world = build_world(store); report = cond.condition_report(store, as_of=AS_OF)  # noqa: E702

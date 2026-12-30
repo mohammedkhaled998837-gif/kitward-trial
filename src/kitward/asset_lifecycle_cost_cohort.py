@@ -10,6 +10,7 @@ from kitward.asset_report_support import merged_seconds
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import split_share as split
 
 __all__ = ["CohortData", "load"]
 
@@ -29,18 +30,8 @@ class CohortData:
     excluded_cents: int
 
 
-def split(amount: int, lines: int) -> tuple[int, int]:
-    """Per-line share and sign-carrying remainder, truncating to zero."""
-    share = abs(amount) // lines
-    share = -share if amount < 0 else share
-    return share, amount - share * lines
-
-
 def load(
-    store: Store,
-    moment: datetime,
-    depot_filter: str | None,
-    category_filter: str | None,
+    store: Store, moment: datetime, depot_filter: str | None, category_filter: str | None
 ) -> CohortData:
     """Load the scoped assets and their whole-life figures at ``moment``."""
     rows = _scoped_assets(

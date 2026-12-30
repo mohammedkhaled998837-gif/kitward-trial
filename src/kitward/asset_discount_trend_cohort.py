@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from kitward.pricing import GRACE
 from kitward.store import Store
 from kitward.timeparse import billable_days, parse_instant
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import cohort_state as _cohort_state
 from kitward.trend_support import discount_band as band
@@ -69,17 +70,26 @@ def allocate(quoted_cents: int, list_shares: list[int]) -> list[int]:
     return _allocate(quoted_cents, list_shares, zero_remainder="first", negative="abs")
 
 
-def aggregates(
-    store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
-    scope_ids: set[int],
-) -> dict[str, Any]:
-    """Per-asset monthly shares in scope, plus reconciliation parts.
-    Two set-based queries; outside and line-less shares beside."""
-    state = _cohort_state(segments, blank_month, SUM_KEYS)
-    window_reservations = 0
+class DiscountBooking(NamedTuple):
+    """One window booking with its lines and list shares prepared."""
+
+    reservation_id: int
+    customer_id: int
+    month: str
+    quoted: int
+    flags: tuple[bool, bool]
+    days: int
+    lines: list[tuple[int, int]]
+    list_shares: list[int]
+
+
+def discount_bookings(store: Store, start_text: str, end_text: str) -> list[DiscountBooking]:
+    """Bookings created in the window, lines in house split order.
+
+    Two set-based queries: the lines (depot then asset code) and the
+    bookings with their converted/completed evidence. Each booking's
+    list shares are its lines' daily rates over the billable days.
+    """
     lines_by_reservation: dict[int, list[tuple[int, int]]] = {}
     for row in store.fetch_all(
         """
@@ -113,9 +123,8 @@ def aggregates(
         """,
         (start_text, end_text),
     )
+    prepared: list[DiscountBooking] = []
     for booking in bookings:
-        reservation_id, month = int(booking["id"]), str(booking["month"])
-        quoted = int(booking["quoted_cents"])
         flags = (
             bool(
                 booking["confirmed"]
@@ -127,13 +136,47 @@ def aggregates(
         starts = parse_instant(str(booking["starts_at"]), field="starts_at")
         ends = parse_instant(str(booking["ends_at"]), field="ends_at")
         days = billable_days(starts, ends, grace=GRACE)
-        lines = lines_by_reservation.get(reservation_id, [])
-        list_shares = [rate * days for _asset_id, rate in lines]
+        lines = lines_by_reservation.get(int(booking["id"]), [])
+        prepared.append(
+            DiscountBooking(
+                reservation_id=int(booking["id"]),
+                customer_id=int(booking["customer_id"]),
+                month=str(booking["month"]),
+                quoted=int(booking["quoted_cents"]),
+                flags=flags,
+                days=days,
+                lines=lines,
+                list_shares=[rate * days for _asset_id, rate in lines],
+            )
+        )
+    return prepared
+
+
+def aggregates(
+    store: Store,
+    cohort: _CohortWindow,
+    scope_ids: set[int],
+) -> dict[str, Any]:
+    """Per-asset monthly shares in scope, plus reconciliation parts.
+    Two set-based queries; outside and line-less shares beside."""
+    start_text, end_text, segments = cohort
+    state = _cohort_state(segments, blank_month, SUM_KEYS)
+    window_reservations = 0
+    for (
+        reservation_id,
+        customer_id,
+        month,
+        quoted,
+        flags,
+        days,
+        lines,
+        list_shares,
+    ) in discount_bookings(store, start_text, end_text):
         window_reservations += 1
         add_share(state.window, sum(list_shares), quoted, days * len(lines), flags)
         if not lines:
             add_share(state.unattributed[month], 0, quoted, 0, flags)
-            state.stray_customers[month].add(int(booking["customer_id"]))
+            state.stray_customers[month].add(customer_id)
             continue
         for (asset_id, _rate), list_share, quoted_share in zip(
             lines, list_shares, allocate(quoted, list_shares), strict=True
@@ -147,7 +190,7 @@ def aggregates(
                 asset_id,
                 month,
                 rental_id=reservation_id,
-                customer_id=int(booking["customer_id"]),
+                customer_id=customer_id,
                 monthly_rental=False,
             )
     for (asset_id, month), seen in state.customers_seen.items():

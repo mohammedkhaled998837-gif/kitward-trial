@@ -16,9 +16,7 @@ trend = _series_trend_fn(
 
 
 decorate = _decorate_fn(
-    "net_cash_cents",
-    "net_cash",
-    _rates_fn("refund_rate_percent=refunds_cents/payments_cents"),
+    "net_cash_cents", "net_cash", _rates_fn("refund_rate_percent=refunds_cents/payments_cents")
 )
 
 

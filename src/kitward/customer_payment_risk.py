@@ -31,31 +31,22 @@ exact score. Judged at ``as_of``; read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
-from fractions import Fraction
 from typing import Any
 
 from kitward.customer_payment_risk_ledger import load as _load
 from kitward.customer_payment_risk_scoring import row as _row
-from kitward.customer_payment_risk_scoring import two_decimals as _two_decimals
 from kitward.customer_segments_support import aware_evaluation_instant as _evaluation_instant
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
-from kitward.errors import NotFoundError, ValidationError
+from kitward.customer_segments_support import risk_ranking as _risk_ranking
+from kitward.customer_segments_support import risk_totals as _risk_totals
+from kitward.customer_segments_support import risk_watchlist as _risk_watchlist
+from kitward.customer_segments_support import single_customer_risk as _single_customer_risk
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
-from kitward.validation import require_code
 
-Instant = datetime | str
-
-__all__ = [
-    "Instant",
-    "customer_payment_risk",
-    "payment_risk_report",
-    "payment_risk_rows",
-]
-
-_BANDS = ("critical", "high", "elevated", "watch", "low", "unrated")
+__all__ = ["Instant", "customer_payment_risk", "payment_risk_report", "payment_risk_rows"]
 
 
 def payment_risk_report(
@@ -73,72 +64,35 @@ def payment_risk_report(
     moment = _evaluation_instant(as_of)
     customers, ledgers, excluded = _load(store, moment)
     rows = [_row(row, ledgers[str(row["code"])], moment) for row in customers]
-    rated = [row for row in rows if row["_score_exact"] is not None]
-    rated.sort(
-        key=lambda r: (
-            -r["_score_exact"],
-            -max(int(r["balance_cents"]), 0),
-            str(r["customer_code"]),
-        )
+    rated, unrated, ranked = _risk_ranking(rows, lambda r: max(int(r["balance_cents"]), 0))
+    watchlist = _risk_watchlist(
+        rated,
+        "rank customer_code name contact blocked band risk_score "
+        "balance_cents oldest_age_days expected_loss_cents reasons",
     )
-    unrated = sorted(
-        (row for row in rows if row["_score_exact"] is None),
-        key=lambda r: str(r["customer_code"]),
-    )
-    ranked = rated + unrated
-    for position, row in enumerate(rated, start=1):
-        row["rank"] = position
-    for row in unrated:
-        row["rank"] = None
-
-    counts = {band: sum(1 for row in rows if row["band"] == band) for band in _BANDS}
-    scores = sorted(row["_score_exact"] for row in rated)
-    average = sum(scores, Fraction(0)) / len(scores) if scores else None
-    median = None
-    if scores:
-        middle = len(scores) // 2
-        median = scores[middle] if len(scores) % 2 else (scores[middle - 1] + scores[middle]) / 2
-    watch_keys = [
-        "rank",
-        "customer_code",
-        "name",
-        "contact",
-        "blocked",
-        "band",
-        "risk_score",
-        "balance_cents",
-        "oldest_age_days",
-        "expected_loss_cents",
-        "reasons",
-    ]
-    watchlist = [
-        {key: row[key] for key in watch_keys}
-        for row in rated
-        if row["band"] in ("critical", "high")
-    ]
     listed = ranked if cap is None else ranked[:cap]
+    totals = _risk_totals(
+        rows,
+        rated,
+        unrated,
+        excluded,
+        {
+            "gross_billed_cents": sum(int(row["gross_billed_cents"]) for row in rated),
+            "balance_owed_cents": sum(max(int(row["balance_cents"]), 0) for row in rows),
+            "overdue_cents": sum(int(row["overdue_cents"]) for row in rows),
+            "writeoff_cents": sum(int(row["writeoff_cents"]) for row in rows),
+            "expected_loss_cents": sum(int(row["expected_loss_cents"]) for row in rated),
+        },
+        watchlist,
+        "watchlist_expected_loss_cents",
+    )
     for row in ranked:
         del row["_score_exact"]
     return {
         "as_of": format_instant(moment),
         "customers": listed,
         "watchlist": watchlist,
-        "totals": {
-            "customer_count": len(rows),
-            "rated_count": len(rated),
-            "unrated_count": len(unrated),
-            "excluded_not_registered_count": excluded,
-            "band_counts": counts,
-            "average_score": _two_decimals(average) if average is not None else None,
-            "median_score": _two_decimals(median) if median is not None else None,
-            "gross_billed_cents": sum(int(row["gross_billed_cents"]) for row in rated),
-            "balance_owed_cents": sum(max(int(row["balance_cents"]), 0) for row in rows),
-            "overdue_cents": sum(int(row["overdue_cents"]) for row in rows),
-            "writeoff_cents": sum(int(row["writeoff_cents"]) for row in rows),
-            "expected_loss_cents": sum(int(row["expected_loss_cents"]) for row in rated),
-            "watchlist_count": len(watchlist),
-            "watchlist_expected_loss_cents": sum(int(e["expected_loss_cents"]) for e in watchlist),
-        },
+        "totals": totals,
     }
 
 
@@ -150,18 +104,10 @@ def customer_payment_risk(
     Unknown is ``customer_not_found``; registered after
     ``as_of`` is ``bad_time``, never an unrated customer.
     """
-    code = require_code(customer_code, field="customer code")
     moment = _evaluation_instant(as_of)
-    found = store.fetch_one("SELECT created_at FROM customers WHERE code = ?", (code,))
-    if found is None:
-        raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
-    if str(found["created_at"]) > format_instant(moment):
-        raise ValidationError(f"customer {code!r} was not registered at as_of", code="bad_time")
-    report = payment_risk_report(store, as_of=moment)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {"as_of": report["as_of"], **row}
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    return _single_customer_risk(
+        store, customer_code, moment, lambda: payment_risk_report(store, as_of=moment)
+    )
 
 
 payment_risk_rows = _customer_rows_fn(

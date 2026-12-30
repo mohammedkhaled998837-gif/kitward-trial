@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from typing import Any
 
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.trend_support import (
     UTILIZATION_SPLIT_KEYS,
     moment_fn,
     shown_percent,
     utilization_percent,
 )
-
-Instant = datetime | str
-UTC = timezone.utc
-
+from kitward.trend_support import Instant as Instant
 
 moment = moment_fn("explicit")
 

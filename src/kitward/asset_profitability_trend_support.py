@@ -8,18 +8,18 @@ volatility, streaks) for one monthly profit series.
 from __future__ import annotations
 
 import math
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.scoped_trend_support import money_series_fit
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import change_percent as change_percent
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import moment as moment
 from kitward.trend_support import month_segments as month_segments
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
-
-Instant = datetime | str
+from kitward.trend_support import trailing_streak
 
 
 def trend(months: list[dict[str, Any]]) -> dict[str, Any]:
@@ -27,28 +27,9 @@ def trend(months: list[dict[str, Any]]) -> dict[str, Any]:
     profits = [int(month["profit_cents"]) for month in months]
     count = len(profits)
     active = [m for m in months if m["charge_count"] or m["maintenance_order_count"]]
-    mean = Fraction(sum(profits), count)
-    mean_absolute = Fraction(sum(abs(profit) for profit in profits), count)
-
-    slope: Fraction | None = None
-    intercept: Fraction | None = None
-    if count >= 2:
-        mean_index = Fraction(count - 1, 2)
-        terms = ((Fraction(i) - mean_index) * (Fraction(p) - mean) for i, p in enumerate(profits))
-        numerator = sum(terms, Fraction(0))
-        denominator = sum(((Fraction(i) - mean_index) ** 2 for i in range(count)), Fraction(0))
-        slope = numerator / denominator
-        intercept = mean - slope * mean_index
-
-    if len(active) < 2 or slope is None:
-        direction = "insufficient_data"
-    elif slope > mean_absolute / 20:
-        direction = "improving"
-    elif slope < -mean_absolute / 20:
-        direction = "declining"
-    else:
-        direction = "stable"
-
+    mean, _mean_absolute, slope, intercept, direction = money_series_fit(
+        profits, len(active), up_label="improving"
+    )
     half = count // 2
     first_half = sum(profits[:half])
     second_half = sum(profits[half:])
@@ -58,17 +39,8 @@ def trend(months: list[dict[str, Any]]) -> dict[str, Any]:
     volatility = round(math.sqrt(float(variance)), 2)
     coefficient = round(volatility * 100 / float(mean), 2) if mean > 0 else None
 
-    def streak(rising: bool) -> int:
-        total = 0
-        for index in range(count - 1, 0, -1):
-            if (profits[index] > profits[index - 1]) != rising or (
-                profits[index] == profits[index - 1]
-            ):
-                break
-            total += 1
-        return total
-
-    growth_streak, decline_streak = streak(True), streak(False)
+    growth_streak = trailing_streak(profits, True)
+    decline_streak = trailing_streak(profits, False)
 
     peak = max(months, key=lambda month: int(month["profit_cents"])) if active else None
     trough = min(months, key=lambda month: int(month["profit_cents"])) if active else None

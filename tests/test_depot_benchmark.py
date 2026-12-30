@@ -8,6 +8,7 @@ import pytest
 
 from conftest import (
     START,
+    assert_validation_refusals,
     audit_count,
     insert_depot,
     insert_reservation,
@@ -15,43 +16,13 @@ from conftest import (
     seed_fleet,
     stamp,
 )
+from conftest import dated_charge_row as _charge
+from conftest import depot_rental_row as _rental
 from kitward import customer_surveys, depot_benchmark, depot_performance
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 END = START + timedelta(days=7)
-
-
-def _rental(
-    store: Store,
-    reservation_id: int,
-    *,
-    due_days: float,
-    returned_days: float | None,
-) -> int:
-    status = "returned" if returned_days is not None else "out"
-    returned = stamp(START + timedelta(days=returned_days)) if returned_days else None
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            stamp(START),
-            stamp(START + timedelta(days=due_days)),
-            returned,
-            status,
-            stamp(START),
-        ),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def _charge(store: Store, rental_id: int, kind: str, cents: int, *, days: float) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, ?, ?, '', ?)",
-        (rental_id, kind, cents, stamp(START + timedelta(days=days))),
-    )
 
 
 @pytest.fixture()
@@ -308,10 +279,7 @@ def test_negative_fleet_profit_uses_sign_band(store: Store) -> None:
     assert by_code["NORTH"]["profit_per_asset_cents"] == -500.0
     assert by_code["NORTH"]["profit_per_asset_index"] is None
     assert by_code["NORTH"]["components"]["profitability"]["points"] == 0.0
-    assert by_code["NORTH"]["reasons"] == [
-        "loss_making",
-        "above_benchmark_utilization",
-    ]
+    assert by_code["NORTH"]["reasons"] == ["loss_making", "above_benchmark_utilization"]
     assert by_code["SOUTH"]["components"]["profitability"]["points"] == 17.5
     # NORTH still leads on utilization and reliability despite the loss:
     # (35 + 0 + 20) / 90 renormalised, against SOUTH's 17.5 / 70.
@@ -341,14 +309,18 @@ def test_read_only_offset_equivalence_and_rows(world: Store) -> None:
 
 def test_validation_matrix(store: Store) -> None:
     seed_fleet(store)
-    with raises_code(ValidationError, "bad_window"):
-        depot_benchmark.depot_benchmark(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_benchmark.depot_benchmark(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        depot_benchmark.depot_benchmark(store, START.replace(microsecond=1), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_benchmark.depot_benchmark(store, START.replace(tzinfo=None), END)
+    assert_validation_refusals(
+        ("bad_window", lambda: depot_benchmark.depot_benchmark(store, END, START)),
+        ("bad_window", lambda: depot_benchmark.depot_benchmark(store, START, START)),
+        (
+            "bad_time",
+            lambda: depot_benchmark.depot_benchmark(store, START.replace(microsecond=1), END),
+        ),
+        (
+            "bad_time",
+            lambda: depot_benchmark.depot_benchmark(store, START.replace(tzinfo=None), END),
+        ),
+    )
     for bad_limit in (0, -1, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             depot_benchmark.depot_benchmark(store, START, END, limit=bad_limit)  # type: ignore[arg-type]

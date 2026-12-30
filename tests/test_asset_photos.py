@@ -2,50 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import pytest
 
-from conftest import insert_reservation, raises_code, seed_fleet
+from conftest import UTC, audit_count, raises_code, seed_fleet, unchanged
+from conftest import photo_rental_row as make_rental
 from kitward import asset_photos
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 CHECKOUT = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
 RETURN = datetime(2026, 2, 4, 9, 0, tzinfo=UTC)
-
-
-def make_rental(
-    store: Store,
-    customer_id: int,
-    asset_ids: list[int],
-    *,
-    status: str = "returned",
-    returned_at: str | None = "2026-02-04T09:00:00Z",
-) -> int:
-    reservation_id = insert_reservation(
-        store,
-        customer_id,
-        [(asset_id, 10_000) for asset_id in asset_ids],
-        starts_at="2026-02-02T09:00:00Z",
-        ends_at="2026-02-04T09:00:00Z",
-        quoted_cents=20_000,
-    )
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-        "'2026-02-04T09:00:00Z', ?, ?, '2026-02-02T09:00:00Z')",
-        (reservation_id, returned_at, status),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 @pytest.fixture()
@@ -72,40 +41,16 @@ def world(store: Store) -> dict[str, Any]:
         note="front panel",
     )
     asset_photos.register_photo(
-        store,
-        "sam",
-        "GEN-1",
-        "photos/gen1-out-side.jpg",
-        "checkout",
-        CHECKOUT,
-        rental_id=complete,
+        store, "sam", "GEN-1", "photos/gen1-out-side.jpg", "checkout", CHECKOUT, rental_id=complete
     )
     asset_photos.register_photo(
-        store,
-        "jo",
-        "GEN-1",
-        "photos/gen1-back.jpg",
-        "return",
-        RETURN,
-        rental_id=complete,
+        store, "jo", "GEN-1", "photos/gen1-back.jpg", "return", RETURN, rental_id=complete
     )
     asset_photos.register_photo(
-        store,
-        "sam",
-        "DRILL-1",
-        "photos/drill-out.jpg",
-        "checkout",
-        CHECKOUT,
-        rental_id=complete,
+        store, "sam", "DRILL-1", "photos/drill-out.jpg", "checkout", CHECKOUT, rental_id=complete
     )
     asset_photos.register_photo(
-        store,
-        "sam",
-        "SAW-1",
-        "photos/saw-out.jpg",
-        "checkout",
-        CHECKOUT,
-        rental_id=out,
+        store, "sam", "SAW-1", "photos/saw-out.jpg", "checkout", CHECKOUT, rental_id=out
     )
     asset_photos.register_photo(
         store,
@@ -220,8 +165,7 @@ def test_list_filters(store: Store, world: dict[str, Any]) -> None:
 def test_duplicate_reference_refused_but_angles_allowed(
     store: Store, world: dict[str, Any]
 ) -> None:
-    before = audit_count(store)
-    with raises_code(ConflictError, "duplicate_photo"):
+    with unchanged(store, audit_count), raises_code(ConflictError, "duplicate_photo"):
         asset_photos.register_photo(
             store,
             "sam",
@@ -231,7 +175,6 @@ def test_duplicate_reference_refused_but_angles_allowed(
             CHECKOUT,
             rental_id=world["complete"],
         )
-    assert audit_count(store) == before
     # Same reference under another kind is a different record.
     photo = asset_photos.register_photo(
         store,
@@ -246,74 +189,66 @@ def test_duplicate_reference_refused_but_angles_allowed(
 
 
 def test_rental_link_rules(store: Store, world: dict[str, Any]) -> None:
-    before = audit_count(store)
-    with raises_code(ValidationError, "rental_required"):
-        asset_photos.register_photo(store, "sam", "GEN-1", "photos/x.jpg", "checkout", CHECKOUT)
-    with raises_code(ValidationError, "rental_required"):
-        asset_photos.register_photo(store, "sam", "GEN-1", "photos/x.jpg", "return", RETURN)
-    with raises_code(NotFoundError, "rental_not_found"):
-        asset_photos.register_photo(
-            store, "sam", "GEN-1", "photos/x.jpg", "checkout", CHECKOUT, rental_id=999
-        )
-    with raises_code(ValidationError, "asset_not_on_rental"):
-        asset_photos.register_photo(
-            store,
-            "sam",
-            "SAW-1",
-            "photos/x.jpg",
-            "checkout",
-            CHECKOUT,
-            rental_id=world["complete"],
-        )
-    with raises_code(ValidationError, "bad_int"):
-        asset_photos.register_photo(
-            store,
-            "sam",
-            "GEN-1",
-            "photos/x.jpg",
-            "checkout",
-            CHECKOUT,
-            rental_id=10**30,
-        )
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        with raises_code(ValidationError, "rental_required"):
+            asset_photos.register_photo(store, "sam", "GEN-1", "photos/x.jpg", "checkout", CHECKOUT)
+        with raises_code(ValidationError, "rental_required"):
+            asset_photos.register_photo(store, "sam", "GEN-1", "photos/x.jpg", "return", RETURN)
+        with raises_code(NotFoundError, "rental_not_found"):
+            asset_photos.register_photo(
+                store, "sam", "GEN-1", "photos/x.jpg", "checkout", CHECKOUT, rental_id=999
+            )
+        with raises_code(ValidationError, "asset_not_on_rental"):
+            asset_photos.register_photo(
+                store,
+                "sam",
+                "SAW-1",
+                "photos/x.jpg",
+                "checkout",
+                CHECKOUT,
+                rental_id=world["complete"],
+            )
+        with raises_code(ValidationError, "bad_int"):
+            asset_photos.register_photo(
+                store, "sam", "GEN-1", "photos/x.jpg", "checkout", CHECKOUT, rental_id=10**30
+            )
 
 
 def test_timing_rules(store: Store, world: dict[str, Any]) -> None:
-    before = audit_count(store)
-    # Return photo while the rental is still out.
-    with raises_code(StateError, "rental_not_returned"):
-        asset_photos.register_photo(
-            store,
-            "sam",
-            "SAW-1",
-            "photos/saw-back.jpg",
-            "return",
-            RETURN,
-            rental_id=world["out"],
-        )
-    # Return photo taken before the return stamp.
-    with raises_code(ValidationError, "bad_time"):
-        asset_photos.register_photo(
-            store,
-            "sam",
-            "GEN-2",
-            "photos/gen2-early.jpg",
-            "return",
-            datetime(2026, 2, 4, 8, 59, 59, tzinfo=UTC),
-            rental_id=world["bare"],
-        )
-    # Checkout photo taken after the asset came back.
-    with raises_code(ValidationError, "bad_time"):
-        asset_photos.register_photo(
-            store,
-            "sam",
-            "GEN-2",
-            "photos/gen2-late.jpg",
-            "checkout",
-            datetime(2026, 2, 4, 9, 0, 1, tzinfo=UTC),
-            rental_id=world["bare"],
-        )
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        # Return photo while the rental is still out.
+        with raises_code(StateError, "rental_not_returned"):
+            asset_photos.register_photo(
+                store,
+                "sam",
+                "SAW-1",
+                "photos/saw-back.jpg",
+                "return",
+                RETURN,
+                rental_id=world["out"],
+            )
+        # Return photo taken before the return stamp.
+        with raises_code(ValidationError, "bad_time"):
+            asset_photos.register_photo(
+                store,
+                "sam",
+                "GEN-2",
+                "photos/gen2-early.jpg",
+                "return",
+                datetime(2026, 2, 4, 8, 59, 59, tzinfo=UTC),
+                rental_id=world["bare"],
+            )
+        # Checkout photo taken after the asset came back.
+        with raises_code(ValidationError, "bad_time"):
+            asset_photos.register_photo(
+                store,
+                "sam",
+                "GEN-2",
+                "photos/gen2-late.jpg",
+                "checkout",
+                datetime(2026, 2, 4, 9, 0, 1, tzinfo=UTC),
+                rental_id=world["bare"],
+            )
     # Boundaries: checkout at the return instant and return at the
     # return instant are both accepted; preparation photos may predate
     # the checkout stamp.
@@ -327,48 +262,41 @@ def test_timing_rules(store: Store, world: dict[str, Any]) -> None:
         rental_id=world["bare"],
     )
     asset_photos.register_photo(
-        store,
-        "sam",
-        "GEN-2",
-        "photos/gen2-back.jpg",
-        "return",
-        RETURN,
-        rental_id=world["bare"],
+        store, "sam", "GEN-2", "photos/gen2-back.jpg", "return", RETURN, rental_id=world["bare"]
     )
     report = asset_photos.missing_pairs(store, world["bare"])
     assert report["complete_rentals"] == 1
 
 
 def test_bad_input_matrix_writes_nothing(store: Store, world: dict[str, Any]) -> None:
-    before = audit_count(store)
-    cases: list[tuple[dict[str, Any], type[Exception], str]] = [
-        ({"actor": " "}, ValidationError, "blank"),
-        ({"asset_code": "NOPE-1"}, NotFoundError, "asset_not_found"),
-        ({"asset_code": "bad code!"}, ValidationError, "bad_code"),
-        ({"reference": " "}, ValidationError, "blank"),
-        ({"reference": "x" * 501}, ValidationError, "too_long"),
-        ({"kind": "delivery"}, ValidationError, "bad_choice"),
-        ({"at": datetime(2026, 2, 2, 9, 0)}, ValidationError, "bad_time"),
-        (
-            {"at": datetime(2026, 2, 2, 9, 0, 0, 500000, tzinfo=UTC)},
-            ValidationError,
-            "bad_time",
-        ),
-        ({"at": "not a time"}, ValidationError, "bad_time"),
-        ({"note": "x" * 501}, ValidationError, "too_long"),
-    ]
-    for overrides, error, code in cases:
-        kwargs: dict[str, Any] = {
-            "actor": "sam",
-            "asset_code": "GEN-1",
-            "reference": "photos/new.jpg",
-            "kind": "inspection",
-            "at": CHECKOUT,
-        }
-        kwargs.update(overrides)
-        with raises_code(error, code):
-            asset_photos.register_photo(store, **kwargs)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        cases: list[tuple[dict[str, Any], type[Exception], str]] = [
+            ({"actor": " "}, ValidationError, "blank"),
+            ({"asset_code": "NOPE-1"}, NotFoundError, "asset_not_found"),
+            ({"asset_code": "bad code!"}, ValidationError, "bad_code"),
+            ({"reference": " "}, ValidationError, "blank"),
+            ({"reference": "x" * 501}, ValidationError, "too_long"),
+            ({"kind": "delivery"}, ValidationError, "bad_choice"),
+            ({"at": datetime(2026, 2, 2, 9, 0)}, ValidationError, "bad_time"),
+            (
+                {"at": datetime(2026, 2, 2, 9, 0, 0, 500000, tzinfo=UTC)},
+                ValidationError,
+                "bad_time",
+            ),
+            ({"at": "not a time"}, ValidationError, "bad_time"),
+            ({"note": "x" * 501}, ValidationError, "too_long"),
+        ]
+        for overrides, error, code in cases:
+            kwargs: dict[str, Any] = {
+                "actor": "sam",
+                "asset_code": "GEN-1",
+                "reference": "photos/new.jpg",
+                "kind": "inspection",
+                "at": CHECKOUT,
+            }
+            kwargs.update(overrides)
+            with raises_code(error, code):
+                asset_photos.register_photo(store, **kwargs)
 
 
 def test_corrupt_marker_satisfies_nothing(store: Store, world: dict[str, Any]) -> None:
@@ -391,10 +319,9 @@ def test_corrupt_marker_satisfies_nothing(store: Store, world: dict[str, Any]) -
 
 
 def test_reads_write_nothing(store: Store, world: dict[str, Any]) -> None:
-    before = audit_count(store)
-    asset_photos.list_photos(store)
-    asset_photos.missing_pairs(store)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        asset_photos.list_photos(store)
+        asset_photos.missing_pairs(store)
 
 
 def test_empty_store(store: Store) -> None:

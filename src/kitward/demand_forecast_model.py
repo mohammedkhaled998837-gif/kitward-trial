@@ -19,11 +19,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from fractions import Fraction
 
-from kitward.errors import ValidationError
+from kitward.timeparse import WEEKDAY_NAMES as WEEKDAY_NAMES
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant
 from kitward.trend_support import rounded_places as _rounded_places
-
-Instant = datetime | str
+from kitward.validation import bounded_check
 
 
 def rounded(value: Fraction, places: str = "0.0001") -> float:
@@ -32,16 +32,6 @@ def rounded(value: Fraction, places: str = "0.0001") -> float:
 
 
 DAY = timedelta(days=1)
-SECONDS_PER_DAY = 86_400
-WEEKDAY_NAMES = (
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-)
 
 
 def moment(value: Instant, *, field: str) -> datetime:
@@ -52,11 +42,7 @@ def moment(value: Instant, *, field: str) -> datetime:
     return aware_instant(value, field=field, fractional="refuse_short_offset")
 
 
-def checked(value: int, *, field: str, low: int, high: int) -> int:
-    """A bounded whole number; absurd values refused without rendering."""
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValidationError(f"{field} must be a whole number {low} to {high}", code="bad_int")
-    return value
+checked = bounded_check("{field} must be a whole number {low} to {high}")
 
 
 def percent(part: Fraction, total: Fraction) -> float | None:
@@ -97,11 +83,7 @@ def fit(
 
 
 def forecast_days(
-    effects: list[Fraction],
-    level: Fraction,
-    trend: Fraction,
-    first_day: datetime,
-    horizon: int,
+    effects: list[Fraction], level: Fraction, trend: Fraction, first_day: datetime, horizon: int
 ) -> list[Fraction]:
     """Floored daily forecasts for ``horizon`` days from ``first_day``."""
     return [

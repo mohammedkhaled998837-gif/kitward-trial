@@ -11,6 +11,7 @@ scope plus unattributed plus out-of-scope equals every charge in the window.
 
 from __future__ import annotations
 
+from kitward.asset_report_support import CHARGE_KINDS as KINDS
 from kitward.trend_support import add_revenue_share as add_share
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import charge_aggregates_fn as _aggregates_fn
@@ -18,7 +19,6 @@ from kitward.trend_support import split_share as split
 
 __all__ = ["KINDS", "SUM_KEYS", "add_share", "aggregates", "blank_month", "split"]
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 SUM_KEYS = ("gross_revenue_cents", "credits_cents", "net_revenue_cents", "charge_count")
 
 

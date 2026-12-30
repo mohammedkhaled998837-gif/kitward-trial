@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_SHARE_SQL, LINE_POSITIONS_CTE
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.errors import NotFoundError
 from kitward.store import Store
@@ -94,30 +95,17 @@ def _meter_hours(store: Store, start_text: str, end_text: str) -> dict[int, dict
 def _rental_revenue(store: Store, start_text: str, end_text: str) -> dict[int, dict[str, int]]:
     """Window rental charges split across lines, remainder to first code."""
     rows = store.fetch_all(
-        """
-        WITH line_positions AS (
-            SELECT rl.reservation_id AS reservation_id,
-                   rl.asset_id AS asset_id,
-                   COUNT(*) OVER (PARTITION BY rl.reservation_id) AS line_count,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY rl.reservation_id ORDER BY a.code
-                   ) AS position
-            FROM reservation_lines rl
-            JOIN assets a ON a.id = rl.asset_id
-        )
+        f"""
+        {LINE_POSITIONS_CTE}
         SELECT lp.asset_id AS asset_id,
                COUNT(DISTINCT rt.id) AS rental_count,
-               SUM(c.amount_cents / lp.line_count
-                   + CASE WHEN lp.position = 1
-                          THEN c.amount_cents
-                               - (c.amount_cents / lp.line_count) * lp.line_count
-                          ELSE 0 END) AS revenue_cents
+               SUM({CHARGE_SHARE_SQL}) AS revenue_cents
         FROM charges c
         JOIN rentals rt ON rt.id = c.rental_id
         JOIN line_positions lp ON lp.reservation_id = rt.reservation_id
         WHERE c.kind = 'rental' AND c.created_at >= ? AND c.created_at < ?
         GROUP BY lp.asset_id
-        """,
+        """,  # noqa: S608 -- fixed CTE/share constants, values bound
         (start_text, end_text),
     )
     return {

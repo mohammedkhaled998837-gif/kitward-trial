@@ -32,7 +32,6 @@ and counted. Read-only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from kitward import markers
@@ -45,20 +44,14 @@ from kitward.service_compliance_judging import STATE_RANK as _STATE_RANK
 from kitward.service_compliance_judging import plan_entry as _plan_entry
 from kitward.service_compliance_rollup import rollup as _rollup
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 _MAX_LIMIT = 1000
 _MAX_GRACE_DAYS = 365
 
-__all__ = [
-    "Instant",
-    "asset_service_compliance",
-    "compliance_rows",
-    "service_compliance_report",
-]
+__all__ = ["Instant", "asset_service_compliance", "compliance_rows", "service_compliance_report"]
 
 
 _evaluation_instant = markers.evaluation_instant
@@ -171,11 +164,7 @@ def service_compliance_report(
 
 
 def asset_service_compliance(
-    store: Store,
-    asset_code: str,
-    *,
-    as_of: Instant | None = None,
-    grace_days: int = 0,
+    store: Store, asset_code: str, *, as_of: Instant | None = None, grace_days: int = 0
 ) -> dict[str, Any]:
     """One asset's compliance card; unknown code ``asset_not_found``,
     not yet in service ``bad_time``, never a compliant reading."""

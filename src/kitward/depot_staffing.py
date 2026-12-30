@@ -33,8 +33,9 @@ from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
-from kitward.depot_staffing_demand import DEFAULT_HANDLING_MINUTES, SECONDS_PER_DAY, Instant
-from kitward.depot_staffing_demand import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.depot_efficiency_support import depot_report_rows as _depot_report_rows
+from kitward.depot_staffing_demand import DEFAULT_HANDLING_MINUTES, Instant
 from kitward.depot_staffing_demand import WEEKDAYS as _WEEKDAYS
 from kitward.depot_staffing_demand import Demand as _Demand
 from kitward.depot_staffing_demand import checked_int as _checked_int
@@ -49,6 +50,8 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.trend_support import fraction_percent as _fraction_percent
 from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import require_code
 
@@ -116,7 +119,7 @@ def staffing_report(
     ]
     fleet_demand = fleet.demand_minutes(handling)
     for row in rows:
-        row["demand_share_percent"] = _percent(Fraction(int(row["demand_minutes"])), fleet_demand)
+        row["demand_share_percent"] = _percent(int(row["demand_minutes"]), fleet_demand)
 
     def rank_key(r: dict[str, Any]) -> tuple[int, Fraction, str]:
         utilisation = r["utilisation_percent"]
@@ -177,7 +180,9 @@ def staffing_report(
         "total_staff": sum(int(r["staff"]) for r in known),
         "known_staff_demand_minutes": known_demand,
         "known_staff_capacity_minutes": _two_decimals(known_capacity),
-        "known_staff_utilisation_percent": _percent(Fraction(known_demand), known_capacity),
+        "known_staff_utilisation_percent": _fraction_percent(
+            Fraction(known_demand), known_capacity
+        ),
         "shortfall_staff": sum(int(r["shortfall_staff"] or 0) for r in known),
         "unstaffed_depots": sum(1 for r in rows if r["band"] == "unstaffed"),
         "overloaded_depots": sum(1 for r in rows if r["band"] == "overloaded"),
@@ -197,7 +202,7 @@ def staffing_report(
             "weekday": _WEEKDAYS[index],
             "occurrences": occurrences[index],
             "demand_minutes": fleet.by_weekday[index],
-            "demand_share_percent": _percent(Fraction(fleet.by_weekday[index]), fleet_demand),
+            "demand_share_percent": _percent(fleet.by_weekday[index], fleet_demand),
             "average_demand_minutes": (
                 _two_decimals(Fraction(fleet.by_weekday[index], occurrences[index]))
                 if occurrences[index] > 0
@@ -249,14 +254,4 @@ def depot_staffing(
 
 def staffing_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten to one scalar row per depot; reasons join into one cell."""
-    depots = report.get("depots")
-    if not isinstance(depots, list) or not all(
-        isinstance(row, Mapping) and "depot_code" in row and "reasons" in row for row in depots
-    ):
-        raise ValidationError("staffing_rows needs a staffing_report result", code="bad_report")
-    rows: list[dict[str, Any]] = []
-    for row in depots:
-        flat = dict(row)
-        flat["reasons"] = ";".join(str(reason) for reason in flat.pop("reasons"))
-        rows.append(flat)
-    return rows
+    return _depot_report_rows(report, "staffing_rows needs a staffing_report result")

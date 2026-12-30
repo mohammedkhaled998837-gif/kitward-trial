@@ -2,18 +2,16 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import timedelta
 from fractions import Fraction; from typing import Any; import pytest
 from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_charge, insert_customer, insert_depot,
-    insert_maintenance_order, insert_payment, insert_reservation, insert_returned_rental, raises_code, run_cli_json, seed_cli)
+    insert_maintenance_order, insert_payment, insert_reservation, insert_returned_rental, raises_code, run_cli_json, seed_cli,
+    fraction_2dp_or_none as present, stamp,
+    md_h as D, percent_2dp as pct,
+    merged_seconds as merged,
+)
 from kitward import category_profitability as cp; from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def present(fr):
-    if fr is None: return None
-    s = fr * 100; whole = (2 * abs(s.numerator) + s.denominator) // (2 * s.denominator); return (-whole if s < 0 else whole) / 100  # half away, 2dp
-def pct(part, total): return present(Fraction(part * 100, total)) if total > 0 else None
+KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 def rhu(fr): return (2 * fr.numerator + fr.denominator) // (2 * fr.denominator)  # non-negative here
 def band(net, profit):
     if net <= 0: return "no_revenue"
@@ -49,12 +47,6 @@ def world(store: Store) -> Store:
     for asset, starts, ends, status, cost in MAINT: insert_maintenance_order(store, ids[asset], stamp(starts), status, cost, ends_at=stamp(ends))
     for kind, amount, at in PAYMENTS: insert_payment(store, customer, 1, kind, amount, stamp(at))
     return store
-def merged(intervals):
-    total, cur = 0, None
-    for starts, ends in sorted(intervals):
-        if cur is None or starts > cur[1]: total += int((cur[1] - cur[0]).total_seconds()) if cur else 0; cur = [starts, ends]
-        elif ends > cur[1]: cur[1] = ends
-    return total + (int((cur[1] - cur[0]).total_seconds()) if cur else 0)
 def fresh(): return {"gross": 0, "credits": 0, "net": 0, "charges": set(), "rentals": set(), "kinds": dict.fromkeys(KINDS, 0),
     "assets": 0, "capital": 0, "exposure": 0, "depr": Fraction(0), "weighted": Fraction(0), "maint": 0, "orders": 0, "booked": {}, "down": {}}
 def model(start, end, life=10, limit=None):
@@ -174,13 +166,12 @@ def test_boundaries_validation_rows_single(world: Store, tmp_path: Any) -> None:
     for life in (1, 50): assert cp.category_profitability_report(world, start, end, life_years=life) == model(start, end, life)
     for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, 7, b"2026-02-01T09:00:00Z", start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz())):
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: cp.category_profitability_report(world, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
+            with raises_code(ValidationError, "bad_time", short=True): cp.category_profitability_report(world, *args)  # type: ignore[arg-type]
     for code, error, err_code in (("NOPE", NotFoundError, "category_not_found"), ("power", NotFoundError, "category_not_found"), ("not a code", ValidationError, "bad_code"), ("", ValidationError, "blank")):
         with raises_code(error, err_code): cp.category_profitability(world, code, start, end)
     with raises_code(NotFoundError, "category_not_found"): cp.category_profitability(world, "unattributed", D(6, 1, 0), D(7, 1, 0))
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys, category=("POWER", "Power"), assets=(("GEN-1", "Generator", "100.00", "500.00", "36500.00"),)); opened = Store.open(db)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys, category=("POWER", "Power"), assets=(("GEN-1", "Generator", "100.00", "500.00", "36500.00"),)); opened = Store.open(db)
     insert_returned_rental(opened, 1, 1, [1], checked_out_at=stamp(D(2, 2)), due_at=stamp(D(2, 9)), deposit_held_cents=0)
     insert_returned_rental(opened, 2, 1, [], checked_out_at=stamp(D(2, 10)), due_at=stamp(D(2, 11)), deposit_held_cents=0)
     insert_charge(opened, 1, "rental", 30001, stamp(D(2, 2))); insert_charge(opened, 2, "other", 777, stamp(D(2, 10)))

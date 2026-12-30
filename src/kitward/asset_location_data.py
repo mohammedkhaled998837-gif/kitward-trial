@@ -52,9 +52,4 @@ def _load(store: Store, asset_code: str) -> dict[str, Any]:
         "ORDER BY COALESCE(d.completed_at, d.scheduled_at), d.id",
         (asset_id,),
     )
-    return {
-        "asset": asset,
-        "rentals": rentals,
-        "transfers": transfers,
-        "deliveries": deliveries,
-    }
+    return {"asset": asset, "rentals": rentals, "transfers": transfers, "deliveries": deliveries}

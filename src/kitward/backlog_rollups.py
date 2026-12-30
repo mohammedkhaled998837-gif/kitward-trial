@@ -26,11 +26,7 @@ def _rollup(entries: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
         row["overdue_count"] += (
             1
             if entry["overdue_seconds"]
-            or entry["state"]
-            in (
-                "scheduled_overdue",
-                "in_progress_overrun",
-            )
+            or entry["state"] in ("scheduled_overdue", "in_progress_overrun")
             else 0
         )
         row["planned_cost_cents"] += int(entry["planned_cost_cents"])

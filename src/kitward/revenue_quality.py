@@ -49,13 +49,12 @@ code is refused. Money is exact integer cents throughout.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import timezone
 from fractions import Fraction
 from typing import Any
 
 from kitward import markers
 from kitward.errors import NotFoundError, ValidationError
-from kitward.revenue_quality_cohort import KINDS as _KINDS
+from kitward.ledger_rows import CHARGE_KINDS as _KINDS
 from kitward.revenue_quality_cohort import load_cohort
 from kitward.revenue_quality_support import Instant
 from kitward.revenue_quality_support import band as _band
@@ -66,18 +65,12 @@ from kitward.revenue_quality_support import months as _months
 from kitward.revenue_quality_support import percent as _percent
 from kitward.revenue_quality_support import rounded as _rounded
 from kitward.store import Store
+from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import report_rows, require_window_cap
 from kitward.validation import require_code
 
-UTC = timezone.utc
-
-__all__ = [
-    "Instant",
-    "customer_revenue_quality",
-    "revenue_quality_report",
-    "revenue_quality_rows",
-]
+__all__ = ["Instant", "customer_revenue_quality", "revenue_quality_report", "revenue_quality_rows"]
 
 
 def revenue_quality_report(
@@ -302,10 +295,9 @@ def revenue_quality_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     :func:`revenue_quality_report`, so a hand-built dict cannot be
     rendered as if it were measured.
     """
-    customers = report.get("customers") if isinstance(report, Mapping) else None
-    if not isinstance(customers, list) or not all(
-        isinstance(row, Mapping) and "customer_code" in row and "net_cents" in row
-        for row in customers
-    ):
-        raise ValidationError("report did not come from revenue_quality_report", code="bad_report")
-    return [dict(row) for row in customers]
+    return report_rows(
+        report,
+        "customers",
+        "report did not come from revenue_quality_report",
+        ("customer_code", "net_cents"),
+    )

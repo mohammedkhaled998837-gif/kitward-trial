@@ -18,7 +18,7 @@ from typing import Any
 from kitward import damage_waiver, selection
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-from kitward.validation import require_code
+from kitward.validation import checked_codes as _checked_codes
 
 RESERVATION_STATUSES = ("draft", "confirmed", "cancelled", "fulfilled", "expired")
 
@@ -98,21 +98,14 @@ def checked_window(starts_at: datetime, ends_at: datetime) -> tuple[str, str]:
 
 
 def checked_codes(codes: Sequence[str] | None, *, field: str) -> list[str]:
-    """Validate a code sequence; a bare string is one code, not many.
-
-    The size cap is checked before any code is validated, so an
-    oversized selection is refused without scanning all of it first.
-    """
-    if codes is None:
-        return []
-    if isinstance(codes, (str, bytes)) or not isinstance(codes, Sequence):
-        raise ValidationError(f"{field} selection must be a list of codes", code="bad_code")
-    if len(codes) > MAX_SELECTION:
-        raise ValidationError(
-            f"a reservation names at most {MAX_SELECTION} assets and kits",
-            code="selection_too_large",
-        )
-    return [require_code(code, field=field) for code in codes]
+    """Validate a code sequence; a bare string is one code, not many."""
+    return _checked_codes(
+        codes,
+        field=field,
+        wording="selection must be a list of codes",
+        cap=MAX_SELECTION,
+        cap_wording=f"a reservation names at most {MAX_SELECTION} assets and kits",
+    )
 
 
 def checked_reservation_id(reservation_id: int) -> int:

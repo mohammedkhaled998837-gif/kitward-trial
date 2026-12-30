@@ -3,18 +3,15 @@
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
 import math; import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot, insert_charge, raises_code, run_cli_json, seed_cli)
+from fractions import Fraction; import pytest
+from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_charge, raises_code, run_cli_json, UTC,
+    fraction_2dp_or_none as present, stamp,
+    md_h as D,
+    merged_seconds as merged,
+    unchanged, percent_2dp as share, growth_percent_2dp as growth_pct, seed_depot_cli_hires,
+)
 from kitward import depot_growth as growth
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def present(fr):
-    if fr is None: return None
-    s = fr * 100; whole = (2 * abs(s.numerator) + s.denominator) // (2 * s.denominator); return (-whole if s < 0 else whole) / 100
-def growth_pct(cur, prior): return present(Fraction((cur - prior) * 100, prior)) if prior > 0 else None
-def share(part, whole): return present(Fraction(part * 100, whole)) if whole > 0 else None
 def band(cur, prior):
     if prior == 0 and cur == 0: return "dormant"
     if prior <= 0 and cur > 0: return "new"
@@ -64,15 +61,6 @@ def seed(store):
         for lines, starts, ends, status in EXTRA: reservation(lines, 0, starts, ends, status)
     for rental, amount, at in CHARGES: insert_charge(store, rentals[rental], "rental", amount, stamp(at))
     return store
-def merged(intervals):
-    total = 0; current = None
-    for lo, hi in sorted(intervals):
-        if current is None or lo > current[1]:
-            if current: total += int((current[1] - current[0]).total_seconds())
-            current = [lo, hi]
-        else: current[1] = max(current[1], hi)
-    if current: total += int((current[1] - current[0]).total_seconds())
-    return total
 def model(start, end, limit=None):
     prior_start = start - (end - start); bounds = [(prior_start, start), (start, end)]
     days = Fraction(int((end - start).total_seconds()), 86400)
@@ -158,28 +146,29 @@ def model(start, end, limit=None):
         "by_month": [{"month": name, "gross_cents": v[0], "credits_cents": v[1], "net_cents": v[0] - v[1], "charge_count": v[2]}
             for name, v in sorted(months.items())]}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20260214)
-    fixed = [(D(2, 1), D(3, 1)), (D(3, 1), D(3, 29)), (D(1, 1), D(4, 1)), (D(4, 1), D(5, 20)), (D(6, 1), D(6, 8)),
-        (D(12, 15, y=2025), D(1, 15)), (D(2, 2), D(2, 3)), (D(1, 1), D(1, 1, y=2027))]
-    cases = [(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, None, 2, None, 1000, None, None), strict=True)]
-    for _ in range(160):
-        start = D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))
-        cases.append((start, start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
-            rng.choice((None, 1, 2, 3, 1000))))
-    bands: set[str] = set(); reasons: set[str] = set()
-    cnt = dict.fromkeys(("truncated", "annualised", "share_none", "unattributed", "negative_net", "fleet_growing", "empty_months"), 0)
-    for start, end, limit in cases:
-        expected = model(start, end, limit)
-        assert growth.growth_report(store, start, end, limit=limit) == expected
-        bands.update(e["band"] for e in expected["depots"]); reasons.update(x for e in expected["depots"] for x in e["reasons"])
-        cnt["truncated"] += limit is not None and limit < len(DEPOTS)
-        cnt["annualised"] += expected["totals"]["annualised_growth_percent"] is not None
-        cnt["share_none"] += any(e["revenue_share_percent"] is None for e in expected["depots"])
-        cnt["unattributed"] += expected["totals"]["unattributed_net_cents"] != 0 or expected["totals"]["prior_unattributed_net_cents"] != 0
-        cnt["negative_net"] += any(e["net_cents"] < 0 for e in expected["depots"])
-        cnt["fleet_growing"] += any(e["fleet_change"] > 0 for e in expected["depots"])
-        cnt["empty_months"] += any(m["charge_count"] == 0 for m in expected["by_month"])
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260214)
+        fixed = [(D(2, 1), D(3, 1)), (D(3, 1), D(3, 29)), (D(1, 1), D(4, 1)), (D(4, 1), D(5, 20)), (D(6, 1), D(6, 8)),
+            (D(12, 15, y=2025), D(1, 15)), (D(2, 2), D(2, 3)), (D(1, 1), D(1, 1, y=2027))]
+        cases = [(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, None, 2, None, 1000, None, None), strict=True)]
+        for _ in range(160):
+            start = D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))
+            cases.append((start, start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
+                rng.choice((None, 1, 2, 3, 1000))))
+        bands: set[str] = set(); reasons: set[str] = set()
+        cnt = dict.fromkeys(("truncated", "annualised", "share_none", "unattributed", "negative_net", "fleet_growing", "empty_months"), 0)
+        for start, end, limit in cases:
+            expected = model(start, end, limit)
+            assert growth.growth_report(store, start, end, limit=limit) == expected
+            bands.update(e["band"] for e in expected["depots"]); reasons.update(x for e in expected["depots"] for x in e["reasons"])
+            cnt["truncated"] += limit is not None and limit < len(DEPOTS)
+            cnt["annualised"] += expected["totals"]["annualised_growth_percent"] is not None
+            cnt["share_none"] += any(e["revenue_share_percent"] is None for e in expected["depots"])
+            cnt["unattributed"] += expected["totals"]["unattributed_net_cents"] != 0 or expected["totals"]["prior_unattributed_net_cents"] != 0
+            cnt["negative_net"] += any(e["net_cents"] < 0 for e in expected["depots"])
+            cnt["fleet_growing"] += any(e["fleet_change"] > 0 for e in expected["depots"])
+            cnt["empty_months"] += any(m["charge_count"] == 0 for m in expected["by_month"])
     assert {"surging", "growing", "steady", "shrinking", "collapsing", "new", "negative", "dormant"} <= bands, bands
     assert {"inactive", "no_fleet", "new_revenue", "revenue_declining", "fleet_growing", "no_bookings"} <= reasons, reasons; assert all(value >= 3 for value in cnt.values()), cnt
 def test_boundaries_validation_rows_single(store: Store) -> None:
@@ -205,9 +194,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             "starts_at": stamp(start), "ends_at": stamp(end), "prior_starts_at": expected["prior_starts_at"],
             "depot": entry, "totals": expected["totals"]}
     # Precedence: limit, then starts, then ends, then window order.
-    with raises_code(ValidationError, "bad_int"): growth.growth_report(store, "junk", end, limit=0)
-    with raises_code(ValidationError, "bad_time"): growth.growth_report(store, "junk", "also junk")
-    with raises_code(ValidationError, "bad_window"): growth.growth_report(store, end, start)
+    assert_validation_refusals(
+        ("bad_int", lambda: growth.growth_report(store, "junk", end, limit=0)),
+        ("bad_time", lambda: growth.growth_report(store, "junk", "also junk")),
+        ("bad_window", lambda: growth.growth_report(store, end, start)),
+    )
     for args, error, code in ((("bad code!", end, start), ValidationError, "bad_code"),
             (("NOWHERE", end, start), ValidationError, "bad_window"), (("north", start, end), NotFoundError, "depot_not_found")):
         with raises_code(error, code): growth.depot_growth(store, *args)
@@ -219,24 +210,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         b"2026-02-01T09:00:00Z", start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz()))
     for bad in bad_instants:
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: growth.growth_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
-    cli_ok(db, capsys, "depot", "add", "--code", "EAST", "--name", "East depot")
-    cli_ok(db, capsys, "asset", "add", "--code", "GEN-1", "--name", "Generator", "--category", "TOOLS",
-        "--depot", "EAST", "--daily-rate", "100.00", "--deposit", "500.00", "--replacement", "9000.00")
-    opened = Store.open(db)
-    with opened.transaction():
-        ex = opened.connection.execute
-        for rid, out, due, amount in ((1, D(1, 10), D(1, 12), 10000), (2, D(2, 10), D(2, 13), 30001), (3, D(2, 15), D(2, 16), -2000)):
-            ex("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, 1, ?, ?, 'fulfilled', 0, 0, ?)",
-                (rid, stamp(out), stamp(due), stamp(out)))
-            for asset in ((1,) if rid == 1 else (1, 2) if rid == 2 else (2,)):
-                ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, asset))
-            ex("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 'returned', 0, ?)",
-                (rid, rid, stamp(out), stamp(due), stamp(due), stamp(out)))
-            ex("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)", (rid, amount, stamp(out)))
+            with raises_code(ValidationError, "bad_time", short=True): growth.growth_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    opened = seed_depot_cli_hires(db, capsys)
     expected = growth.growth_report(opened, D(2, 1), D(3, 1)); opened.close(); args = ("report", "depot-growth", "--from", stamp(D(2, 1)), "--to", stamp(D(3, 1)))
     code, payload = run_cli_json(db, capsys, *args); assert (code, payload) == (0, expected)
     code, payload = run_cli_json(db, capsys, "report", "depot-growth-rows", "--from",

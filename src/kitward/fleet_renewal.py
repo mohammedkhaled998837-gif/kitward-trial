@@ -38,10 +38,10 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.errors import NotFoundError, ValidationError
 from kitward.fleet_renewal_support import RENTABLE as _RENTABLE
-from kitward.fleet_renewal_support import SECONDS_PER_DAY as _SECONDS_PER_DAY
 from kitward.fleet_renewal_support import Instant
 from kitward.fleet_renewal_support import asset_entry as _asset_entry
 from kitward.fleet_renewal_support import checked_int as _checked_int

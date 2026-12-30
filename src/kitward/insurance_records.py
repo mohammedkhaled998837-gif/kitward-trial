@@ -36,6 +36,20 @@ def asset(store: Store, asset_code: str) -> dict[str, Any]:
     return asset_row(store, asset_code, columns=_ASSET_COLUMNS)
 
 
+def policy_fields(
+    insurer: str, policy_number: str, premium: int, excess: int, starts: datetime, ends: datetime
+) -> dict[str, Any]:
+    """The six policy fields every surface states, in stated order."""
+    return {
+        "insurer": insurer,
+        "policy_number": policy_number,
+        "premium_cents": premium,
+        "excess_cents": excess,
+        "starts_at": format_instant(starts),
+        "ends_at": format_instant(ends),
+    }
+
+
 def parse_policy(row: dict[str, Any]) -> dict[str, Any] | None:
     """One audit row as a policy, or ``None`` when it cannot be read as one.
 
@@ -62,12 +76,7 @@ def parse_policy(row: dict[str, Any]) -> dict[str, Any] | None:
         "asset_name": row["name"],
         "depot_code": row["depot_code"],
         "asset_status": row["status"],
-        "insurer": insurer,
-        "policy_number": policy_number,
-        "premium_cents": premium,
-        "excess_cents": excess,
-        "starts_at": format_instant(starts),
-        "ends_at": format_instant(ends),
+        **policy_fields(insurer, policy_number, premium, excess, starts, ends),
         "recorded_by": row["actor"],
         "recorded_at": row["created_at"],
         "_starts": starts,

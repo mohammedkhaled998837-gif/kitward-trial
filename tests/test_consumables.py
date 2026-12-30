@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from conftest import (
+    Capsys,
+    assert_refusals,
     audit_actions,
     balance_cents,
     insert_asset,
@@ -121,10 +123,11 @@ def test_add_restock_duplicate_and_unknown(store: Store, actor: str) -> None:
         "consumable.add",
         "consumable.restock",
     ]
-    with raises_code(NotFoundError, "not_found"):
-        consumables.show_consumable(store, "NOPE-1")
-    with raises_code(NotFoundError, "not_found"):
-        consumables.list_sales(store, code="NOPE-1")
+    assert_refusals(
+        NotFoundError,
+        ("not_found", lambda: consumables.show_consumable(store, "NOPE-1")),
+        ("not_found", lambda: consumables.list_sales(store, code="NOPE-1")),
+    )
 
 
 def test_read_error_is_not_an_empty_shelf(store: Store, actor: str) -> None:
@@ -134,9 +137,7 @@ def test_read_error_is_not_an_empty_shelf(store: Store, actor: str) -> None:
         consumables.list_consumables(store)
 
 
-def test_cli_sell_renders_75_as_75_00(
-    tmp_path: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_sell_renders_75_as_75_00(tmp_path: pytest.TempPathFactory, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")  # type: ignore[operator]
     assert main(["--db", db, "init"]) == 0
     capsys.readouterr()

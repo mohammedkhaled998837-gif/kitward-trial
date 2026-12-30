@@ -35,21 +35,15 @@ list only.
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from datetime import datetime
 from typing import Any
 
-from kitward.asset_payment_trend import (
-    _DIRECTIONS,
-    _SUM_KEYS,
-    _blank_month,
-    _decorate,
-    _trend,
-)
-from kitward.asset_revenue_trend import (
-    _percent,
-    _require_filter,
-)
+from kitward.asset_payment_trend import _DIRECTIONS, _SUM_KEYS, _blank_month, _decorate, _trend
+from kitward.asset_report_support import UNATTRIBUTED as _UNATTRIBUTED
+from kitward.asset_revenue_trend import _percent, _require_filter
 from kitward.depot_payment_trend_cohort import aggregates as _aggregates
+from kitward.depot_trend_report import decorate_money_entries as _decorate_money_entries
 from kitward.errors import NotFoundError
 from kitward.scoped_trend_support import depot_register as _depot_register
 from kitward.scoped_trend_support import direction_counts as _direction_counts
@@ -65,7 +59,8 @@ from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_r
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import TrendCall, trend_report
 
 Instant = datetime | str
 
@@ -75,8 +70,6 @@ __all__ = [
     "depot_payment_trend_report",
     "depot_payment_trend_rows",
 ]
-
-_UNATTRIBUTED = "unattributed"
 
 
 _reasons = _reasons_fn(
@@ -91,15 +84,8 @@ _reasons = _reasons_fn(
 )
 
 
-def depot_payment_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def depot_payment_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly cash-collected trend per depot; read-only.
 
     Fractional, naive or offset-less instants and reversed, empty or
@@ -110,12 +96,14 @@ def depot_payment_trend_report(
     (unknown ``category_not_found``). Fleet months and totals always
     cover every depot; ``limit`` caps the list only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     win = _report_window(starts_at, ends_at, limit, depot_code, field="depot_code")
     _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
     category = _require_filter(store, category_code, field="category")
     depots = _depot_register(store, "fleet")
-    data = _aggregates(store, start_text, end_text, segments, category)
-    monthly: dict[tuple[str, str], dict[str, Any]] = data["monthly"]
+    data = _aggregates(store, _CohortWindow(start_text, end_text, segments), category)
+    monthly: dict[tuple[Hashable, str], dict[str, Any]] = data["monthly"]
     if wanted is not None and not (
         any(str(row["code"]) == wanted for row in depots)
         or (wanted == _UNATTRIBUTED and data["has_unattributed"])
@@ -176,22 +164,24 @@ def depot_payment_trend_report(
     # stands beside them in the fill above.
     scoped_entries = [e for e in entries if e["depot_code"] != _UNATTRIBUTED]
     fleet_months = _fleet_months(scoped_entries, segments, _blank_month, _SUM_KEYS, fill_fleet)
-    scope_nets = [int(fleet["net_cash_cents"]) for fleet in fleet_months]
-    total_net = sum(scope_nets)
-    for entry in entries:
-        _decorate(entry["months"], scope_nets)
-        entry.update(_trend(entry["months"]))
+
+    def entry_fields(entry: dict[str, Any], total_net: int) -> None:
         payments, net = int(entry["payments_cents"]), int(entry["net_cash_cents"])
         entry["share_of_scope_net_cash_percent"] = _percent(net, total_net)
         entry["refund_rate_percent"] = _percent(int(entry["refunds_cents"]), payments)
-        rentals_count = int(entry["rental_count"])
-        settlements = int(entry["settlement_count"])
-        rentable = int(entry["rentable_assets"])
-        entry["net_cash_per_rental_cents"] = _per_unit(net, rentals_count)
-        entry["net_cash_per_settlement_cents"] = _per_unit(net, settlements)
-        entry["net_cash_per_rentable_asset_cents"] = _per_unit(net, rentable)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, None)
+        entry["net_cash_per_rental_cents"] = _per_unit(net, int(entry["rental_count"]))
+        entry["net_cash_per_settlement_cents"] = _per_unit(net, int(entry["settlement_count"]))
+        entry["net_cash_per_rentable_asset_cents"] = _per_unit(net, int(entry["rentable_assets"]))
+
+    _decorate_money_entries(
+        entries,
+        fleet_months,
+        scope_key="net_cash_cents",
+        decorate=_decorate,
+        trend=_trend,
+        entry_fields=entry_fields,
+        reasons=_reasons,
+    )
     ranked = _rank_entries(
         entries,
         key=lambda e: (-int(e["net_cash_cents"]), -int(e["payments_cents"]), str(e["depot_code"])),

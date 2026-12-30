@@ -10,20 +10,20 @@ two billable days late and the split of its late charge is exact.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
-    cli_ok,
+    Capsys,
+    add_customer_cli,
+    cancel_reservation_cli,
     confirm_reservation_cli,
+    create_kit_cli,
     create_reservation_cli,
     hire_cli,
     report_cli,
     return_rental_cli,
     seed_cli,
+    turnaround_ready_cli,
     window_cli_args,
 )
 
@@ -35,7 +35,7 @@ FEBRUARY = window_cli_args("2027-02-01T00:00:00Z", "2027-03-01T00:00:00Z")
 DAY = 86_400
 
 
-def _order_book(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+def _order_book(db: str, capsys: Capsys) -> None:
     """Four December bookings for February, one dropped, one late.
 
     CUST-1 hires the whole kit (generator at 100.00 a day, drill
@@ -48,21 +48,8 @@ def _order_book(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     drill booking as a draft, quoted 80.00.
     """
     seed_cli(db, capsys, assets=FLEET)
-    cli_ok(db, capsys, "customer", "add", "--code", "CUST-2", "--name", "Beta Sites")
-    cli_ok(
-        db,
-        capsys,
-        "kit",
-        "create",
-        "--code",
-        "KIT-1",
-        "--name",
-        "Site kit",
-        "--asset",
-        "GEN-1",
-        "--asset",
-        "DRILL-1",
-    )
+    add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
+    create_kit_cli(db, capsys, "KIT-1", "Site kit", "GEN-1", "DRILL-1")
 
     _, rental_one = hire_cli(
         db,
@@ -76,8 +63,8 @@ def _order_book(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     )
     return_rental_cli(db, capsys, str(rental_one), at="2027-02-05T11:00:00Z")
     # Returned assets sit in turnaround until marked ready.
-    cli_ok(db, capsys, "turnaround", "ready", "GEN-1", "--at", "2027-02-05T11:00:00Z")
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2027-02-05T11:00:00Z")
+    turnaround_ready_cli(db, capsys, "GEN-1", at="2027-02-05T11:00:00Z")
+    turnaround_ready_cli(db, capsys, "DRILL-1", at="2027-02-05T11:00:00Z")
 
     _, rental_two = hire_cli(
         db,
@@ -94,17 +81,14 @@ def _order_book(db: str, capsys: pytest.CaptureFixture[str]) -> None:
         db, capsys, "CUST-1", "2027-02-16T09:00:00Z", "2027-02-18T09:00:00Z", "DRILL-1"
     )
     confirm_reservation_cli(db, capsys, str(dropped["id"]))
-    cli_ok(db, capsys, "reservation", "cancel", str(dropped["id"]))
+    cancel_reservation_cli(db, capsys, str(dropped["id"]))
 
     create_reservation_cli(
         db, capsys, "CUST-2", "2027-02-16T09:00:00Z", "2027-02-18T09:00:00Z", "DRILL-1"
     )
 
 
-def test_booking_trends_read_the_december_order_book(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_booking_trends_read_the_december_order_book(db: str, capsys: Capsys) -> None:
     _order_book(db, capsys)
 
     # Bookings count in their creation month, whatever the hire
@@ -155,10 +139,7 @@ def test_booking_trends_read_the_december_order_book(
     assert category["categories"][0]["bookings"] == 4
 
 
-def test_cancellation_trends_over_the_same_cohort(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cancellation_trends_over_the_same_cohort(db: str, capsys: Capsys) -> None:
     _order_book(db, capsys)
 
     # One of the four December bookings was cancelled, with
@@ -194,10 +175,7 @@ def test_cancellation_trends_over_the_same_cohort(
     assert by_code["GEN-1"]["lost"] == 0
 
 
-def test_late_trends_over_the_february_returns(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_late_trends_over_the_february_returns(db: str, capsys: Capsys) -> None:
     _order_book(db, capsys)
 
     # The kit came back two billable days late: expected late

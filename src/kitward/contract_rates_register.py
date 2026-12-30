@@ -20,12 +20,12 @@ from kitward.contract_records import contracts as _contracts
 from kitward.contract_records import moment as _moment
 from kitward.contract_records import public as _public
 from kitward.contract_records import refuse_unreadable as _refuse_unreadable
-from kitward.errors import ConflictError, NotFoundError, ValidationError
+from kitward.errors import ConflictError, ValidationError
 from kitward.markers import Instant, write_marker
-from kitward.store import Store, utc_now
+from kitward.store import Store, coded_row, utc_now
 from kitward.timeparse import format_instant, overlaps, require_window
 from kitward.validation import checked_optional_text as _checked_text
-from kitward.validation import require_actor, require_code, require_int
+from kitward.validation import require_actor, require_int
 
 # An expiry horizon beyond ten years is a typo, not a planning window.
 MAX_WITHIN_DAYS = 3650
@@ -40,19 +40,25 @@ def _required_moment(value: Instant, *, field: str) -> datetime:
 
 
 def customer_row(store: Store, customer_code: str) -> dict[str, Any]:
-    code = require_code(customer_code, field="customer_code")
-    row = store.fetch_one("SELECT id, code, name, blocked FROM customers WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"no customer with code {code!r}", code="customer_not_found")
-    return row
+    return coded_row(
+        store,
+        "customers",
+        customer_code,
+        field="customer_code",
+        noun="customer",
+        columns="id, code, name, blocked",
+    )
 
 
 def _category_row(store: Store, category_code: str) -> dict[str, Any]:
-    code = require_code(category_code, field="category_code")
-    row = store.fetch_one("SELECT id, code, name FROM categories WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"no category with code {code!r}", code="category_not_found")
-    return row
+    return coded_row(
+        store,
+        "categories",
+        category_code,
+        field="category_code",
+        noun="category",
+        columns="id, code, name",
+    )
 
 
 def record_contract(

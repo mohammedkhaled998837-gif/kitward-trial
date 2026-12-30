@@ -37,34 +37,26 @@ Ten-year cap; ``limit`` caps the ranked list only. Read-only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.asset_cancellation_trend import DIRECTIONS, _trend
+from kitward.asset_report_support import BOOKING_STATUSES as _STATUSES
 from kitward.category_cancellation_trend_cohort import LOST as _LOST
-from kitward.category_cancellation_trend_cohort import STATUSES as _STATUSES
 from kitward.category_cancellation_trend_cohort import blank_month as _blank_month
 from kitward.category_cancellation_trend_cohort import collect as _collect
-from kitward.category_demand_trend import (
-    MONTH_NAMES,
-    _checked_limit,
-    _full_month_seconds,
-    _percent,
-    _rounded,
-)
+from kitward.category_demand_trend import MONTH_NAMES, _checked_limit, _percent, _rounded
+from kitward.scoped_trend_support import _full_month_seconds
+from kitward.scoped_trend_support import cancellation_reason_flags as _cancellation_reason_flags
 from kitward.scoped_trend_support import depot_filter as _depot_filter
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import month_ints as _month_ints
 from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import flags
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -80,32 +72,14 @@ def _total(months: list[dict[str, Any]], key: str) -> int:
 
 def _reasons(entry: Mapping[str, Any]) -> list[str]:
     """Deterministic flags beside one category's cancellation figures."""
-    direction = str(entry["direction"])
-    if direction == "no_bookings":
-        return ["no_bookings"]
-    rate = entry["_exact_rate"]
-    known = int(entry["notice_known"])
-    checks = [
-        (direction in ("strong_worsening", "worsening"), "rate_worsening"),
-        (direction in ("strong_improvement", "improving"), "rate_improving"),
-        (int(entry["lost"]) == 0, "no_cancellations"),
-        (rate is not None and rate >= 25 and int(entry["bookings"]) >= 4, "high_cancellation"),
-        (known > 0 and int(entry["short_notice"]) * 2 > known, "short_notice"),
-        (int(entry["unknown_notice"]) > 0, "unknown_notice"),
-        (int(entry["draft"]) > 0 and int(entry["lost"]) == 0, "drafts_only"),
-    ]
-    return flags(checks)
+    return _cancellation_reason_flags(entry)
 
 
-def category_cancellation_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "limit")
+def category_cancellation_trend_report(call: TrendCall) -> dict[str, Any]:
     """Cancellation trend per category; read-only, zero-filled, ranked by lost."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, limit = call.depot_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
     depot = _depot_filter(store, depot_code)
     cap = _checked_limit(limit)
@@ -172,10 +146,9 @@ def category_cancellation_trend_report(
     )
     for rank, entry in enumerate(entries, start=1):
         entry["rank"] = rank
-    fastest, worst = _finish_exact(
-        entries, slope_key="_exact_slope", rate_key="_exact_rate", event_key="lost"
+    fastest, worst, direction_counts = _finish_exact_counts(
+        entries, DIRECTIONS, slope_key="_exact_slope", rate_key="_exact_rate", event_key="lost"
     )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
     return {
         "starts_at": format_instant(starts),
         "ends_at": format_instant(ends),

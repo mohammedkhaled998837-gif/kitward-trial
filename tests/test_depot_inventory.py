@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
 from conftest import (
+    UTC,
+    audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance,
     insert_reservation,
     insert_transfer,
     raises_code,
+    unchanged,
 )
 from kitward import depot_inventory
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2026-07-01T09:00:00Z"
 
 
@@ -44,11 +47,9 @@ def _out_rental(
 
 
 def _world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     customer = insert_customer(store, "CUST-1")
     insert_asset(store, "GEN-1", north, power, daily_rate_cents=10000, replacement_cents=900000)
     gen2 = insert_asset(
@@ -116,9 +117,8 @@ def _by_code(report: dict, key: str = "depots") -> dict:
 
 def test_inventory_piles_reconcile_exactly(store: Store) -> None:
     _world(store)
-    audit_before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = depot_inventory.inventory_report(store, as_of=AS_OF)
-    assert store.fetch_one("SELECT COUNT(*) AS n FROM audit_log") == audit_before
+    with unchanged(store, audit_count):
+        report = depot_inventory.inventory_report(store, as_of=AS_OF)
     depots = _by_code(report)
     north, south, east = depots["NORTH"], depots["SOUTH"], depots["EAST"]
     assert north["rank"] == 2 and south["rank"] == 1 and east["rank"] == 3

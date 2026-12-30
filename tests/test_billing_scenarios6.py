@@ -10,116 +10,19 @@ Charges stamp at recording time, so revenue windows are wide.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-
-import pytest
 
 from conftest import (
-    DRILL_CLI_ASSET,
-    GENERATOR_CLI_ASSET,
     WIDE_REPORT_WINDOW,
+    Capsys,
     add_customer_cli,
-    cli_ok,
-    customer_balance_cli,
-    hire_cli,
-    pay_rental_cli,
-    refund_deposit_cli,
     report_cli,
-    return_rental_cli,
-    seed_cli,
+    shared_ledger_cli,
     stamp,
 )
 
-FLEET = (GENERATOR_CLI_ASSET, DRILL_CLI_ASSET)
 
-
-def _shared_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    """Two hires billing 350.00 gross, 10.00 credits, 340.00 net.
-
-    CUST-1 hires the whole kit (generator 100.00 and drill 40.00 a
-    day) for two days: rental 280.00, damage 20.00, cleaning 10.00
-    and a 10.00 goodwill credit net to 300.00. They pay 240.00 and
-    get 650.00 of the 700.00 deposit back, so 60.00 is owed against
-    50.00 of custody still held. CUST-2 hires the drill alone for
-    one day at 40.00, overpays with 70.00 and gets the 200.00
-    deposit back whole, leaving 30.00 of wallet credit.
-    """
-    seed_cli(db, capsys, assets=FLEET)
-    add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
-    cli_ok(
-        db,
-        capsys,
-        "kit",
-        "create",
-        "--code",
-        "KIT-1",
-        "--name",
-        "Site kit",
-        "--asset",
-        "GEN-1",
-        "--asset",
-        "DRILL-1",
-    )
-
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-12-02T09:00:00Z",
-        "2026-12-04T09:00:00Z",
-        "GEN-1",
-        "DRILL-1",
-        deposit="700.00",
-    )
-    return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-12-04T09:00:00Z",
-        damage="20.00",
-        cleaning="10.00",
-    )
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        str(rental_one),
-        "--kind",
-        "other",
-        "--amount",
-        "-10.00",
-        "--note",
-        "Goodwill: late delivery by us",
-    )
-    pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "240.00", "card")
-    refund_deposit_cli(db, capsys, str(rental_one), "650.00")
-    # Returned kit sits in turnaround until marked ready; the drill's
-    # next hire cannot confirm or check out before that (README).
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-12-04T10:00:00Z")
-    cli_ok(db, capsys, "turnaround", "ready", "GEN-1", "--at", "2026-12-04T10:00:00Z")
-    assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 6_000
-
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-12-07T09:00:00Z",
-        "2026-12-08T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
-    )
-    return_rental_cli(db, capsys, str(rental_two), at="2026-12-08T09:00:00Z")
-    pay_rental_cli(db, capsys, "CUST-2", str(rental_two), "70.00", "card")
-    refund_deposit_cli(db, capsys, str(rental_two), "200.00")
-    assert customer_balance_cli(db, capsys, "CUST-2")["balance_cents"] == -3_000
-
-
-def test_revenue_growth_and_customer_category_trends(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    _shared_ledger(db, capsys)
+def test_revenue_growth_and_customer_category_trends(db: str, capsys: Capsys) -> None:
+    shared_ledger_cli(db, capsys)
 
     # The equal window before the wide one is empty, so all 340.00
     # of net revenue is new: growth is null, never infinite, and
@@ -202,11 +105,8 @@ def test_revenue_growth_and_customer_category_trends(
     assert tools["friction_share_percent"] == 8.82
 
 
-def test_asset_and_kit_revenue_trends_split_the_charges(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    _shared_ledger(db, capsys)
+def test_asset_and_kit_revenue_trends_split_the_charges(db: str, capsys: Capsys) -> None:
+    shared_ledger_cli(db, capsys)
 
     # Each charge on the two-line hire splits evenly: generator
     # and drill each take 155.00 gross, 5.00 credits, 150.00 net,
@@ -266,11 +166,8 @@ def test_asset_and_kit_revenue_trends_split_the_charges(
     assert row["partial_rentals"] == 1
 
 
-def test_customer_wallet_exposure_credit_and_custody(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    _shared_ledger(db, capsys)
+def test_customer_wallet_exposure_credit_and_custody(db: str, capsys: Capsys) -> None:
+    shared_ledger_cli(db, capsys)
     add_customer_cli(db, capsys, "CUST-3", "Dormant Sites")
 
     # The wallet reads settlement the other way round. CUST-1 owes

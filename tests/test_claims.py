@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import audit_actions, charges_for
+from conftest import UTC, audit_actions, charges_for, raises_code
 from kitward.claims import (
     approve_claim,
     assess_claim,
@@ -19,7 +19,6 @@ from kitward.claims import (
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 NOW = "2026-01-01T00:00:00Z"
 
 
@@ -119,9 +118,8 @@ def test_open_claim_records_fields_and_audit(store: Store, actor: str, rental_id
 
 def test_open_claim_refuses_asset_not_on_rental(store: Store, actor: str, rental_id: int) -> None:
     seed_rental(store, "B", ("SAW-1",))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "asset_not_on_rental"):
         open_claim(store, actor, rental_id, "SAW-1", 10_000)
-    assert caught.value.code == "asset_not_on_rental"
     assert list_claims(store) == []
 
 
@@ -138,9 +136,8 @@ def test_open_claim_refuses_non_positive_or_fractional_amount(
     store: Store, actor: str, rental_id: int
 ) -> None:
     for bad in (0, -500):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_money"):
             open_claim(store, actor, rental_id, "GEN-1", bad)
-        assert caught.value.code == "bad_money"
     with pytest.raises(ValidationError):
         open_claim(store, actor, rental_id, "GEN-1", True)  # type: ignore[arg-type]
 
@@ -149,9 +146,8 @@ def test_duplicate_active_claim_refused_until_finished(
     store: Store, actor: str, rental_id: int
 ) -> None:
     first = open_claim(store, actor, rental_id, "GEN-1", 80_000)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "duplicate_claim"):
         open_claim(store, actor, rental_id, "GEN-1", 5_000)
-    assert caught.value.code == "duplicate_claim"
     assess_claim(store, actor, int(first["id"]), 60_000)
     with pytest.raises(ConflictError):
         open_claim(store, actor, rental_id, "GEN-1", 5_000)
@@ -177,11 +173,7 @@ def test_full_lifecycle_settles_exact_credit(store: Store, actor: str, rental_id
     assert charge["amount_cents"] == -62_500
     assert charge["note"] == f"claim {claim_id} insurer settlement"
     assert charges_for(store, rental_id) == [
-        {
-            "kind": "damage",
-            "amount_cents": -62_500,
-            "note": f"claim {claim_id} insurer settlement",
-        }
+        {"kind": "damage", "amount_cents": -62_500, "note": f"claim {claim_id} insurer settlement"}
     ]
     assert audit_actions(store, "claim", claim_id) == [
         "claim.open",
@@ -252,9 +244,8 @@ def test_illegal_transitions_refused(
         "reject": lambda: reject_claim(store, actor, claim_id),
         "settle": lambda: settle_claim(store, actor, claim_id),
     }
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "bad_transition"):
         moves[action]()
-    assert caught.value.code == "bad_transition"
     assert get_claim(store, claim_id)["status"] == setup
     # A refused second settle never posts a second credit.
     expected = 1 if setup == "settled" else 0
@@ -273,13 +264,23 @@ def test_unknown_claim_refused_everywhere(store: Store, actor: str) -> None:
             move()
 
 
-def test_blank_actor_and_naive_settled_at_refused(store: Store, actor: str, rental_id: int) -> None:
-    with pytest.raises(ValidationError):
-        open_claim(store, "  ", rental_id, "GEN-1", 10_000)
-    claim_id = approved_claim(store, actor, rental_id, 50_000)
-    with pytest.raises(ValidationError) as caught:
-        settle_claim(store, actor, claim_id, settled_at=datetime(2026, 2, 1, 12, 0))
-    assert caught.value.code == "bad_time"
+@pytest.mark.parametrize(
+    ("settled_at", "amount", "blank_actor"),
+    [
+        (datetime(2026, 2, 1, 12, 0), 50_000, True),
+        (datetime(2026, 2, 1, 12, 0, 0, 500000, tzinfo=UTC), 10_000, False),
+    ],
+    ids=["naive", "fractional"],
+)
+def test_bad_settled_at_refused_not_truncated(
+    store: Store, actor: str, rental_id: int, settled_at: datetime, amount: int, blank_actor: bool
+) -> None:
+    if blank_actor:
+        with pytest.raises(ValidationError):
+            open_claim(store, "  ", rental_id, "GEN-1", 10_000)
+    claim_id = approved_claim(store, actor, rental_id, amount)
+    with raises_code(ValidationError, "bad_time"):
+        settle_claim(store, actor, claim_id, settled_at=settled_at)
     assert get_claim(store, claim_id)["status"] == "approved"
     assert charges_for(store, rental_id) == []
 
@@ -305,11 +306,7 @@ def test_list_claims_filters(store: Store, actor: str, rental_id: int) -> None:
 def test_claim_summary_counts_and_amounts(store: Store, actor: str, rental_id: int) -> None:
     empty = claim_summary(store)
     assert empty["total_count"] == 0
-    assert empty["by_status"]["open"] == {
-        "count": 0,
-        "claimed_cents": 0,
-        "assessed_cents": 0,
-    }
+    assert empty["by_status"]["open"] == {"count": 0, "claimed_cents": 0, "assessed_cents": 0}
     settled_id = approved_claim(store, actor, rental_id, 62_500)
     settle_claim(store, actor, settled_id)
     open_claim(store, actor, rental_id, "DRILL-1", 5_000)
@@ -331,13 +328,11 @@ def test_claim_summary_counts_and_amounts(store: Store, actor: str, rental_id: i
 
 
 def test_huge_amounts_and_ids_are_typed_refusals(store: Store, actor: str, rental_id: int) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         open_claim(store, actor, rental_id, "GEN-1", 10**30)
-    assert caught.value.code == "bad_money"
     claim = open_claim(store, actor, rental_id, "GEN-1", 80_000)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         assess_claim(store, actor, int(claim["id"]), 10**30)
-    assert caught.value.code == "bad_money"
     assert get_claim(store, int(claim["id"]))["status"] == "open"
     huge = 10**30
     for call in (
@@ -349,31 +344,17 @@ def test_huge_amounts_and_ids_are_typed_refusals(store: Store, actor: str, renta
         lambda: get_claim(store, huge),
         lambda: list_claims(store, rental_id=huge),
     ):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             call()
-        assert caught.value.code == "bad_int"
 
 
 def test_assessed_amount_above_storage_cap_refused_at_assessment(
     store: Store, actor: str, rental_id: int
 ) -> None:
     claim = open_claim(store, actor, rental_id, "GEN-1", 80_000)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         assess_claim(store, actor, int(claim["id"]), 10**14 + 1)
-    assert caught.value.code == "bad_money"
     assert get_claim(store, int(claim["id"]))["status"] == "open"
-
-
-def test_fractional_settled_at_is_refused_not_truncated(
-    store: Store, actor: str, rental_id: int
-) -> None:
-    claim_id = approved_claim(store, actor, rental_id, 10_000)
-    fractional = datetime(2026, 2, 1, 12, 0, 0, 500000, tzinfo=UTC)
-    with pytest.raises(ValidationError) as caught:
-        settle_claim(store, actor, claim_id, settled_at=fractional)
-    assert caught.value.code == "bad_time"
-    assert get_claim(store, claim_id)["status"] == "approved"
-    assert charges_for(store, rental_id) == []
 
 
 def test_absurd_digit_counts_are_typed_not_raw(store: Store, actor: str, rental_id: int) -> None:

@@ -12,16 +12,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from fractions import Fraction
 from typing import Any
 
 from kitward import markers
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
+from kitward.timeparse import WEEKDAYS as WEEKDAYS
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import ceil_fraction as ceil  # noqa: F401  (re-exported)
 from kitward.trend_support import percent as percent
-from kitward.validation import require_code
+from kitward.validation import bounded_check, require_code
 
-Instant = datetime | str
 SECONDS_PER_DAY, MAX_WINDOW_DAYS, MAX_STAFF = 86_400, 3_660, 100_000
 
 # Standard handling minutes per counter task, keyed by task name.
@@ -36,30 +37,25 @@ DEFAULT_HANDLING_MINUTES: dict[str, int] = {
     "transfers_out": 30,
 }
 TASK_KEYS: tuple[str, ...] = tuple(DEFAULT_HANDLING_MINUTES)
-WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-
-
-def ceil(value: Fraction) -> int:
-    """Smallest whole number at or above an exact fraction."""
-    return -(-value.numerator // value.denominator)
 
 
 def moment(value: Instant, *, field: str) -> datetime:
     """A whole-second instant; fractional or offset-less refused."""
-    if isinstance(value, str) and "." in value:
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    if isinstance(value, datetime) and value.utcoffset() is None:
-        raise ValidationError(f"{field} must carry a UTC offset", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        fractional_message=f"{field} must be a whole second",
+        naive_message=f"{field} must carry a UTC offset",
+    )
+    assert result is not None  # a required instant never defaults
+    return result
+
+
+_bounded = bounded_check("{field} must be a whole number from {low} to {high}")
 
 
 def checked_int(value: Any, field: str, minimum: int, maximum: int) -> int:
-    """A bounded whole number; the value itself is never rendered."""
-    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-        raise ValidationError(
-            f"{field} must be a whole number from {minimum} to {maximum}", code="bad_int"
-        )
-    return value
+    return _bounded(value, field=field, minimum=minimum, maximum=maximum)
 
 
 def validate_staff(store: Store, staff: Mapping[str, int] | None) -> dict[str, int]:

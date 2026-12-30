@@ -11,8 +11,6 @@ business rules live here.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from datetime import datetime
 from typing import Any
 
 from kitward import (
@@ -47,11 +45,10 @@ from kitward.cli_dispatch_registers import dispatch_insurance as dispatch_insura
 from kitward.cli_dispatch_registers import dispatch_lost_property as dispatch_lost_property
 from kitward.cli_dispatch_report_analytics import dispatch_report_analytics
 from kitward.cli_dispatch_report_core import dispatch_report_core
+from kitward.cli_dispatch_report_support import Now as Now
 from kitward.cli_dispatch_report_support import Pair, Result, action_of, dispatch_pairs
 from kitward.cli_dispatch_service_plans import dispatch_service_plan as dispatch_service_plan
 from kitward.store import Store
-
-Now = Callable[[], datetime]
 
 
 def _transfer_suggestions(store: Store, args: argparse.Namespace) -> Any:
@@ -153,12 +150,7 @@ _PAIRS: dict[tuple[str, ...], Pair] = {
         "W asset_code=asset G repeat_window_days",
         "totals.has_repeat_failure",
     ),
-    ("budget", "budget-rows"): (
-        budget.budget_report,
-        budget.budget_rows,
-        _budget,
-        "over_budget",
-    ),
+    ("budget", "budget-rows"): (budget.budget_report, budget.budget_rows, _budget, "over_budget"),
 }
 
 

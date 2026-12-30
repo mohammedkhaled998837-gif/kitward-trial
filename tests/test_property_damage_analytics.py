@@ -2,20 +2,16 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone; import pytest
+import random; from datetime import datetime, timedelta; import pytest
 from fractions import Fraction; from statistics import median; from typing import Any
 from conftest import (audit_count, insert_asset, insert_category, insert_charge,
-    insert_customer, insert_depot, insert_returned_rental, raises_code, run_cli_json, seed_cli)
+    insert_customer, insert_depot, insert_returned_rental, raises_code, run_cli_json, seed_cli,
+    UTC,
+    fraction_2dp as rnd, stamp,
+    unchanged, md_h as M, percent_2dp as pct,
+)
 from kitward import damage_analytics as dmg
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def M(m, d, h=9): return datetime(2026, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to 2dp, half away from zero
-    scaled = abs(fr * 100)
-    return (-1 if fr < 0 else 1) * ((2 * scaled.numerator + scaled.denominator)
-                                    // (2 * scaled.denominator)) / 100
-def pct(part, total): return None if total <= 0 else rnd(Fraction(part * 100, total))
 ASSETS = {"GEN-1": ("NORTH", "POWER", "available"), "DRILL-1": ("NORTH", "LIFT", "available"),
           "SAW-1": ("SOUTH", "LIFT", "retired"), "VAN-1": ("SOUTH", "POWER", "available"), "OLD-1": ("EAST", "POWER", "lost")}
 RENTALS = [(1, ["GEN-1", "SAW-1"], M(1, 10)), (1, ["GEN-1"], M(2, 5)), (2, ["VAN-1"], M(2, 12)),
@@ -164,21 +160,22 @@ def model(start, end, depot=None, category=None, limit=None):
             "repeat_assets": [e for e in asset_rows if e["damage_events"] >= 2],
             "repeat_customers": [e for e in customer_rows if e["damaged_rentals"] >= 2], "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys("filtered truncated excluded no_incidence no_lag repeat share_none".split(), 0)
-    for _ in range(160):
-        start = M(1, 1, 0) + timedelta(days=rng.randrange(0, 100), hours=rng.choice([0, 9, 10]))
-        end = start + timedelta(days=rng.randrange(1, 100)); depot = rng.choice([None, None, "NORTH", "SOUTH", "EAST"])
-        category = rng.choice([None, None, "POWER", "LIFT", "EMPTYCAT"]); limit = rng.choice([None, 1, 2, 1000])
-        got = dmg.damage_report(store, start, end, depot_code=depot, category_code=category, limit=limit)
-        assert got == model(start, end, depot, category, limit)
-        seen["filtered"] += depot is not None or category is not None
-        seen["truncated"] += limit is not None and len(got["assets"]) == limit
-        seen["excluded"] += got["totals"]["excluded_unattributed_net_cents"] != 0
-        seen["no_incidence"] += got["totals"]["incidence_percent"] is None
-        seen["no_lag"] += got["totals"]["settlement_lag_days"] is None; seen["repeat"] += bool(got["repeat_assets"])
-        seen["share_none"] += any(e["share_of_net_damage_percent"] is None for e in got["assets"])
-    assert audit_count(store) == before  # read-only
+    world(store)
+    with unchanged(store, audit_count):  # read-only
+        rng = random.Random(20261227)
+        seen = dict.fromkeys("filtered truncated excluded no_incidence no_lag repeat share_none".split(), 0)
+        for _ in range(160):
+            start = M(1, 1, 0) + timedelta(days=rng.randrange(0, 100), hours=rng.choice([0, 9, 10]))
+            end = start + timedelta(days=rng.randrange(1, 100)); depot = rng.choice([None, None, "NORTH", "SOUTH", "EAST"])
+            category = rng.choice([None, None, "POWER", "LIFT", "EMPTYCAT"]); limit = rng.choice([None, 1, 2, 1000])
+            got = dmg.damage_report(store, start, end, depot_code=depot, category_code=category, limit=limit)
+            assert got == model(start, end, depot, category, limit)
+            seen["filtered"] += depot is not None or category is not None
+            seen["truncated"] += limit is not None and len(got["assets"]) == limit
+            seen["excluded"] += got["totals"]["excluded_unattributed_net_cents"] != 0
+            seen["no_incidence"] += got["totals"]["incidence_percent"] is None
+            seen["no_lag"] += got["totals"]["settlement_lag_days"] is None; seen["repeat"] += bool(got["repeat_assets"])
+            seen["share_none"] += any(e["share_of_net_damage_percent"] is None for e in got["assets"])
     assert all(count >= 3 for count in seen.values()), seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
     world(store); start, end = M(1, 1, 0), M(4, 1, 0); full = dmg.damage_report(store, start, end); assert full == model(start, end)
@@ -217,13 +214,12 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", None, 7,
                 datetime(2026, 2, 1, 9), datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC)):
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught:
+            with raises_code(ValidationError, "bad_time", short=True):
                 dmg.damage_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
     with raises_code(NotFoundError, "asset_not_found"): dmg.asset_damage(store, "NOPE-1", end, start)  # existence first
     with raises_code(ValidationError, "bad_code"): dmg.asset_damage(store, "no code!", start, end)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); opened = Store.open(db)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); opened = Store.open(db)
     cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore[index]
     asset = int(opened.fetch_one("SELECT id FROM assets", ())["id"])  # type: ignore[index]
     insert_returned_rental(opened, 900, cust, [asset], checked_out_at="2026-02-02T09:00:00Z",

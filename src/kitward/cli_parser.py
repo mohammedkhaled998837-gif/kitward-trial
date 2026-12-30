@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 from datetime import datetime
-from functools import partial
 
 from kitward import __version__
 from kitward.cli_parser_booking import register_booking
@@ -17,7 +16,7 @@ from kitward.cli_parser_field import register_field
 from kitward.cli_parser_ops import register_ops, register_system_ops
 from kitward.cli_parser_registry import register_registry
 from kitward.cli_parser_reports import register_report
-from kitward.cli_parser_support import Option, add_command, add_group
+from kitward.cli_parser_support import Option, register_helpers
 from kitward.errors import KitwardError
 from kitward.money import parse_money
 from kitward.timeparse import parse_instant
@@ -39,8 +38,7 @@ def _instant(text: str) -> datetime:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="kitward",
-        description="Equipment rental and lending operations.",
+        prog="kitward", description="Equipment rental and lending operations."
     )
     parser.add_argument(
         "--db",
@@ -72,8 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_booking(sub, _money=_money, _instant=_instant)
     register_field(sub, _money=_money, _instant=_instant)
     register_report(sub, _instant=_instant)
-    group = partial(add_group, sub)
-    add = partial(add_command, instant=_instant, money=_money)
+    group, add = register_helpers(sub, money=_money, instant=_instant)
     invoice = group("invoice", "rental invoices")
     invoice_shape: tuple[Option, ...] = (
         "@rental:int",

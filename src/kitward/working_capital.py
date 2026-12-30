@@ -62,11 +62,7 @@ from kitward.working_capital_support import moment as _moment
 from kitward.working_capital_support import ratio as _ratio
 from kitward.working_capital_support import two_decimals as _two_decimals
 
-__all__ = [
-    "Instant",
-    "working_capital_report",
-    "working_capital_rows",
-]
+__all__ = ["Instant", "working_capital_report", "working_capital_rows"]
 
 _DAY = timedelta(days=1)
 
@@ -268,11 +264,7 @@ def working_capital_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     components += [
         ("net_working_capital", "total", int(totals["net_working_capital_cents"])),
         ("purchase_received_memo", "memo", -int(obligations["received_cents"])),
-        (
-            "purchase_unreceived_memo",
-            "memo",
-            -int(obligations["unreceived_commitments_cents"]),
-        ),
+        ("purchase_unreceived_memo", "memo", -int(obligations["unreceived_commitments_cents"])),
     ]
     return [
         {"component": name, "side": side, "amount_cents": abs(signed), "signed_cents": signed}

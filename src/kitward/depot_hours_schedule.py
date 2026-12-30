@@ -17,10 +17,10 @@ from typing import Any
 from kitward.errors import ValidationError
 from kitward.markers import stored_moment
 from kitward.store import UTC
-from kitward.timeparse import parse_date
+from kitward.timeparse import WEEKDAYS as WEEKDAYS
+from kitward.timeparse import parse_date, require_day
 from kitward.validation import _shown_value, require_code
 
-WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _CLOCK = re.compile(r"^(\d{2}):(\d{2})$")
 
 
@@ -119,10 +119,7 @@ def _schedule(hours: Any) -> dict[str, _DepotHours]:
             raise _bad(f"hours[{code!r}] must appear once and be a mapping")
         unknown = _unknown_names(entry, {"weekly", "exceptions"})
         if unknown:
-            raise _bad(
-                f"hours[{code!r}] has unknown fields: {', '.join(unknown)}",
-                "unknown_field",
-            )
+            raise _bad(f"hours[{code!r}] has unknown fields: {', '.join(unknown)}", "unknown_field")
         weekly_raw = entry.get("weekly")
         if not isinstance(weekly_raw, Mapping):
             raise _bad(f"hours[{code!r}].weekly must map weekdays to intervals")
@@ -159,8 +156,4 @@ def _instant(value: datetime | str | None) -> datetime:
 
 
 def _day(value: calendar_date | str) -> calendar_date:
-    if isinstance(value, str):
-        return parse_date(value, field="on_date")
-    if isinstance(value, datetime) or not isinstance(value, calendar_date):
-        raise _bad("on_date must be a date like 2026-01-05", "bad_date")
-    return value
+    return require_day(value, field="on_date")

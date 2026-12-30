@@ -7,21 +7,24 @@ interval merging/overlap and peak concurrency for
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import WEEK as WEEK
+from kitward.asset_report_support import selected_rows as selected  # noqa: F401  (re-exported)
+from kitward.errors import ValidationError
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.scoped_trend_support import merged_intervals as merged  # noqa: F401
 from kitward.timeparse import parse_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import ceil_fraction as ceiling  # noqa: F401  (re-exported)
+from kitward.trend_support import peak_concurrent as peak  # noqa: F401  (re-exported)
 from kitward.trend_support import rounded as rounded
-from kitward.validation import require_code
+from kitward.validation import bounded_check
 
-Instant = datetime | str
-UTC = timezone.utc
-WEEK = timedelta(days=7)
 WEEK_SECONDS = 7 * 86_400
-RENTABLE = ("available", "maintenance")
 
 
 def moment(value: Instant, *, field: str) -> datetime:
@@ -39,46 +42,15 @@ def moment(value: Instant, *, field: str) -> datetime:
     raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
 
 
-def checked(value: int, *, field: str, low: int, high: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValidationError(
-            f"{field} must be a whole number from {low} to {high}", code="bad_int"
-        )
-    return value
+checked = bounded_check("{field} must be a whole number from {low} to {high}")
 
 
 def percent(part: Fraction, whole: Fraction) -> float | None:
     return None if whole <= 0 else rounded(part * 100 / whole)
 
 
-def ceiling(value: Fraction) -> int:
-    return -(-value.numerator // value.denominator)
-
-
 def overlap(start: datetime, end: datetime, low: datetime, high: datetime) -> int:
     return max(0, int((min(end, high) - max(start, low)).total_seconds()))
-
-
-def peak(intervals: list[tuple[datetime, datetime]]) -> int:
-    events = sorted(
-        [(s, 1) for s, _ in intervals] + [(e, -1) for _, e in intervals],
-        key=lambda event: (event[0], event[1]),
-    )
-    running = highest = 0
-    for _, delta in events:
-        running += delta
-        highest = max(highest, running)
-    return highest
-
-
-def selected(rows: list[dict[str, Any]], code: str | None, label: str) -> list[dict[str, Any]]:
-    if code is None:
-        return rows
-    wanted = require_code(code, field=f"{label}_code")
-    chosen = [row for row in rows if row["code"] == wanted]
-    if not chosen:
-        raise NotFoundError(f"no {label} with code {wanted!r}", code=f"{label}_not_found")
-    return chosen
 
 
 def orders(horizon: int) -> dict[str, Any]:

@@ -5,7 +5,7 @@ from __future__ import annotations  # noqa: I001
 import json
 import random
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -14,18 +14,16 @@ import pytest
 from conftest import (
     BrokenTz, OffsetlessTz, WideTz, ensure_depot_category, insert_asset, insert_category,
     insert_customer, insert_depot, insert_reservation, raises_code, run_cli_json,
+    UTC, stamp,
 )
 from kitward import price_elasticity, price_history
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
-UTC = timezone.utc
 REG = datetime(2026, 1, 1, tzinfo=UTC)
 DAY = timedelta(days=1)
 def dt(text: str) -> datetime:
     fmt = "%Y-%m-%dT%H:%M:%SZ" if "T" in text else "%Y-%m-%d"
     return datetime.strptime(text, fmt).replace(tzinfo=UTC)
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 def rounded(value: Fraction) -> float:
     quotient = Decimal(value.numerator) / Decimal(value.denominator)
     return float(quotient.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
@@ -69,8 +67,7 @@ def _seed(store: Store) -> dict[str, Any]:
     dmap, cmap = {"DEP-1": depot_id, "EAST": east_id}, {"CAT-1": category_id, "TOOL": tool_id}
     customer_id, ids, assets = insert_customer(store, "CUST-1"), {}, {}
     for code, depot, category, rate, _changes in ASSETS:
-        ids[code] = insert_asset(store, code, dmap[depot], cmap[category],
-                                 daily_rate_cents=rate)
+        ids[code] = insert_asset(store, code, dmap[depot], cmap[category], daily_rate_cents=rate)
         assets[code] = {"depot": depot, "category": category, "changes": []}
     with store.transaction():
         for codes, status, starts, ends, charges in BOOKINGS:
@@ -272,8 +269,7 @@ def test_classification_boundaries_and_rounding(store: Store) -> None:
     assert tiny["before"]["utilization_percent"] == 0.13  # half-up, not half-even
     assert tiny["before"]["revenue_per_booked_day_cents"] == 0.0
     assert tiny["after"]["revenue_per_booked_day_cents"] is None
-    report = price_elasticity.elasticity_report(
-        store, window_days=10, as_of="2026-02-11T00:00:00Z")
+    report = price_elasticity.elasticity_report(store, window_days=10, as_of="2026-02-11T00:00:00Z")
     assert report["summary"]["measured_count"] == 8
     assert report["summary"]["mean_elasticity"] == -0.96  # mean of exact fractions
 def _marker(store: Store, asset_id: int, code: str, old: int, new: int, changed_at: str) -> None:
@@ -354,9 +350,8 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
            ({"asset_code": "NOPE", "category_code": "NOPE"}, NotFoundError, "category_not_found"),
            ({"asset_code": "NOPE", "category_code": "CAT-1"}, NotFoundError, "asset_not_found")])
     for kwargs, error, code in cases:
-        with pytest.raises(error) as caught:
+        with raises_code(error, code) as caught:
             price_elasticity.elasticity_report(store, **kwargs)
-        assert caught.value.code == code, kwargs  # type: ignore[attr-defined]
         assert len(str(caught.value)) < 300, kwargs  # bounded messages
     singles: list[tuple[tuple[Any, ...], dict[str, Any], type[Exception], str]] = [
         (("bad code!",), {"change_id": 0}, ValidationError, "bad_code"),
@@ -376,12 +371,10 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
     base = price_elasticity.elasticity_report(store, window_days=28, as_of="2026-03-15T00:00:00Z")
     for spelling in ("2026-03-15T02:00:00+02:00", "2026-03-15t00:00:00z",
                      datetime(2026, 3, 15, tzinfo=UTC)):
-        assert price_elasticity.elasticity_report(
-            store, window_days=28, as_of=spelling) == base
+        assert price_elasticity.elasticity_report(store, window_days=28, as_of=spelling) == base
 def test_rows_single_filters_and_current_register(store: Store) -> None:
     _seed(store)
-    report = price_elasticity.elasticity_report(
-        store, window_days=28, as_of="2026-03-15T00:00:00Z")
+    report = price_elasticity.elasticity_report(store, window_days=28, as_of="2026-03-15T00:00:00Z")
     assert price_elasticity.elasticity_rows(report) == [{
         **{key: e[key] for key in (
             "change_id", "asset_code", "depot_code", "category_code", "changed_at",
@@ -450,8 +443,7 @@ def test_drift_unreadable_and_empty(store: Store) -> None:
         _marker(store, ids["BACK-1"], "BACK-1", 10000, 11000, "2026-03-01T00:00:00Z")
         _marker(store, ids["BACK-1"], "BACK-1", 11000, 12100, "2026-02-01T00:00:00Z")
         _marker(store, ids["BIG-1"], "BIG-1", 10**18, 2 * 10**18, "2026-02-01T00:00:00Z")
-    report = price_elasticity.elasticity_report(
-        store, window_days=28, as_of="2026-03-15T00:00:00Z")
+    report = price_elasticity.elasticity_report(store, window_days=28, as_of="2026-03-15T00:00:00Z")
     assert report["excluded_asset_codes"] == ["BACK-1", "CHAIN-1", "DRIFT-1"]
     assert [e["asset_code"] for e in report["changes"]] == ["BIG-1", "SOUND-1"]
     big = report["changes"][0]

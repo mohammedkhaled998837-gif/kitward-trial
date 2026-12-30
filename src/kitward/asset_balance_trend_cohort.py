@@ -9,10 +9,11 @@ unattributed, out-of-scope and excluded-custody reconciliation.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol, TypeVar
 
 from kitward.asset_revenue_trend_cohort import split as _split
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import cohort_state as _cohort_state
 from kitward.trend_support import reservation_lines as _reservation_lines
@@ -55,11 +56,88 @@ def settlement_column(kind: str, note: str) -> str | None:
     return None
 
 
-def aggregates(
+Line = TypeVar("Line")
+
+
+class BalanceRecorder(Protocol[Line]):
+    """One balance event into a scope's cells; ``month`` None is pre-window."""
+
+    def __call__(
+        self,
+        *,
+        month: str | None,
+        column: str,
+        amount: int,
+        rental_id: int | None,
+        customer_id: int,
+        lines: list[Line],
+    ) -> None: ...
+
+
+def feed_balance_events(
     store: Store,
     start_text: str,
     end_text: str,
-    segments: list[dict[str, Any]],
+    lines_by_reservation: dict[int, list[Line]],
+    record: BalanceRecorder[Line],
+) -> dict[str, int]:
+    """Feed every charge and settlement before ``end_text`` to ``record``.
+
+    Charges first, then payment rows, each in id order; custody rows
+    in the window total into the returned excluded figures beside the
+    balance, never through ``record``.
+    """
+    excluded = {"deposit_cents": 0, "deposit_refund_cents": 0, "custody_count": 0}
+    for row in store.fetch_all(
+        "SELECT ch.rental_id, rt.reservation_id, rv.customer_id, ch.amount_cents, "
+        "ch.created_at, substr(ch.created_at, 1, 7) AS month FROM charges ch "
+        "JOIN rentals rt ON rt.id = ch.rental_id "
+        "JOIN reservations rv ON rv.id = rt.reservation_id "
+        "WHERE ch.created_at < ? ORDER BY ch.id",
+        (end_text,),
+    ):
+        created = str(row["created_at"])
+        record(
+            month=str(row["month"]) if created >= start_text else None,
+            column="charges_cents",
+            amount=int(row["amount_cents"]),
+            rental_id=int(row["rental_id"]),
+            customer_id=int(row["customer_id"]),
+            lines=lines_by_reservation.get(int(row["reservation_id"]), []),
+        )
+    for row in store.fetch_all(
+        "SELECT p.customer_id, p.rental_id, rt.reservation_id, p.kind, p.amount_cents, "
+        "p.note, p.created_at, substr(p.created_at, 1, 7) AS month FROM payments p "
+        "LEFT JOIN rentals rt ON rt.id = p.rental_id WHERE p.created_at < ? ORDER BY p.id",
+        (end_text,),
+    ):
+        created = str(row["created_at"])
+        column = settlement_column(str(row["kind"]), str(row["note"]))
+        if column is None:
+            if created >= start_text:
+                key = "deposit_cents" if row["kind"] == "deposit" else "deposit_refund_cents"
+                excluded[key] += int(row["amount_cents"])
+                excluded["custody_count"] += 1
+            continue
+        rental_id = row["rental_id"]
+        record(
+            month=str(row["month"]) if created >= start_text else None,
+            column=column,
+            amount=int(row["amount_cents"]),
+            rental_id=None if rental_id is None else int(rental_id),
+            customer_id=int(row["customer_id"]),
+            lines=(
+                lines_by_reservation.get(int(row["reservation_id"]), [])
+                if rental_id is not None
+                else []
+            ),
+        )
+    return excluded
+
+
+def aggregates(
+    store: Store,
+    cohort: _CohortWindow,
     scope_ids: set[int],
 ) -> dict[str, Any]:
     """Per-asset monthly balance shares in scope, plus reconciliation.
@@ -68,11 +146,11 @@ def aggregates(
     set-based queries: lines (depot then asset code), charges, and
     payment rows; custody rows in the window total beside.
     """
+    start_text, end_text, segments = cohort
     state = _cohort_state(segments, blank_month, SUM_KEYS)
     opening: dict[int, int] = {}
     outside_opening = unattributed_opening = window_opening = 0
     window_rentals: set[int] = set()
-    excluded = {"deposit_cents": 0, "deposit_refund_cents": 0, "custody_count": 0}
     lines_by_reservation = _reservation_lines(
         store,
         "SELECT rt.reservation_id FROM charges ch "
@@ -131,50 +209,7 @@ def aggregates(
             add(cell, column, part)
             state.track_seen(asset_id, month, rental_id=rental_id, customer_id=customer_id)
 
-    for row in store.fetch_all(
-        "SELECT ch.rental_id, rt.reservation_id, rv.customer_id, ch.amount_cents, "
-        "ch.created_at, substr(ch.created_at, 1, 7) AS month FROM charges ch "
-        "JOIN rentals rt ON rt.id = ch.rental_id "
-        "JOIN reservations rv ON rv.id = rt.reservation_id "
-        "WHERE ch.created_at < ? ORDER BY ch.id",
-        (end_text,),
-    ):
-        created = str(row["created_at"])
-        record(
-            month=str(row["month"]) if created >= start_text else None,
-            column="charges_cents",
-            amount=int(row["amount_cents"]),
-            rental_id=int(row["rental_id"]),
-            customer_id=int(row["customer_id"]),
-            lines=lines_by_reservation.get(int(row["reservation_id"]), []),
-        )
-    for row in store.fetch_all(
-        "SELECT p.customer_id, p.rental_id, rt.reservation_id, p.kind, p.amount_cents, "
-        "p.note, p.created_at, substr(p.created_at, 1, 7) AS month FROM payments p "
-        "LEFT JOIN rentals rt ON rt.id = p.rental_id WHERE p.created_at < ? ORDER BY p.id",
-        (end_text,),
-    ):
-        created = str(row["created_at"])
-        column = settlement_column(str(row["kind"]), str(row["note"]))
-        if column is None:
-            if created >= start_text:
-                key = "deposit_cents" if row["kind"] == "deposit" else "deposit_refund_cents"
-                excluded[key] += int(row["amount_cents"])
-                excluded["custody_count"] += 1
-            continue
-        rental_id = row["rental_id"]
-        record(
-            month=str(row["month"]) if created >= start_text else None,
-            column=column,
-            amount=int(row["amount_cents"]),
-            rental_id=None if rental_id is None else int(rental_id),
-            customer_id=int(row["customer_id"]),
-            lines=(
-                lines_by_reservation.get(int(row["reservation_id"]), [])
-                if rental_id is not None
-                else []
-            ),
-        )
+    excluded = feed_balance_events(store, start_text, end_text, lines_by_reservation, record)
     _stamp_seen_counts(
         state.monthly,
         state.unattributed,

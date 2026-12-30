@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     ensure_depot_category,
     insert_asset,
     insert_customer,
@@ -17,7 +18,6 @@ from kitward import price_elasticity, price_history
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 CHANGE_AT = "2026-03-01T00:00:00Z"
 AS_OF = "2026-03-29T00:00:00Z"
 
@@ -96,13 +96,7 @@ def world(store: Store) -> Store:
             140000,
         )
         _hire(
-            store,
-            customer_id,
-            gen_id,
-            12500,
-            "2026-03-01T00:00:00Z",
-            "2026-03-08T00:00:00Z",
-            87500,
+            store, customer_id, gen_id, 12500, "2026-03-01T00:00:00Z", "2026-03-08T00:00:00Z", 87500
         )
         # A draft and a cancellation inside the after window hold
         # nothing and must not move utilisation.
@@ -127,22 +121,10 @@ def world(store: Store) -> Store:
             status="cancelled",
         )
         _hire(
-            store,
-            customer_id,
-            saw_id,
-            10000,
-            "2026-02-01T00:00:00Z",
-            "2026-02-08T00:00:00Z",
-            70000,
+            store, customer_id, saw_id, 10000, "2026-02-01T00:00:00Z", "2026-02-08T00:00:00Z", 70000
         )
         _hire(
-            store,
-            customer_id,
-            saw_id,
-            8000,
-            "2026-03-01T00:00:00Z",
-            "2026-03-15T00:00:00Z",
-            112000,
+            store, customer_id, saw_id, 8000, "2026-03-01T00:00:00Z", "2026-03-15T00:00:00Z", 112000
         )
     price_history.record_rate_change(store, "tester", "GEN-1", 12500, "spring demand", at=CHANGE_AT)
     price_history.record_rate_change(store, "tester", "SAW-1", 8000, "quiet fleet", at=CHANGE_AT)
@@ -301,10 +283,7 @@ def test_insufficient_data_is_named_not_invented(store: Store) -> None:
     assert idle["after"]["utilization_percent"] is None
     assert idle["elasticity"] is None
     assert idle["classification"] == "insufficient_data"
-    assert idle["insufficient_reasons"] == [
-        "after_window_empty",
-        "zero_before_utilization",
-    ]
+    assert idle["insufficient_reasons"] == ["after_window_empty", "zero_before_utilization"]
     assert idle["revenue_change_percent"] is None
     free = by_code["FREE-1"]
     assert free["price_change_percent"] is None
@@ -410,7 +389,7 @@ def test_validation_matrix(world: Store, kwargs: dict, code: str) -> None:
 
 
 def test_rows_refuse_foreign_report() -> None:
-    with raises_code(ValidationError, "bad_report"):
-        price_elasticity.elasticity_rows({"changes": [{"change_id": 1}]})
-    with raises_code(ValidationError, "bad_report"):
-        price_elasticity.elasticity_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: price_elasticity.elasticity_rows({"changes": [{"change_id": 1}]})),
+        ("bad_report", lambda: price_elasticity.elasticity_rows({})),
+    )

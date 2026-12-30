@@ -50,22 +50,20 @@ or ISO-8601 text with an explicit offset, as in :mod:`kitward.reports`.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import WEEK as _WEEK
 from kitward.errors import NotFoundError
 from kitward.store import Store, utc_now
+from kitward.timeparse import UTC as UTC
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant, format_instant, parse_instant
 from kitward.trend_support import rounded_places as _rounded
 from kitward.trend_support import slope_values as _slope
 from kitward.validation import require_code, require_int
 
-Instant = datetime | str
-
-UTC = timezone.utc
-
-_WEEK = timedelta(days=7)
 _SECONDS_PER_WEEK = 7 * 24 * 60 * 60
 _TIGHT_SHARE = Fraction(85, 100)
 

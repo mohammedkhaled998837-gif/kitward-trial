@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
@@ -16,6 +18,7 @@ from conftest import (
     insert_reservation,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.fleet_mix import category_mix, fleet_mix_report, mix_rows
@@ -27,8 +30,7 @@ END = "2026-01-11T00:00:00Z"  # ten days
 
 def _seed(store: Store) -> None:
     north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     tool = insert_category(store, "TOOL")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
@@ -99,9 +101,8 @@ def _entry(report: dict, code: str) -> dict:
 
 def test_recommendations_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = fleet_mix_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = fleet_mix_report(store, START, END)
     assert report["window_seconds"] == 10 * 86_400
     assert report["target_utilization_percent"] == 70
 
@@ -220,12 +221,11 @@ def test_empty_store_and_validation(store: Store) -> None:
     assert report["categories"] == []
     assert report["totals"]["rentable_fleet"] == 0
     assert report["totals"]["utilisation_percent"] is None
-    with raises_code(ValidationError, "bad_window"):
-        fleet_mix_report(store, END, START)
-    with raises_code(ValidationError, "bad_time"):
-        fleet_mix_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        fleet_mix_report(store, datetime(2026, 1, 1), END)
+    assert_validation_refusals(
+        ("bad_window", lambda: fleet_mix_report(store, END, START)),
+        ("bad_time", lambda: fleet_mix_report(store, "2026-01-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: fleet_mix_report(store, datetime(2026, 1, 1), END)),
+    )
     for target in (0, 101, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             fleet_mix_report(store, START, END, target_utilization_percent=target)  # type: ignore[arg-type]

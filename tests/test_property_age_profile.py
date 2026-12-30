@@ -5,8 +5,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
@@ -14,25 +13,19 @@ import pytest
 
 from conftest import (
     BrokenTz, OffsetlessTz, WideTz, insert_asset, insert_category,
-    insert_depot, raises_code, run_cli_json, seed_cli)
+    insert_depot, raises_code, UTC, stamp,
+    fraction_2dp as two, percent_2dp as pct, assert_single_asset_cli_law,
+)
 from kitward import asset_age_profile as age
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY, YEAR = 86_400, 365 * 86_400
 BANDS = (("under_1y", 0), ("1_to_3y", YEAR), ("3_to_5y", 3 * YEAR),
          ("5_to_10y", 5 * YEAR), ("over_10y", 10 * YEAR))
 STATUSES = ("available", "maintenance", "retired", "lost")
 DEPOTS = (("EAST", True), ("NORTH", True), ("SOUTH", False))
 CATS = ("EMPTY", "LIFT", "POWER")
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-def two(value: Fraction) -> float:
-    return float((Decimal(value.numerator) / Decimal(value.denominator)).quantize(
-        Decimal("0.01"), ROUND_HALF_UP))
-def pct(part: int, total: int) -> float | None:
-    return two(Fraction(part * 100, total)) if total > 0 else None
 
 
 def world(store: Store) -> list[dict[str, Any]]:
@@ -54,8 +47,7 @@ def world(store: Store) -> list[dict[str, Any]]:
         asset_id = insert_asset(store, code, depots[depot], cats[cat], status=status,
                                 replacement_cents=repl, meter_hours=meter)
         with store.transaction() as conn:
-            conn.execute("UPDATE assets SET created_at = ? WHERE id = ?",
-                         (stamp(born), asset_id))
+            conn.execute("UPDATE assets SET created_at = ? WHERE id = ?", (stamp(born), asset_id))
         rows.append({"code": code, "depot": depot, "cat": cat, "status": status,
                      "born": born, "repl": repl, "meter": meter})
     return rows
@@ -160,12 +152,10 @@ def test_boundaries_validation_and_single(store: Store) -> None:
     rows = world(store)
     born = {r["code"]: r["born"] for r in rows}
     # Exactly 365 days old sits in 1_to_3y; exactly at life is not past it.
-    edge = age.asset_age(store, " NEW-1 ", as_of=born["NEW-1"] + timedelta(days=365),
-                         life_years=1)
+    edge = age.asset_age(store, " NEW-1 ", as_of=born["NEW-1"] + timedelta(days=365), life_years=1)
     assert edge["band"] == "1_to_3y" and edge["past_life"] is False
     assert edge["remaining_life_percent"] == 0.0 and edge["age_rank"] >= 1
-    over = age.asset_age(store, "NEW-1",
-                         as_of=born["NEW-1"] + timedelta(days=405), life_years=1)
+    over = age.asset_age(store, "NEW-1", as_of=born["NEW-1"] + timedelta(days=405), life_years=1)
     assert over["past_life"] is True and over["remaining_life_percent"] < 0
     moment = datetime(2026, 1, 1, tzinfo=UTC)
     plain = age.age_profile(store, as_of=moment)
@@ -185,9 +175,8 @@ def test_boundaries_validation_and_single(store: Store) -> None:
     for bad in ("2026-01-01T00:00:00.500Z", "2026-01-01", "", "x" * 5000,
                 datetime(2026, 1, 1), 20260101, *[datetime(2026, 1, 1, tzinfo=tz)
                 for tz in (OffsetlessTz(), BrokenTz(), WideTz())]):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             age.age_profile(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     # Precedence: as_of, life, limit, depot, category (stacked faults).
     with raises_code(ValidationError, "bad_time"):
         age.age_profile(store, as_of="junk", life_years=0, limit=0)
@@ -202,21 +191,8 @@ def test_boundaries_validation_and_single(store: Store) -> None:
     for foreign in ({}, {"assets": "x"}, {"assets": [{"nope": 1}]}, []):
         with raises_code(ValidationError, "bad_report"):
             age.age_rows(foreign)  # type: ignore[arg-type]
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
-    seed_cli(db, capsys, category=("POWER", "Power"),
-             assets=(("GEN-1", "Generator", "100.00", "500.00", "1000.00"),))
-    code, payload = run_cli_json(db, capsys, "report", "asset-age-profile",
-                                 "--at", "2027-01-01T00:00:00Z", "--life-years", "1")
-    assert code == 0 and payload["totals"]["asset_count"] == 1
-    assert payload["assets"][0]["asset_code"] == "GEN-1"
-    assert payload["assets"][0]["band"] == "under_1y"
-    code, rows = run_cli_json(db, capsys, "report", "asset-age-profile-rows",
-                              "--depot", "MAIN", "--limit", "1")
-    assert code == 0 and rows[0]["asset_code"] == "GEN-1"
-    code, payload = run_cli_json(db, capsys, "report", "asset-age-profile",
-                                 "--depot", "EAST")
-    assert code == 1 and payload["error"] == "depot_not_found"
-    code, payload = run_cli_json(db, capsys, "report", "asset-age-profile",
-                                 "--life-years", "0")
-    assert code == 2 and payload["error"] == "bad_int"
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert_single_asset_cli_law(db, capsys, "asset-age-profile", "under_1y",
+        count_in_totals=True,
+        report_args=("--at", "2027-01-01T00:00:00Z", "--life-years", "1"),
+        bad_args=("--life-years", "0"))

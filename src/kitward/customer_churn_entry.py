@@ -14,9 +14,19 @@ from fractions import Fraction
 from itertools import pairwise
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.trend_support import rounded as two_decimals
 
-SECONDS_PER_DAY = 86_400
+
+def customer_head(history: dict[str, Any]) -> dict[str, Any]:
+    """The identity head every churn entry starts with, in order."""
+    return {
+        "customer_code": str(history["customer_code"]),
+        "name": str(history["name"]),
+        "contact": str(history["contact"]),
+        "blocked": bool(history["blocked"]),
+        "registered_at": history["registered_at"],
+    }
 
 
 def median_gap_seconds(returns: list[datetime]) -> Fraction | None:
@@ -81,11 +91,7 @@ def row(
         reasons.append("blocked")
 
     return {
-        "customer_code": str(history["customer_code"]),
-        "name": str(history["name"]),
-        "contact": str(history["contact"]),
-        "blocked": bool(history["blocked"]),
-        "registered_at": history["registered_at"],
+        **customer_head(history),
         "status": status,
         "reasons": reasons,
         "completed_rentals": completed,

@@ -5,22 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from conftest import assert_validation_refusals, raises_code
 from kitward.asset_reports import asset_history
 from kitward.errors import NotFoundError, ValidationError
 from kitward.importing import import_records, parse_import_text
-from kitward.reports import (
-    customer_balances,
-    overdue_rentals,
-    revenue,
-    utilization,
-)
+from kitward.reports import customer_balances, overdue_rentals, revenue, utilization
 from kitward.store import Store
-from kitward.transfer_io import (
-    EXPORTABLE,
-    export_csv,
-    export_json,
-    export_records,
-)
+from kitward.transfer_io import EXPORTABLE, export_csv, export_json, export_records
 
 NOW = "2025-12-31T09:00:00Z"
 
@@ -94,16 +85,7 @@ def seed(store: Store) -> None:
                     20000,
                     NOW,
                 ),
-                (
-                    3,
-                    5,
-                    "2026-01-06T08:00:00Z",
-                    "2026-01-07T12:00:00Z",
-                    None,
-                    "out",
-                    10000,
-                    NOW,
-                ),
+                (3, 5, "2026-01-06T08:00:00Z", "2026-01-07T12:00:00Z", None, "out", 10000, NOW),
             ],
         )
         conn.executemany(
@@ -210,12 +192,10 @@ def test_utilization_clips_to_window_and_includes_idle_assets(seeded: Store) -> 
 
 
 def test_utilization_rejects_bad_windows(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as raised:
-        utilization(seeded, "2026-01-11T00:00:00Z", "2026-01-01T00:00:00Z")
-    assert raised.value.code == "bad_window"
-    with pytest.raises(ValidationError) as raised:
-        utilization(seeded, "2026-01-01T00:00:00", "2026-01-11T00:00:00Z")
-    assert raised.value.code == "bad_time"
+    assert_validation_refusals(
+        ("bad_window", lambda: utilization(seeded, "2026-01-11T00:00:00Z", "2026-01-01T00:00:00Z")),
+        ("bad_time", lambda: utilization(seeded, "2026-01-01T00:00:00", "2026-01-11T00:00:00Z")),
+    )
 
 
 def test_revenue_splits_multi_depot_charges_exactly(seeded: Store) -> None:
@@ -305,9 +285,8 @@ def test_asset_history_merges_every_source(seeded: Store) -> None:
     assert "deposit held 50000 cents" in details
     assert "inspection #1 fail, damage 2500 cents on rental #1: chuck wobble" in details
     assert "transfer #1 planned from NORTH to SOUTH" in details
-    with pytest.raises(NotFoundError) as raised:
+    with raises_code(NotFoundError, "asset_not_found"):
         asset_history(seeded, "NOPE-9")
-    assert raised.value.code == "asset_not_found"
 
 
 def test_export_allowlist_and_formats(seeded: Store) -> None:
@@ -500,6 +479,5 @@ def test_export_refuses_blob_and_wrong_typed_cells(seeded: Store) -> None:
         conn.execute(
             "UPDATE customers SET name = 'Fine', credit_limit_cents = 1.5 WHERE code = 'BLOB-1'"
         )
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_export"):
         export_json(seeded, "customers")
-    assert raised.value.code == "bad_export"

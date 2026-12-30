@@ -13,16 +13,14 @@ checks live here too; the report module shapes rows and ranks.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.depot_staffing_demand import moment as moment
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import MAX_WINDOW_DAYS as MAX_WINDOW_DAYS
 from kitward.trend_support import percent as percent
 
-Instant = datetime | str
-SECONDS_PER_DAY = 86_400
-MAX_WINDOW_DAYS = 3_660
 _RENTAL_KEYS = ("checkouts", "checkout_lines", "returns", "return_lines")
 COUNT_KEYS: tuple[str, ...] = (*_RENTAL_KEYS, "late_returns", "on_time_returns")
 COUNT_KEYS += ("deliveries_done", "collections_done", "maintenance_done", "inspections")

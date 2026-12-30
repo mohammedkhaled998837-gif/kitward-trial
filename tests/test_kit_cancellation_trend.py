@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
+    assert_count_values,
+    assert_empty_trend,
+    assert_fields,
+    assert_month_fields,
+    assert_partial_offset_totals,
+    assert_rows_sum,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     book_with_notice,
     by_code,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
-    insert_kit,
+    entry_codes,
     insert_reservation,
     month_field,
     raises_code,
+    read_only,
+    seed_trend_registry,
+    trend_world,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.kit_cancellation_trend import (
     kit_cancellation_trend,
     kit_cancellation_trend_report,
@@ -24,8 +31,6 @@ from kitward.kit_cancellation_trend import (
 )
 from kitward.store import Store
 
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
 A_LOST = (0, 0, 1, 1, 2, 2)
 SAW_LOST = (2, 2, 1, 1, 0, 0)
 
@@ -39,16 +44,15 @@ def seed_world(store: Store) -> None:
     drill, so it sees four bookings and two lost every month and is
     never whole.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, power)
-    insert_kit(store, "KIT-A", [gen, drill])
-    insert_kit(store, "KIT-B", [saw, drill])
-    insert_kit(store, "KIT-EMPTY", [])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER",),
+        ("CUST-1",),
+        (("GEN-1", "NORTH", "POWER"), ("DRILL-1", "NORTH", "POWER"), ("SAW-1", "SOUTH", "POWER")),
+        (("KIT-A", ("GEN-1", "DRILL-1")), ("KIT-B", ("SAW-1", "DRILL-1")), ("KIT-EMPTY", ())),
+    )
+    customer, gen, drill, saw = ids["CUST-1"], ids["GEN-1"], ids["DRILL-1"], ids["SAW-1"]
     streams = (
         ([gen, drill], A_LOST, "confirmed", 20000, True),
         ([saw], SAW_LOST, "fulfilled", 10000, False),
@@ -72,22 +76,18 @@ def seed_world(store: Store) -> None:
     store.connection.commit()
 
 
-def test_worsening_kit_and_never_whole_kit_exact(store: Store) -> None:
-    seed_world(store)
-    before = audit_count(store)
-    report = kit_cancellation_trend_report(store, START, END)
-    assert audit_count(store) == before
+world = trend_world(seed_world)
+
+
+def test_worsening_kit_and_never_whole_kit_exact(world: Store) -> None:
+    with read_only(world):
+        report = kit_cancellation_trend_report(world, START, END)
     entries = by_code(report["kits"], "kit_code")
     kit_a, kit_b, empty = entries["KIT-A"], entries["KIT-B"], entries["KIT-EMPTY"]
 
-    assert month_field(kit_a["months"], "cancellation_rate_percent") == [
-        0.0,
-        0.0,
-        50.0,
-        50.0,
-        100.0,
-        100.0,
-    ]
+    assert_month_fields(
+        kit_a["months"], cancellation_rate_percent=[0.0, 0.0, 50.0, 50.0, 100.0, 100.0]
+    )
     assert kit_a["bookings"] == 12 and kit_a["lost"] == 6 and kit_a["cancelled"] == 6
     assert kit_a["whole_bookings"] == 12 and kit_a["partial_bookings"] == 0
     assert kit_a["whole_lost"] == 6 and kit_a["partial_lost"] == 0
@@ -122,12 +122,9 @@ def test_worsening_kit_and_never_whole_kit_exact(store: Store) -> None:
     assert kit_b["notice_known"] == 6 and kit_b["short_notice"] == 6
     assert kit_b["unknown_notice"] == 6 and kit_b["average_notice_days"] == 1.0
     assert kit_b["share_of_lost_percent"] == 66.67 and kit_b["rank"] == 1
-    assert kit_b["reasons"] == [
-        "high_cancellation",
-        "short_notice",
-        "unknown_notice",
-        "never_whole",
-    ]
+    assert_fields(
+        kit_b, reasons=["high_cancellation", "short_notice", "unknown_notice", "never_whole"]
+    )
 
     assert empty["direction"] == "no_bookings" and empty["empty"] is True
     assert empty["reasons"] == ["no_bookings", "empty"]
@@ -145,48 +142,45 @@ def test_worsening_kit_and_never_whole_kit_exact(store: Store) -> None:
     assert totals["highest_rate_kit"] == "KIT-B"
     assert totals["kits"] == 3 and totals["empty_kits"] == 1
     assert totals["kits_with_cancellations"] == 2
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["stable"] == 1
-    assert totals["direction_counts"]["no_bookings"] == 1
+    assert_count_values(totals, "direction_counts", strong_worsening=1, stable=1, no_bookings=1)
     assert month_field(report["months"], "distinct_bookings") == [4] * 6
     assert month_field(report["months"], "distinct_lost") == [2] * 6
     assert month_field(report["months"], "active_kits") == [2] * 6
     assert all(month_field(report["months"], "complete"))
 
 
-def test_filter_limit_single_and_rows(store: Store) -> None:
-    seed_world(store)
-    only_a = kit_cancellation_trend_report(store, START, END, kit_code="KIT-A")
-    assert [e["kit_code"] for e in only_a["kits"]] == ["KIT-A"]
+def test_filter_limit_single_and_rows(world: Store) -> None:
+    only_a = kit_cancellation_trend_report(world, START, END, kit_code="KIT-A")
+    assert entry_codes(only_a, "kits", "kit_code") == ["KIT-A"]
     assert only_a["kits"][0]["rank"] == 2
     assert only_a["totals"]["bookings"] == 36 and only_a["totals"]["lost"] == 18
-    limited = kit_cancellation_trend_report(store, START, END, limit=1)
-    assert [e["kit_code"] for e in limited["kits"]] == ["KIT-B"]
+    limited = kit_cancellation_trend_report(world, START, END, limit=1)
+    assert entry_codes(limited, "kits", "kit_code") == ["KIT-B"]
     assert limited["totals"]["lost"] == 18
 
-    single = kit_cancellation_trend(store, "KIT-A", START, END)
+    single = kit_cancellation_trend(world, "KIT-A", START, END)
     assert single["rank"] == 2 and single["fleet_lost"] == 18
     with raises_code(NotFoundError, "kit_not_found"):
-        kit_cancellation_trend(store, "NOPE", START, END)
+        kit_cancellation_trend(world, "NOPE", START, END)
 
-    rows = kit_cancellation_trend_rows(kit_cancellation_trend_report(store, START, END))
+    rows = kit_cancellation_trend_rows(kit_cancellation_trend_report(world, START, END))
     assert len(rows) == 18
-    assert sum(int(row["lost"]) for row in rows) == 18
+    assert_rows_sum(rows, "lost", 18)
     assert rows[0]["kit_code"] == "KIT-B" and rows[0]["label"] == "2026-01"
     assert rows[0]["whole"] == 0 and rows[0]["partial"] == 4
-    with raises_code(ValidationError, "bad_report"):
-        kit_cancellation_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_cancellation_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_cancellation_trend_rows, "kits", "kit_code", "X")
 
 
 def test_expired_whole_booking_and_unrentable_component(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    first = insert_asset(store, "AAA-1", depot, category)
-    second = insert_asset(store, "BBB-1", depot, category)
-    insert_kit(store, "KIT-A", [first, second])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH",),
+        ("POWER",),
+        ("CUST-1",),
+        (("AAA-1", "NORTH", "POWER"), ("BBB-1", "NORTH", "POWER")),
+        (("KIT-A", ("AAA-1", "BBB-1")),),
+    )
+    customer, first, second = ids["CUST-1"], ids["AAA-1"], ids["BBB-1"]
     store.connection.execute("UPDATE assets SET status = 'retired' WHERE id = ?", (second,))
     reservation = insert_reservation(
         store,
@@ -198,8 +192,7 @@ def test_expired_whole_booking_and_unrentable_component(store: Store) -> None:
         quoted_cents=10001,
     )
     store.connection.execute(
-        "UPDATE reservations SET created_at = '2026-01-05T00:00:00Z' WHERE id = ?",
-        (reservation,),
+        "UPDATE reservations SET created_at = '2026-01-05T00:00:00Z' WHERE id = ?", (reservation,)
     )
     store.connection.commit()
     report = kit_cancellation_trend_report(store, START, "2026-04-01T00:00:00Z")
@@ -218,30 +211,33 @@ def test_expired_whole_booking_and_unrentable_component(store: Store) -> None:
     assert report["months"][1]["cancellation_rate_percent"] is None
 
 
-def test_partial_months_and_offset_equivalence(store: Store) -> None:
-    seed_world(store)
-    report = kit_cancellation_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
-    assert month_field(report["months"], "label") == ["2026-01", "2026-02", "2026-03"]
-    assert month_field(report["months"], "complete") == [False, True, False]
+def test_partial_months_and_offset_equivalence(world: Store) -> None:
     # February and March cohorts: eight distinct bookings, four lost.
-    assert report["totals"]["distinct_bookings"] == 8
-    assert report["totals"]["distinct_lost"] == 4
-    assert report["totals"]["bookings"] == 12 and report["totals"]["lost"] == 5
-    offset = kit_cancellation_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+    assert_partial_offset_totals(
+        kit_cancellation_trend_report,
+        world,
+        START,
+        END,
+        distinct_bookings=8,
+        distinct_lost=4,
+        bookings=12,
+        lost=5,
     )
-    plain = kit_cancellation_trend_report(store, START, END)
-    assert offset["totals"] == plain["totals"]
 
 
 def test_empty_store(store: Store) -> None:
-    report = kit_cancellation_trend_report(store, START, END)
-    assert report["kits"] == []
-    assert report["totals"]["bookings"] == 0
-    assert report["totals"]["distinct_bookings"] == 0
-    assert report["totals"]["cancellation_rate_percent"] is None
-    assert report["totals"]["fastest_worsening_kit"] is None
-    assert report["totals"]["highest_rate_kit"] is None
+    assert_empty_trend(
+        kit_cancellation_trend_report,
+        store,
+        START,
+        END,
+        "kits",
+        bookings=0,
+        distinct_bookings=0,
+        cancellation_rate_percent=None,
+        fastest_worsening_kit=None,
+        highest_rate_kit=None,
+    )
 
 
 def test_validation(store: Store) -> None:

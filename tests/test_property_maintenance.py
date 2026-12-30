@@ -16,23 +16,25 @@ whole snapshot untouched.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     audit_actions,
     audit_count,
     insert_asset,
     insert_category,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_maintenance,
     insert_reservation,
     insert_transfer,
     raises_code,
     stamp,
+    unchanged,
 )
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.maintenance import (
@@ -45,7 +47,6 @@ from kitward.maintenance import (
 )
 from kitward.store import Store
 
-UTC = timezone.utc
 BASE = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 
 
@@ -56,8 +57,7 @@ def moment(days: float = 0, hours: float = 0, seconds: float = 0) -> datetime:
 @pytest.fixture()
 def yard(store: Store) -> dict[str, int]:
     """Two depots (ids 1 and 2), one category, one customer."""
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     category = insert_category(store, "POWER", name="Power tools")
     customer = insert_customer(store, "CUST-1")
     return {"north": north, "south": south, "category": category, "customer": customer}
@@ -465,21 +465,15 @@ def test_transition_matrix_and_audit_trail(store: Store, actor: str, yard: dict[
     # Terminal orders refuse every verb, typed, leaving no trace.
     for terminal in (done_order, cancelled, direct):
         for operation in (start_maintenance, cancel_maintenance):
-            before = snapshot(store)
-            with raises_code(StateError, "bad_transition"):
+            with unchanged(store, snapshot), raises_code(StateError, "bad_transition"):
                 operation(store, actor, int(terminal["id"]))
-            assert snapshot(store) == before
-        before = snapshot(store)
-        with raises_code(StateError, "bad_transition"):
+        with unchanged(store, snapshot), raises_code(StateError, "bad_transition"):
             complete_maintenance(store, actor, int(terminal["id"]))
-        assert snapshot(store) == before
     # In-progress refuses a second start but accepts the other verbs.
     running = schedule_maintenance(store, actor, "EXC-1", "service", moment(7), moment(8))
     start_maintenance(store, actor, int(running["id"]))
-    before = snapshot(store)
-    with raises_code(StateError, "bad_transition"):
+    with unchanged(store, snapshot), raises_code(StateError, "bad_transition"):
         start_maintenance(store, actor, int(running["id"]))
-    assert snapshot(store) == before
     # Unknown and hostile ids refuse typed for every verb, unrendered.
     for operation in (start_maintenance, cancel_maintenance):
         with raises_code(NotFoundError, "maintenance_not_found"):

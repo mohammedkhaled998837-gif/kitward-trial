@@ -65,6 +65,8 @@ from typing import Any
 
 from kitward.errors import ValidationError
 
+_stat = os.stat
+
 BACKEND_ENV = "KITWARD_SECRET_BACKEND"
 SECRETS_DIR_ENV = "KITWARD_SECRETS_DIR"
 KEYRING_SERVICE_ENV = "KITWARD_KEYRING_SERVICE"
@@ -212,7 +214,7 @@ def _read_secret_file(path: Path, description: str) -> SecretValue:
     error.
     """
     try:
-        info = os.stat(path)
+        info = _stat(path)
     except OSError as exc:
         raise SecretError(f"{description} does not name a readable secret file") from exc
     if not stat.S_ISREG(info.st_mode):

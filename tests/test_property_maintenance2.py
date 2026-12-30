@@ -16,7 +16,7 @@ import random
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from conftest import CREATED, OffsetlessTz, raises_code, stamp
+from conftest import CREATED, OffsetlessTz, raises_code, stamp, unchanged
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.ledger import MAX_AMOUNT_CENTS
 from kitward.maintenance import (
@@ -77,10 +77,8 @@ def test_meter_law_at_the_boundary(store: Store, actor: str, yard: dict[str, int
     add_asset(store, yard, "HOSTILE-1", meter_hours=500)
     order = schedule_maintenance(store, actor, "HOSTILE-1", "service", moment(1), moment(2))
     for bad in (-1, True, 1.5, "500", 10**5000):
-        before = snapshot(store)
-        with raises_code(ValidationError, "bad_int"):
+        with unchanged(store, snapshot), raises_code(ValidationError, "bad_int"):
             complete_maintenance(store, actor, int(order["id"]), meter_at_service=bad)  # type: ignore[arg-type]
-        assert snapshot(store) == before
 
 
 def test_cost_law_at_the_boundary(store: Store, actor: str, yard: dict[str, int]) -> None:
@@ -100,8 +98,7 @@ def test_cost_law_at_the_boundary(store: Store, actor: str, yard: dict[str, int]
     # No override keeps the quote; an override replaces it exactly.
     assert complete_maintenance(store, actor, int(quoted["id"]), cost_cents=0)["cost_cents"] == 0
     for bad in (-1, MAX_AMOUNT_CENTS + 1, True, 1.5, "100", 10**5000, -(10**5000)):
-        before = snapshot(store)
-        with raises_code(ValidationError, "bad_money"):
+        with unchanged(store, snapshot), raises_code(ValidationError, "bad_money"):
             schedule_maintenance(
                 store,
                 actor,
@@ -111,13 +108,10 @@ def test_cost_law_at_the_boundary(store: Store, actor: str, yard: dict[str, int]
                 moment(8),
                 cost_cents=bad,  # type: ignore[arg-type]
             )
-        assert snapshot(store) == before
     pending = schedule_maintenance(store, actor, "EXC-1", "service", moment(7), moment(8))
     for bad in (-1, MAX_AMOUNT_CENTS + 1, True, 1.5, "100", 10**5000):
-        before = snapshot(store)
-        with raises_code(ValidationError, "bad_money"):
+        with unchanged(store, snapshot), raises_code(ValidationError, "bad_money"):
             complete_maintenance(store, actor, int(pending["id"]), cost_cents=bad)  # type: ignore[arg-type]
-        assert snapshot(store) == before
     assert (
         complete_maintenance(store, actor, int(pending["id"]), cost_cents=MAX_AMOUNT_CENTS)[
             "cost_cents"
@@ -205,9 +199,8 @@ def test_due_report_matches_register_model(store: Store, actor: str, yard: dict[
             str(row["asset_code"]) for row in due[1:]
         ]
     # The report itself writes nothing.
-    before = snapshot(store)
-    maintenance_due(store)
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        maintenance_due(store)
 
 
 # ---------------------------------------------------------------------------
@@ -255,10 +248,8 @@ def test_possession_guards_and_release(store: Store, actor: str, yard: dict[str,
     out_order = schedule_maintenance(store, actor, "OUT-1", "service", moment(5), moment(6))
     road_order = schedule_maintenance(store, actor, "ROAD-1", "service", moment(5), moment(6))
     for order, code in ((out_order, "asset_out_on_rental"), (road_order, "asset_in_transit")):
-        before = snapshot(store)
-        with raises_code(StateError, code):
+        with unchanged(store, snapshot) as before, raises_code(StateError, code):
             start_maintenance(store, actor, int(order["id"]))
-        assert snapshot(store) == before
         with raises_code(StateError, code):
             complete_maintenance(store, actor, int(order["id"]), meter_at_service=200)
         assert snapshot(store) == before
@@ -285,10 +276,8 @@ def test_possession_guards_and_release(store: Store, actor: str, yard: dict[str,
     held = schedule_maintenance(store, actor, "OUT-1", "repair", moment(7), moment(8))
     start_maintenance(store, actor, int(held["id"]))
     second_rental = send_out(store, yard, out_id)
-    before = snapshot(store)
-    with raises_code(StateError, "asset_out_on_rental"):
+    with unchanged(store, snapshot), raises_code(StateError, "asset_out_on_rental"):
         complete_maintenance(store, actor, int(held["id"]))
-    assert snapshot(store) == before
     assert asset_state(store, "OUT-1")[0] == "maintenance"
     store.connection.execute(
         "UPDATE rentals SET status = 'returned', returned_at = ? WHERE id = ?",
@@ -314,12 +303,7 @@ def test_offset_equivalence_and_touching_across_zones(
         add_asset(store, yard, code)
         zone = timezone(timedelta(hours=offset))
         order = schedule_maintenance(
-            store,
-            actor,
-            code,
-            "service",
-            moment(2).astimezone(zone),
-            moment(4).astimezone(zone),
+            store, actor, code, "service", moment(2).astimezone(zone), moment(4).astimezone(zone)
         )
         assert order["starts_at"] == stamp(moment(2))
         assert order["ends_at"] == stamp(moment(4))
@@ -387,10 +371,8 @@ def test_hostile_schedule_inputs_refuse_without_trace(
             "ends_at": moment(4),
         }
         call.update(overrides)
-        before = snapshot(store)
-        with raises_code(error, code):
+        with unchanged(store, snapshot), raises_code(error, code):
             schedule_maintenance(store, **call)
-        assert snapshot(store) == before
     # Text is stored stripped, at the exact length limits.
     order = schedule_maintenance(
         store,
@@ -413,10 +395,8 @@ def test_retired_or_lost_meanwhile_blocks_start_not_cancel(
         order = schedule_maintenance(store, actor, "EXC-1", "service", moment(2), moment(4))
         store.connection.execute("UPDATE assets SET status = ? WHERE code = 'EXC-1'", (status,))
         store.connection.commit()
-        before = snapshot(store)
-        with raises_code(StateError, f"asset_{status}"):
+        with unchanged(store, snapshot), raises_code(StateError, f"asset_{status}"):
             start_maintenance(store, actor, int(order["id"]))
-        assert snapshot(store) == before
         # Cancelling is still allowed, and never resurrects the asset.
         cancel_maintenance(store, actor, int(order["id"]))
         assert asset_state(store, "EXC-1")[0] == status
@@ -456,34 +436,35 @@ def test_listing_filters_order_and_read_only(
             status = "cancelled"
         model.append((stamp(starts), int(order["id"]), code, status))
     model.sort()
-    before = snapshot(store)
-    assert [(str(r["starts_at"]), int(r["id"])) for r in list_maintenance(store)] == [
-        (starts, order_id) for starts, order_id, _, _ in model
-    ]
-    for code in codes:
-        assert [int(r["id"]) for r in list_maintenance(store, asset_code=code)] == [
-            order_id for _, order_id, asset, _ in model if asset == code
-        ]
-    for status in ("scheduled", "in_progress", "done", "cancelled"):
-        assert [int(r["id"]) for r in list_maintenance(store, status=status)] == [
-            order_id for _, order_id, _, held in model if held == status
+    with unchanged(store, snapshot):
+        assert [(str(r["starts_at"]), int(r["id"])) for r in list_maintenance(store)] == [
+            (starts, order_id) for starts, order_id, _, _ in model
         ]
         for code in codes:
-            assert [
-                int(r["id"]) for r in list_maintenance(store, asset_code=code, status=status)
-            ] == [
-                order_id for _, order_id, asset, held in model if asset == code and held == status
+            assert [int(r["id"]) for r in list_maintenance(store, asset_code=code)] == [
+                order_id for _, order_id, asset, _ in model if asset == code
             ]
-    assert {status for _, _, _, status in model} == {
-        "scheduled",
-        "in_progress",
-        "done",
-        "cancelled",
-    }
-    with raises_code(NotFoundError, "asset_not_found"):
-        list_maintenance(store, asset_code="NOPE")
-    for bad_status in ("pending", "", "DONE", 10**5000, "x" * 10000):
-        with raises_code(ValidationError, "bad_choice") as caught:
-            list_maintenance(store, status=bad_status)  # type: ignore[arg-type]
-        assert "xxxx" not in str(caught.value)
-    assert snapshot(store) == before
+        for status in ("scheduled", "in_progress", "done", "cancelled"):
+            assert [int(r["id"]) for r in list_maintenance(store, status=status)] == [
+                order_id for _, order_id, _, held in model if held == status
+            ]
+            for code in codes:
+                assert [
+                    int(r["id"]) for r in list_maintenance(store, asset_code=code, status=status)
+                ] == [
+                    order_id
+                    for _, order_id, asset, held in model
+                    if asset == code and held == status
+                ]
+        assert {status for _, _, _, status in model} == {
+            "scheduled",
+            "in_progress",
+            "done",
+            "cancelled",
+        }
+        with raises_code(NotFoundError, "asset_not_found"):
+            list_maintenance(store, asset_code="NOPE")
+        for bad_status in ("pending", "", "DONE", 10**5000, "x" * 10000):
+            with raises_code(ValidationError, "bad_choice") as caught:
+                list_maintenance(store, status=bad_status)  # type: ignore[arg-type]
+            assert "xxxx" not in str(caught.value)

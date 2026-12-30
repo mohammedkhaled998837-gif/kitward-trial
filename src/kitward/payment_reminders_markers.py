@@ -12,12 +12,7 @@ from kitward.timeparse import format_instant
 SENT_ACTION = "payment_reminder.sent"
 CHANNELS = ("email", "phone", "letter", "sms", "in_person")
 # (level, name, whole days overdue at which the level is reached)
-ESCALATION_LEVELS = (
-    (1, "gentle", 1),
-    (2, "firm", 14),
-    (3, "final", 30),
-    (4, "collections", 60),
-)
+ESCALATION_LEVELS = ((1, "gentle", 1), (2, "firm", 14), (3, "final", 30), (4, "collections", 60))
 
 
 def level_for_age(age_days: int) -> tuple[int, str | None]:

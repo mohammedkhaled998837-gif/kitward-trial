@@ -38,31 +38,30 @@ from kitward.damage_data import _scope
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import report_entry as _report_entry
+from kitward.trend_support import report_rows as _report_rows
 from kitward.validation import require_code
 
 __all__ = ["SEVERITY_BANDS", "Instant", "asset_damage", "damage_report", "damage_rows"]
 
 
-def damage_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def damage_report(call: TrendCall) -> dict[str, Any]:
     """Damage by asset, category, depot, customer and month, exact."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start = _instant(starts_at, field="starts_at")
     end = _instant(ends_at, field="ends_at")
     require_window(start, end)
-    if limit is not None and (
-        isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000
+    if call.limit is not None and (
+        isinstance(call.limit, bool)
+        or not isinstance(call.limit, int)
+        or not 1 <= call.limit <= 1000
     ):
         raise ValidationError("limit must be a whole number from 1 to 1000", code="bad_int")
     month_keys = _months(start, end)
-    assets, scope = _scope(store, depot_code, category_code)
-    filtered = depot_code is not None or category_code is not None
+    assets, scope = _scope(store, call.depot_code, call.category_code)
+    filtered = call.depot_code is not None or call.category_code is not None
     start_text, end_text = format_instant(start), format_instant(end)
 
     cohort = _load(store, assets, scope, month_keys, start_text, end_text, filtered)
@@ -133,7 +132,7 @@ def damage_report(
     return {
         "starts_at": start_text,
         "ends_at": end_text,
-        "assets": asset_rows[:limit] if limit is not None else asset_rows,
+        "assets": asset_rows[: call.limit] if call.limit is not None else asset_rows,
         "by_category": rollup("category_code"),
         "by_depot": rollup("depot_code"),
         "by_customer": customer_rows,
@@ -154,39 +153,41 @@ def asset_damage(
     if store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,)) is None:
         raise NotFoundError(f"asset {code!r} does not exist", code="asset_not_found")
     report = damage_report(store, starts_at, ends_at)
-    for entry in report["assets"]:
-        if entry["asset_code"] == code:
-            return {"starts_at": report["starts_at"], "ends_at": report["ends_at"], **entry}
-    raise NotFoundError(
-        f"asset {code!r} does not exist", code="asset_not_found"
-    )  # pragma: no cover
+    return _report_entry(
+        report,
+        "assets",
+        "asset_code",
+        code,
+        ("starts_at", "ends_at"),
+        missing=NotFoundError(f"asset {code!r} does not exist", code="asset_not_found"),
+    )
 
 
 def damage_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat per-asset rows for CSV/table rendering."""
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list) or any(
-        not isinstance(entry, Mapping) or "asset_code" not in entry for entry in assets
-    ):
-        raise ValidationError("report is not a damage report", code="bad_report")
-    fields = [
-        "rank",
-        "asset_code",
-        "depot_code",
-        "category_code",
-        "status",
-        "inspections",
-        "failed_inspections",
-        "inspection_damage_cents",
-        "damage_events",
-        "charge_gross_cents",
-        "charge_credits_cents",
-        "charge_net_cents",
-        "claims",
-        "claimed_cents",
-        "assessed_cents",
-        "settled_recovery_cents",
-        "rentals_returned",
-        "damaged_rentals",
-    ]
-    return [{field: entry[field] for field in fields} for entry in assets]
+    return _report_rows(
+        report,
+        "assets",
+        "report is not a damage report",
+        ("asset_code",),
+        [
+            "rank",
+            "asset_code",
+            "depot_code",
+            "category_code",
+            "status",
+            "inspections",
+            "failed_inspections",
+            "inspection_damage_cents",
+            "damage_events",
+            "charge_gross_cents",
+            "charge_credits_cents",
+            "charge_net_cents",
+            "claims",
+            "claimed_cents",
+            "assessed_cents",
+            "settled_recovery_cents",
+            "rentals_returned",
+            "damaged_rentals",
+        ],
+    )

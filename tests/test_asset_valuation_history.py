@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import pytest
 
+from conftest import audit_count, raises_code, unchanged
 from kitward import asset_valuation_history, depreciation
 from kitward.errors import ValidationError
 from kitward.store import Store
 from test_depreciation import instant, make_asset
-
-UTC = timezone.utc
 
 
 def series(store: Store, **overrides: Any) -> dict[str, Any]:
@@ -29,8 +28,8 @@ def series(store: Store, **overrides: Any) -> dict[str, Any]:
 
 
 def seed_fleet(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
-    make_asset(store, "DRILL-1", cost_cents=60000, created_at="2026-02-01T00:00:00Z")
+    make_asset(store, "GEN-1", replacement_cents=120000)
+    make_asset(store, "DRILL-1", replacement_cents=60000, created_at="2026-02-01T00:00:00Z")
 
 
 def test_series_points_and_deltas_exact(store: Store) -> None:
@@ -95,11 +94,7 @@ def test_points_agree_with_fleet_valuation(store: Store) -> None:
     )
     for point in result["points"]:
         totals = depreciation.fleet_valuation(
-            store,
-            "declining_balance",
-            5,
-            10,
-            as_of=instant(point["as_of"]),
+            store, "declining_balance", 5, 10, as_of=instant(point["as_of"])
         )["totals"]
         assert point["book_value_cents"] == totals["book_value_cents"]
         assert point["accumulated_cents"] == totals["accumulated_cents"]
@@ -138,11 +133,8 @@ def test_iso_text_and_offset_inputs(store: Store) -> None:
 
 def test_series_is_read_only(store: Store) -> None:
     seed_fleet(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    series(store)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        series(store)
 
 
 @pytest.mark.parametrize(
@@ -159,15 +151,10 @@ def test_series_is_read_only(store: Store) -> None:
         ({"starts": datetime(2026, 1, 1)}, "bad_time"),
         ({"starts": "2026-01-01"}, "bad_time"),
         ({"ends": instant("2026-04-01T00:00:00Z").replace(microsecond=500000)}, "bad_time"),
-        (
-            {"ends": instant("2029-01-01T00:00:00Z"), "step_days": 1},
-            "bad_window",
-        ),
+        ({"ends": instant("2029-01-01T00:00:00Z"), "step_days": 1}, "bad_window"),
     ],
 )
 def test_invalid_series_refused(store: Store, overrides: dict[str, Any], code: str) -> None:
     seed_fleet(store)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, code, exit_status=2):
         series(store, **overrides)
-    assert caught.value.code == code
-    assert caught.value.exit_status == 2

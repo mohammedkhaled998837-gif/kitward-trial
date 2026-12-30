@@ -9,17 +9,14 @@ touches the store.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from fractions import Fraction
 
 from kitward.errors import ValidationError
-from kitward.timeparse import parse_instant
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import aware_moment, merged_intervals, peak_concurrent
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import rounded as rounded
-
-Instant = datetime | str
-
-UTC = timezone.utc
 
 MAX_WINDOW = timedelta(days=3660)
 FRACTIONAL = re.compile(r"[Tt ]\d{2}:\d{2}:\d{2}\.\d+")
@@ -28,20 +25,13 @@ UNRENTABLE = ("retired", "lost")
 
 def instant(value: Instant, *, field: str) -> datetime:
     """An aware whole-second instant; fractional seconds are refused."""
-    if isinstance(value, str):
-        if FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return parse_instant(value, field=field)
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            raise ValidationError(
-                f"{field} needs an explicit offset, for example 2026-02-02T09:00:00Z",
-                code="bad_time",
-            )
-        if value.microsecond:
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return value.astimezone(UTC)
-    raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
+    return aware_moment(
+        value,
+        field=field,
+        fractional_message=f"{field} must be a whole second",
+        offset_message=f"{field} needs an explicit offset, for example 2026-02-02T09:00:00Z",
+        fractional_time_only=True,
+    )
 
 
 def window(starts_at: Instant, ends_at: Instant) -> tuple[datetime, datetime]:
@@ -59,13 +49,7 @@ def present(value: Fraction | None) -> float | None:
 
 
 def merge(stretches: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
-    merged: list[list[datetime]] = []
-    for start, end in sorted(stretches):
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
-        else:
-            merged.append([start, end])
-    return [(start, end) for start, end in merged]
+    return merged_intervals(stretches)
 
 
 def seconds(stretches: list[tuple[datetime, datetime]]) -> int:
@@ -91,13 +75,4 @@ def intersect(
 
 def peak(stretches_by_asset: list[list[tuple[datetime, datetime]]]) -> int:
     """Most components booked at one instant; touching never overlaps."""
-    events: list[tuple[datetime, int]] = []
-    for stretches in stretches_by_asset:
-        for start, end in stretches:
-            events.append((start, 1))
-            events.append((end, -1))
-    current = peak = 0
-    for _, delta in sorted(events, key=lambda event: (event[0], event[1])):
-        current += delta
-        peak = max(peak, current)
-    return peak
+    return peak_concurrent([stretch for stretches in stretches_by_asset for stretch in stretches])

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -18,25 +18,23 @@ from conftest import (
     raises_code,
     run_cli_json,
     seed_registry_fleet,
+    unchanged,
 )
+from conftest import stamp_utc as stamp
 from kitward import price_history as ph
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
 # fmt: off
-UTC = timezone.utc
 REG = "2026-01-01T00:00:00Z"
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
 RATES = {"GEN-1": 10_000, "GEN-2": 15_000, "SAW-1": 2_500}
 
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def seed(store: Store, actor: str) -> dict[str, dict[str, Any]]:
     seed_registry_fleet(store, actor, list(RATES))
     with store.transaction() as conn:
         conn.execute("UPDATE assets SET created_at = ?", (REG,))
-    return {code: {"initial": rate, "current": rate, "changes": []}
-            for code, rate in RATES.items()}
+    return {code: {"initial": rate, "current": rate, "changes": []} for code, rate in RATES.items()}
 def expected_history(code: str, model: dict[str, Any]) -> dict[str, Any]:
     changes = model["changes"]
     starts = [REG] + [c["changed_at"] for c in changes]
@@ -46,11 +44,9 @@ def expected_history(code: str, model: dict[str, Any]) -> dict[str, Any]:
                 "source": "initial" if i == 0 else "rate_change",
                 "change_id": None if i == 0 else changes[i - 1]["id"]}
                for i, (start, rate) in enumerate(zip(starts, rates, strict=True))]
-    return {"asset_code": code, "registered_at": REG,
-            "initial_daily_rate_cents": model["initial"],
+    return {"asset_code": code, "registered_at": REG, "initial_daily_rate_cents": model["initial"],
             "current_daily_rate_cents": model["current"], "consistent": True,
-            "change_count": len(changes),
-            "changes": [{"id": c["id"], "actor": c["actor"],
+            "change_count": len(changes), "changes": [{"id": c["id"], "actor": c["actor"],
                          "recorded_at": c["recorded_at"], "parsed": True,
                          "old_daily_rate_cents": c["old_daily_rate_cents"],
                          "new_daily_rate_cents": c["new_daily_rate_cents"],
@@ -66,8 +62,7 @@ def expected_rate_at(code: str, model: dict[str, Any], moment: datetime) -> dict
     assert chosen is not None
     return {"asset_code": code, "at": text,
             "daily_rate_cents": chosen["daily_rate_cents"], "source": chosen["source"],
-            "change_id": chosen["change_id"],
-            "effective_from": chosen["effective_from"],
+            "change_id": chosen["change_id"], "effective_from": chosen["effective_from"],
             "effective_until": chosen["effective_until"]}
 def marker(store: Store, asset_id: int, detail: str, *, action: str = ph.RATE_CHANGE_ACTION,
            entity: str = "asset", actor: str = "seeder",
@@ -123,8 +118,7 @@ def test_seeded_walk_exact_model(store: Store, actor: str) -> None:
                               "old_daily_rate_cents": model["current"],
                               "new_daily_rate_cents": rate,
                               "delta_cents": rate - model["current"], "reason": reason,
-                              "changed_at": stamp(moment),
-                              "recorded_at": result["recorded_at"],
+                              "changed_at": stamp(moment), "recorded_at": result["recorded_at"],
                               "current_daily_rate_cents": rate}
             model["changes"].append(result)
             model["current"] = rate
@@ -156,18 +150,15 @@ def test_seeded_walk_exact_model(store: Store, actor: str) -> None:
         probe = BASE + timedelta(seconds=rng.randrange(0, 320 * 86_400))
         assert ph.rate_at(store, code, probe) == expected_rate_at(code, model, probe)
         if model["changes"]:
-            edge = datetime.fromisoformat(
-                model["changes"][-1]["changed_at"].replace("Z", "+00:00"))
+            edge = datetime.fromisoformat(model["changes"][-1]["changed_at"].replace("Z", "+00:00"))
             for moment in (edge - timedelta(seconds=1), edge, edge + timedelta(seconds=1)):
                 if moment >= BASE:
-                    assert ph.rate_at(store, code, moment) == \
-                        expected_rate_at(code, model, moment)
+                    assert ph.rate_at(store, code, moment) == expected_rate_at(code, model, moment)
     assert counts["valid"] >= 90 and counts["fault"] >= 30
     assert counts["same"] >= 3 and counts["zero"] >= 2 and counts["offset"] >= 5
-    before = audit_count(store)
-    for code, model in models.items():
-        assert ph.rate_history(store, code) == expected_history(code, model)
-    assert audit_count(store) == before  # reads write nothing
+    with unchanged(store, audit_count):  # reads write nothing
+        for code, model in models.items():
+            assert ph.rate_history(store, code) == expected_history(code, model)
 
 def test_validation_precedence_and_boundaries(store: Store, actor: str) -> None:
     models = seed(store, actor)
@@ -215,12 +206,10 @@ def test_validation_precedence_and_boundaries(store: Store, actor: str) -> None:
         ((actor, "GEN-1", 5, "why"), {"at": 10**5000},
          ValidationError, "bad_time"),  # absurd instant never rendered
     ]
-    before = audit_count(store)
-    for args, kwargs, error, code in cases:
-        with raises_code(error, code) as caught:
-            ph.record_rate_change(store, *args, **kwargs)
-        assert len(str(caught.value)) < 300
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for args, kwargs, error, code in cases:
+            with raises_code(error, code, short=True):
+                ph.record_rate_change(store, *args, **kwargs)
     assert ph.rate_history(store, "GEN-1") == expected_history("GEN-1", models["GEN-1"])
     # Reader precedence: instant shape, then existence, then registration.
     with raises_code(ValidationError, "bad_time"):
@@ -261,8 +250,7 @@ def test_marker_matrix_and_chain_breaks(store: Store, actor: str) -> None:
                               "changed_at": "2026-03-01T09:00:00Z"}),
                   detail("X-1", 100, 200, changed="2026-03-01T09:00:00.500Z"),
                   detail("X-1", 100, 200, changed="2026-03-01T09:00:00"),
-                  detail("X-1", 100, 200, changed="junk"),
-                  detail("X-1", 100, 200, extra=1),
+                  detail("X-1", 100, 200, changed="junk"), detail("X-1", 100, 200, extra=1),
                   json.dumps({"asset_code": "X-1", "old_daily_rate_cents": 100,
                               "new_daily_rate_cents": 200, "reason": "why"})]
     for index, body in enumerate(unreadable):
@@ -280,8 +268,7 @@ def test_marker_matrix_and_chain_breaks(store: Store, actor: str) -> None:
         with raises_code(StateError, "rate_history_corrupt"):
             ph.rate_at(store, code, "2026-03-01T09:00:00Z")
         with raises_code(StateError, "rate_history_corrupt"):
-            ph.record_rate_change(store, actor, code, 300, "on top",
-                                  at="2026-04-01T09:00:00Z")
+            ph.record_rate_change(store, actor, code, 300, "on top", at="2026-04-01T09:00:00Z")
     # A readable hand-written marker: offset normalised, reason verbatim.
     asset_id = add_asset(store, "HAND-1", 200)
     marker(store, asset_id, detail("HAND-1", 100, 200, reason=" padded reason ",
@@ -304,8 +291,7 @@ def test_marker_matrix_and_chain_breaks(store: Store, actor: str) -> None:
         assert history["consistent"] is False and history["periods"] == []
         assert [c["parsed"] for c in history["changes"]] == [True, True]
         with raises_code(StateError, "rate_history_corrupt"):
-            ph.record_rate_change(store, actor, code, 400, "on top",
-                                  at="2026-05-01T09:00:00Z")
+            ph.record_rate_change(store, actor, code, 400, "on top", at="2026-05-01T09:00:00Z")
     # Markers on another entity, action or asset are invisible.
     asset_id = add_asset(store, "QUIET-1", 500)
     marker(store, asset_id, detail("QUIET-1", 100, 500), entity="customer")
@@ -319,8 +305,7 @@ def test_drift_is_flagged_never_backdated(store: Store, actor: str) -> None:
     models = seed(store, actor)
     model = models["GEN-1"]
     for rate, at in ((12_000, "2026-03-01T09:00:00Z"), (9_000, "2026-06-01T09:00:00Z")):
-        model["changes"].append(ph.record_rate_change(store, actor, "GEN-1", rate,
-                                                      "season", at=at))
+        model["changes"].append(ph.record_rate_change(store, actor, "GEN-1", rate, "season", at=at))
         model["current"] = rate
     with store.transaction() as conn:
         conn.execute("UPDATE assets SET daily_rate_cents = 7777 WHERE code = 'GEN-1'")
@@ -348,8 +333,7 @@ def test_drift_is_flagged_never_backdated(store: Store, actor: str) -> None:
                      "AND id = (SELECT MAX(id) FROM audit_log WHERE action = ?)",
                      (ph.RATE_CHANGE_ACTION, ph.RATE_CHANGE_ACTION))
     with raises_code(StateError, "rate_history_corrupt"):
-        ph.record_rate_change(store, actor, "GEN-1", 8000, "on top",
-                              at="2026-07-01T09:00:00Z")
+        ph.record_rate_change(store, actor, "GEN-1", 8000, "on top", at="2026-07-01T09:00:00Z")
 
 def test_marker_and_register_land_together(store: Store, actor: str) -> None:
     seed(store, actor)
@@ -364,8 +348,7 @@ def test_marker_and_register_land_together(store: Store, actor: str) -> None:
     assert row["actor"] == "ops lead" and row["action"] == "asset.rate_change"
     assert row["entity"] == "asset" and row["entity_id"] == asset["id"]
     assert row["created_at"] == result["recorded_at"]
-    assert row["detail"] == json.dumps(
-        {"asset_code": "GEN-1", "changed_at": "2026-03-01T09:00:00Z",
+    assert row["detail"] == json.dumps({"asset_code": "GEN-1", "changed_at": "2026-03-01T09:00:00Z",
          "new_daily_rate_cents": 12_345, "old_daily_rate_cents": 10_000,
          "reason": "Ünïcode\n=formula reason"}, sort_keys=True)
     other = store.fetch_one("SELECT daily_rate_cents FROM assets WHERE code = 'GEN-2'")
@@ -375,8 +358,7 @@ def test_marker_and_register_land_together(store: Store, actor: str) -> None:
         conn.execute("UPDATE assets SET name = 'Renamed', status = 'maintenance' "
                      "WHERE code = 'GEN-1'")
     assert ph.rate_history(store, "GEN-1")["consistent"] is True
-    ph.record_rate_change(store, actor, "GEN-1", 13_000, "workshop rate",
-                          at="2026-04-01T09:00:00Z")
+    ph.record_rate_change(store, actor, "GEN-1", 13000, "workshop rate", at="2026-04-01T09:00:00Z")
     # Default instant is now: the change is in force from its own stamp.
     before = datetime.now(UTC).replace(microsecond=0)
     now_result = ph.record_rate_change(store, actor, "GEN-2", 16_000, "today")
@@ -385,9 +367,7 @@ def test_marker_and_register_land_together(store: Store, actor: str) -> None:
     assert ph.rate_at(store, "GEN-2", now_result["changed_at"])["daily_rate_cents"] == 16_000
     assert ph.rate_history(store, "GEN-2")["consistent"] is True
 
-def test_cli_rate_law(tmp_path: Path, capsys: pytest.CaptureFixture[str],
-                      actor: str) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_rate_law(db: str, capsys: pytest.CaptureFixture[str], actor: str) -> None:
     opened = Store.open(db)
     models = seed(opened, actor)
     opened.close()

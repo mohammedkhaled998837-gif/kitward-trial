@@ -2,16 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import START, at, raises_code, run_cli_json, seed_cli, seed_fleet
+from conftest import START, at, raises_code, run_cli_json, seed_cli, seeded_fleet_store
 from kitward import bookings, invoices, ledger, rentals
 from kitward.errors import EnvironmentError_, ValidationError
 from kitward.store import Store
 
-
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+seeded = seeded_fleet_store
 
 
 def draft_waiver(store: Store, actor: str, percent: int | None = 10) -> dict:
@@ -59,13 +55,7 @@ def test_waiver_fee_rounds_half_away_from_zero(seeded: Store, actor: str) -> Non
     with seeded.transaction() as conn:
         conn.execute("UPDATE assets SET daily_rate_cents = 3755 WHERE code = 'GEN-1'")
     result = bookings.create_reservation(
-        seeded,
-        actor,
-        "CUST-1",
-        START,
-        at(days=1),
-        asset_codes=["GEN-1"],
-        damage_waiver_percent=10,
+        seeded, actor, "CUST-1", START, at(days=1), asset_codes=["GEN-1"], damage_waiver_percent=10
     )
     # 10% of 37.55 is 3.755, rounded half away from zero to 3.76.
     assert result["quoted_cents"] == 3755
@@ -113,17 +103,17 @@ def test_return_damage_capped_at_deposit_cleaning_not_waived(seeded: Store, acto
     assert statement["charges_cents"] == 73500
 
 
-def test_return_damage_below_cap_charged_in_full(seeded: Store, actor: str) -> None:
-    rental = checked_out(seeded, actor)
-    result = rentals.return_rental(seeded, actor, rental["id"], at(days=2), damage_cents=12345)
-    assert result["damage_charged_cents"] == 12345
-    assert result["damage_waived_cents"] == 0
-
-
-def test_return_damage_without_waiver_unchanged(seeded: Store, actor: str) -> None:
-    rental = checked_out(seeded, actor, percent=None)
-    result = rentals.return_rental(seeded, actor, rental["id"], at(days=2), damage_cents=80000)
-    assert result["damage_charged_cents"] == 80000
+@pytest.mark.parametrize(
+    ("percent", "damage_cents"), [(10, 12345), (None, 80000)], ids=["below-cap", "without-waiver"]
+)
+def test_return_damage_charged_in_full(
+    seeded: Store, actor: str, percent: int | None, damage_cents: int
+) -> None:
+    rental = checked_out(seeded, actor, percent=percent)
+    result = rentals.return_rental(
+        seeded, actor, rental["id"], at(days=2), damage_cents=damage_cents
+    )
+    assert result["damage_charged_cents"] == damage_cents
     assert result["damage_waived_cents"] == 0
 
 
@@ -137,8 +127,7 @@ def test_corrupt_stored_waiver_is_a_read_error_not_no_waiver(seeded: Store, acto
     assert ledger.rental_statement(seeded, rental["id"])["status"] == "out"
 
 
-def test_cli_reservation_create_with_waiver(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
-    db = str(tmp_path / "kitward.db")
+def test_cli_reservation_create_with_waiver(db: str, capsys) -> None:  # type: ignore[no-untyped-def]
     seed_cli(db, capsys)
     code, document = run_cli_json(
         db,

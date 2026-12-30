@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_payment,
-    insert_returned_rental,
     raises_code,
 )
+from conftest import margin_rental_row as _rental
 from kitward import margin_analysis, profit_waterfall
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -27,25 +31,11 @@ START = datetime(2026, 2, 1, tzinfo=timezone.utc)
 END = datetime(2026, 4, 1, tzinfo=timezone.utc)
 
 
-def _rental(store: Store, rental_id: int, customer_id: int, asset_ids: list[int]) -> None:
-    insert_returned_rental(
-        store,
-        rental_id,
-        customer_id,
-        asset_ids,
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-09T09:00:00Z",
-        deposit_held_cents=0,
-    )
-
-
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST", active=0)
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     alpha = insert_customer(store, "ALPHA")
@@ -360,17 +350,6 @@ def test_read_only_and_offset_equivalence(world: Store) -> None:
     assert audit_count(world) == before
 
 
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-
 def test_validation(world: Store) -> None:
     for target in (-1, 101, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
@@ -378,15 +357,21 @@ def test_validation(world: Store) -> None:
     for limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             margin_analysis.margin_analysis_report(world, START, END, limit=limit)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_time"):
-        margin_analysis.margin_analysis_report(world, "2026-02-01T00:00:00.5Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        margin_analysis.margin_analysis_report(world, datetime(2026, 2, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        margin_analysis.margin_analysis_report(
-            world, datetime(2026, 2, 1, tzinfo=_OffsetLess()), END
-        )
-    with raises_code(ValidationError, "bad_window"):
-        margin_analysis.margin_analysis_report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        margin_analysis.margin_analysis_report(world, START, START)
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: margin_analysis.margin_analysis_report(world, "2026-02-01T00:00:00.5Z", END),
+        ),
+        (
+            "bad_time",
+            lambda: margin_analysis.margin_analysis_report(world, datetime(2026, 2, 1), END),
+        ),
+        (
+            "bad_time",
+            lambda: margin_analysis.margin_analysis_report(
+                world, datetime(2026, 2, 1, tzinfo=OffsetlessTz()), END
+            ),
+        ),
+        ("bad_window", lambda: margin_analysis.margin_analysis_report(world, END, START)),
+        ("bad_window", lambda: margin_analysis.margin_analysis_report(world, START, START)),
+    )

@@ -7,18 +7,15 @@ report module keeps cohort filtering and report assembly.
 
 from __future__ import annotations
 
-from datetime import datetime
-from fractions import Fraction
 from typing import Any
 
-from kitward.booking_cancellation_cohort import DAY as _DAY
+from kitward.asset_report_support import DAY_SECONDS as _DAY
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
-from kitward.trend_support import guarded_moment
+from kitward.trend_support import grouped_entries, guarded_moment, seconds_stats
 from kitward.trend_support import percent as percent
 from kitward.trend_support import ratio as ratio
-
-Instant = datetime | str
 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -27,23 +24,7 @@ moment = guarded_moment
 
 
 def stats(values: list[int]) -> dict[str, Any]:
-    if not values:
-        keys = ["min_seconds", "max_seconds", "mean_seconds", "mean_days"]
-        keys += ["median_seconds", "p90_seconds"]
-        return dict.fromkeys(keys, None) | {"count": 0, "total_seconds": 0}
-    ordered, count, total = sorted(values), len(values), sum(values)
-    middle = count // 2
-    median = (
-        float(ordered[middle])
-        if count % 2
-        else float(Fraction(ordered[middle - 1] + ordered[middle], 2))
-    )
-    rank = -(-9 * count // 10)  # nearest-rank ceil(0.9 * count)
-    result: dict[str, Any] = dict(count=count, total_seconds=total, min_seconds=ordered[0])
-    result.update(max_seconds=ordered[-1], mean_seconds=ratio(total, count))
-    result.update(mean_days=ratio(total, count * _DAY), median_seconds=median)
-    result["p90_seconds"] = ordered[rank - 1]
-    return result
+    return seconds_stats(values, mean_days=True)
 
 
 def summarise(entries: list[dict[str, Any]]) -> dict[str, Any]:
@@ -85,11 +66,7 @@ def cancelled_slice(
 
 
 def grouped(entries: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        name = entry[key] if entry[key] is not None else "unattributed"
-        groups.setdefault(str(name), []).append(entry)
-    return [{key: name, **summarise(groups[name])} for name in sorted(groups)]
+    return grouped_entries(entries, key, summarise)
 
 
 def public(entry: dict[str, Any]) -> dict[str, Any]:

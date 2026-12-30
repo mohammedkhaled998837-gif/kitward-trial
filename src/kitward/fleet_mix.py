@@ -44,28 +44,24 @@ from kitward.fleet_mix_support import MAX_LIMIT as _MAX_LIMIT
 from kitward.fleet_mix_support import RENTABLE as _RENTABLE
 from kitward.fleet_mix_support import Instant
 from kitward.fleet_mix_support import capital_delta as _capital_delta
-from kitward.fleet_mix_support import ceil as _ceil
 from kitward.fleet_mix_support import checked_int as _checked_int
 from kitward.fleet_mix_support import merged_seconds as _merged_seconds
-from kitward.fleet_mix_support import moment as _moment
-from kitward.fleet_mix_support import peak as _peak
-from kitward.fleet_mix_support import percent as _percent
 from kitward.fleet_mix_support import rounded as _rounded
 from kitward.fleet_mix_support import scenario as _scenario
-from kitward.store import Store
+from kitward.store import Store, registered_code
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import ceil_fraction as _ceil
 from kitward.trend_support import checked_window
+from kitward.trend_support import fraction_percent as _percent
+from kitward.trend_support import guarded_moment as _moment
+from kitward.trend_support import peak_concurrent as _peak
 from kitward.validation import require_code
 
 __all__ = ["Instant", "category_mix", "fleet_mix_report", "mix_rows"]
 
 
 def _require_depot(store: Store, code: str) -> str:
-    cleaned = require_code(code, field="depot_code")
-    found = store.fetch_one("SELECT code FROM depots WHERE code = ?", (cleaned,))
-    if found is None:
-        raise NotFoundError(f"no depot with code {cleaned!r}", code="depot_not_found")
-    return cleaned
+    return registered_code(store, "depots", code, field="depot_code")
 
 
 def fleet_mix_report(
@@ -135,10 +131,7 @@ def fleet_mix_report(
         share, remainder = (
             divmod(amount, len(rows))
             if amount >= 0
-            else (
-                -((-amount) // len(rows)),
-                -((-amount) % len(rows)),
-            )
+            else (-((-amount) // len(rows)), -((-amount) % len(rows)))
         )
         for index, row in enumerate(rows):
             if depot is not None and row["depot_code"] != depot:

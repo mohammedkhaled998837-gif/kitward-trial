@@ -20,25 +20,24 @@ code; no lines is ``unattributed``.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.booking_quality_cohort import BANDS as _BANDS
 from kitward.booking_quality_cohort import COMPONENTS as _COMPONENTS
 from kitward.booking_quality_cohort import cohort as _cohort
-from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, checked_window, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
-from kitward.trend_support import checked_window
+from kitward.trend_support import filtered_by_scope as _filtered_by_scope
 from kitward.trend_support import grouped_entries as _grouped_entries
 from kitward.trend_support import known_code as _known_code
 from kitward.trend_support import moment as _moment
+from kitward.trend_support import report_rows as _report_rows
 from kitward.trend_support import rounded as _points
-
-Instant = datetime | str
-
+from kitward.trend_support import single_reservation as _single_reservation
 
 _PUBLIC_KEYS = (
     *("reservation_id", "customer_code", "status", "outcome", "band", "provisional"),
@@ -94,40 +93,27 @@ def _summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
     )
 
 
-def booking_quality_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def booking_quality_report(call: TrendCall) -> dict[str, Any]:
     """Read-only booking quality for reservations created in window.
 
     Depot/category filters use the first line; ``limit`` caps the
     worst-first ``bookings`` list only, never totals or groupings.
     Unknown filter codes are typed not-found, never an empty report.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end, _ = checked_window(starts_at, ends_at, moment_fn=_moment)
-    checked_limit = _checked_limit(limit)
-    customer = _known_code(store, "customers", customer_code, field="customer")
-    depot = _known_code(store, "depots", depot_code, field="depot")
-    category = _known_code(store, "categories", category_code, field="category")
+    checked_limit = _checked_limit(call.limit)
+    customer = _known_code(store, "customers", call.customer_code, field="customer")
+    depot = _known_code(store, "depots", call.depot_code, field="depot")
+    category = _known_code(store, "categories", call.category_code, field="category")
 
     entries = _cohort(
         store,
         "r.created_at >= ? AND r.created_at < ?",
         (format_instant(start), format_instant(end)),
     )
-    for key, wanted in (
-        ("customer_code", customer),
-        ("depot_code", depot),
-        ("category_code", category),
-    ):
-        if wanted is not None:
-            entries = [entry for entry in entries if entry[key] == wanted]
+    entries = _filtered_by_scope(entries, customer, depot, category)
 
     totals = _summary(entries)
     worst = (
@@ -209,39 +195,26 @@ def booking_quality_report(
 
 def booking_quality(store: Store, reservation_id: int) -> dict[str, Any]:
     """One booking's quality; absurd ids and unknown are refused."""
-    if (
-        isinstance(reservation_id, bool)
-        or not isinstance(reservation_id, int)
-        or not 1 <= reservation_id <= 2**63 - 1
-    ):
-        raise ValidationError("reservation_id must be a positive integer", code="bad_int")
-    entries = _cohort(store, "r.id = ?", (reservation_id,))
-    if not entries:
-        raise NotFoundError(
-            f"reservation {reservation_id} does not exist", code="reservation_not_found"
-        )
-    return _public(entries[0])
+    return _single_reservation(store, reservation_id, _cohort, _public)
 
 
 def booking_quality_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten the worst-first bookings for CSV/table rendering.
 
     Rows follow the report's ``bookings`` list, so a ``limit`` on
-    the report limits the rows too; totals stay on the report.
-    """
-    bookings = report.get("bookings") if isinstance(report, Mapping) else None
-    if not isinstance(bookings, list) or not all(
-        isinstance(row, Mapping) and "reservation_id" in row and "score" in row for row in bookings
-    ):
-        raise ValidationError("not a booking quality report", code="bad_report")
-    keys = (
-        *("reservation_id", "customer_code", "status", "outcome", "band", "score"),
-        *("provisional", "depot_code", "category_code", "quoted_cents"),
-        *("billed_cents", "cash_cents", "writeoff_cents", "outstanding_cents"),
+    the report limits the rows too; totals stay on the report."""
+    return _report_rows(
+        report,
+        "bookings",
+        "not a booking quality report",
+        ("reservation_id", "score"),
+        (
+            *("reservation_id", "customer_code", "status", "outcome", "band", "score"),
+            *("provisional", "depot_code", "category_code", "quoted_cents"),
+            *("billed_cents", "cash_cents", "writeoff_cents", "outstanding_cents"),
+        ),
+        join_key="reasons",
     )
-    return [
-        {**{key: row[key] for key in keys}, "reasons": ",".join(row["reasons"])} for row in bookings
-    ]
 
 
 __all__ = ["booking_quality", "booking_quality_report", "booking_quality_rows"]

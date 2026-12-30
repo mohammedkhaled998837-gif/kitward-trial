@@ -19,11 +19,11 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 
 from kitward.scoped_trend_support import scoped_moment
+from kitward.timeparse import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
-Instant = datetime | str
 moment = scoped_moment
 
 

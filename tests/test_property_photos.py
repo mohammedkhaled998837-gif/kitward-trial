@@ -12,23 +12,24 @@ import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    UTC,
     BrokenTz,
+    Capsys,
     OffsetlessTz,
     WideTz,
     audit_count,
-    insert_reservation,
     raises_code,
     run_cli_json,
     seed_fleet,
+    unchanged,
 )
+from conftest import photo_marker_row as marker
+from conftest import photo_rental_row as rent
 from kitward import asset_photos as photos
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 OUT = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
 BACK = datetime(2026, 2, 4, 9, 0, tzinfo=UTC)
 OUT_S, BACK_S = "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z"
@@ -42,39 +43,12 @@ def raises(code):
     return raises_code(ERRORS.get(code, ValidationError), code)
 
 
-def rent(store, customer_id, asset_ids, status="returned", returned_at=BACK_S):
-    reservation_id = insert_reservation(
-        store,
-        customer_id,
-        [(asset_id, 10_000) for asset_id in asset_ids],
-        starts_at=OUT_S,
-        ends_at=BACK_S,
-        quoted_cents=20_000,
-    )
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (reservation_id, OUT_S, BACK_S, returned_at, status, OUT_S),
-    )
-    return int(cursor.lastrowid or 0)
-
-
 def reg(store, asset, reference, kind, at=OUT, **kwargs):
     return photos.register_photo(store, "sam", asset, reference, kind, at, **kwargs)
 
 
 def projection(rows):
     return [tuple(p[field] for field in FIELDS) for p in rows]
-
-
-def marker(store, asset_id, detail):
-    store.audit(
-        "sam",
-        photos.REGISTERED_ACTION,
-        "asset",
-        asset_id,
-        detail if isinstance(detail, str) else json.dumps(detail),
-    )
 
 
 def assert_pairs(store, rentals, model):
@@ -195,9 +169,8 @@ def test_missing_pairs_whole_report(store: Store) -> None:
                     "note": "",
                 },
             )
-    before = audit_count(store)
-    report = photos.missing_pairs(store)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = photos.missing_pairs(store)
     # The line-less rental is not checked at all.
     assert [e["rental_id"] for e in report["rentals"]] == [returned, bare, out]
     for field, want in [
@@ -362,29 +335,28 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
         ({"asset_code": "GEN-2", "rental_id": 999}, "rental_not_found"),
         ({"asset_code": "GEN-2", "at": BACK + timedelta(seconds=1)}, "asset_not_on_rental"),
     ]
-    before = audit_count(store)
-    for overrides, code in stacked:
-        with raises(code) as caught:
-            photos.register_photo(store, **{**base, **overrides})
-        assert len(str(caught.value)) < 300  # absurd values never rendered
-    bad_times = [
-        datetime(2026, 2, 2, 9, 0),
-        datetime(2026, 2, 2, 9, 0, tzinfo=OffsetlessTz()),
-        datetime(2026, 2, 2, 9, 0, tzinfo=BrokenTz()),
-        datetime(2026, 2, 2, 9, 0, tzinfo=WideTz()),
-        datetime(2026, 2, 2, 9, 0, 0, 1, tzinfo=UTC),
-        "2026-02-02T09:00:00.500Z",
-        "2026-02-02T09:00:00",
-        datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-2))),
-    ]
-    for at in bad_times:
-        with raises("bad_time"):
-            photos.register_photo(store, **{**base, "at": at})
-    for rental_id in (0, -1, True, 1.5, "1", 2**63, 10**5000):
-        with raises("bad_int") as caught:
-            photos.register_photo(store, **{**base, "rental_id": rental_id})
-        assert len(str(caught.value)) < 300
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for overrides, code in stacked:
+            with raises(code) as caught:
+                photos.register_photo(store, **{**base, **overrides})
+            assert len(str(caught.value)) < 300  # absurd values never rendered
+        bad_times = [
+            datetime(2026, 2, 2, 9, 0),
+            datetime(2026, 2, 2, 9, 0, tzinfo=OffsetlessTz()),
+            datetime(2026, 2, 2, 9, 0, tzinfo=BrokenTz()),
+            datetime(2026, 2, 2, 9, 0, tzinfo=WideTz()),
+            datetime(2026, 2, 2, 9, 0, 0, 1, tzinfo=UTC),
+            "2026-02-02T09:00:00.500Z",
+            "2026-02-02T09:00:00",
+            datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-2))),
+        ]
+        for at in bad_times:
+            with raises("bad_time"):
+                photos.register_photo(store, **{**base, "at": at})
+        for rental_id in (0, -1, True, 1.5, "1", 2**63, 10**5000):
+            with raises("bad_int") as caught:
+                photos.register_photo(store, **{**base, "rental_id": rental_id})
+            assert len(str(caught.value)) < 300
     # Boundaries admitted: actor 120, reference/note 500 stripped, offset to UTC.
     photo = photos.register_photo(
         store,
@@ -414,23 +386,22 @@ def test_timing_link_and_duplicate_law(store: Store) -> None:
     reg(store, "SAW-1", "future.jpg", "checkout", BACK + timedelta(days=30), rental_id=out)
     reg(store, "GEN-1", "insp2.jpg", "inspection", BACK + timedelta(days=90), rental_id=returned)
     reg(store, "GEN-1", "insp-early.jpg", "inspection", OUT - timedelta(days=90))
-    before = audit_count(store)
-    # (asset, reference, kind, at, rental, code)
-    refusals = [
-        ("GEN-1", "late.jpg", "checkout", BACK + timedelta(seconds=1), returned, "bad_time"),
-        ("GEN-1", "early.jpg", "return", BACK - timedelta(seconds=1), returned, "bad_time"),
-        ("SAW-1", "back.jpg", "return", BACK, out, "rental_not_returned"),
-        # Linked inspection still requires the asset to be on the rental.
-        ("GEN-2", "insp.jpg", "inspection", OUT, returned, "asset_not_on_rental"),
-        # Timing is judged before the duplicate check.
-        ("GEN-1", "edge-back.jpg", "return", BACK - timedelta(seconds=1), returned, "bad_time"),
-        # Padded reference is the same reference after stripping.
-        ("GEN-1", " edge-out.jpg ", "checkout", OUT, returned, "duplicate_photo"),
-    ]
-    for asset, reference, kind, at, rental_id, code in refusals:
-        with raises(code):
-            reg(store, asset, reference, kind, at, rental_id=rental_id)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        # (asset, reference, kind, at, rental, code)
+        refusals = [
+            ("GEN-1", "late.jpg", "checkout", BACK + timedelta(seconds=1), returned, "bad_time"),
+            ("GEN-1", "early.jpg", "return", BACK - timedelta(seconds=1), returned, "bad_time"),
+            ("SAW-1", "back.jpg", "return", BACK, out, "rental_not_returned"),
+            # Linked inspection still requires the asset to be on the rental.
+            ("GEN-2", "insp.jpg", "inspection", OUT, returned, "asset_not_on_rental"),
+            # Timing is judged before the duplicate check.
+            ("GEN-1", "edge-back.jpg", "return", BACK - timedelta(seconds=1), returned, "bad_time"),
+            # Padded reference is the same reference after stripping.
+            ("GEN-1", " edge-out.jpg ", "checkout", OUT, returned, "duplicate_photo"),
+        ]
+        for asset, reference, kind, at, rental_id, code in refusals:
+            with raises(code):
+                reg(store, asset, reference, kind, at, rental_id=rental_id)
     # Same reference is distinct per asset, kind and rental; case counts.
     reg(store, "DRILL-1", "edge-out.jpg", "checkout", rental_id=returned)
     reg(store, "GEN-1", "edge-out.jpg", "inspection", rental_id=returned)
@@ -444,7 +415,7 @@ def test_timing_link_and_duplicate_law(store: Store) -> None:
     assert reg(store, "SAW-1", "last.jpg", "inspection", BACK)["asset_status"] == "lost"
 
 
-def test_current_register_and_cli_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_current_register_and_cli_law(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     with Store.open(tmp_path / "kitward.db") as store:
         seed_fleet(store)

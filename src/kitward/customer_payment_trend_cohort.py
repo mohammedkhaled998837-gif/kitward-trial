@@ -15,15 +15,14 @@ from kitward.scoped_trend_support import (
     settlement_walk,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 blank_month = scoped_blank_month_fn(_SUM_KEYS, ("rental_count", "asset_count"))
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
     category: str | None,
 ) -> dict[str, Any]:
@@ -34,6 +33,7 @@ def aggregates(
     scope, and rows outside it total beside. Method totals collect
     net cash in scope.
     """
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     methods: dict[int, dict[str, int]] = {}
     rentals_seen: dict[tuple[int, str], set[int]] = {}

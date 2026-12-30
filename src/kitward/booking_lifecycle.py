@@ -20,11 +20,7 @@ from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 from kitward.validation import require_actor
 
-__all__ = [
-    "cancel_reservation",
-    "confirm_reservation",
-    "expire_reservations",
-]
+__all__ = ["cancel_reservation", "confirm_reservation", "expire_reservations"]
 
 
 def confirm_reservation(store: Store, actor: str, reservation_id: int) -> dict[str, Any]:
@@ -71,18 +67,11 @@ def confirm_reservation(store: Store, actor: str, reservation_id: int) -> dict[s
         notes = []
         for asset in assets:
             note = _check_asset_free(
-                store,
-                checked_id,
-                asset,
-                str(row["starts_at"]),
-                str(row["ends_at"]),
+                store, checked_id, asset, str(row["starts_at"]), str(row["ends_at"])
             )
             if note is not None:
                 notes.append(note)
-        conn.execute(
-            "UPDATE reservations SET status = 'confirmed' WHERE id = ?",
-            (checked_id,),
-        )
+        conn.execute("UPDATE reservations SET status = 'confirmed' WHERE id = ?", (checked_id,))
         store.audit(
             checked_actor,
             "reservation.confirmed",
@@ -109,10 +98,7 @@ def cancel_reservation(store: Store, actor: str, reservation_id: int) -> dict[st
                 f"reservation {checked_id} is {row['status']} and cannot be cancelled",
                 code="bad_transition",
             )
-        conn.execute(
-            "UPDATE reservations SET status = 'cancelled' WHERE id = ?",
-            (checked_id,),
-        )
+        conn.execute("UPDATE reservations SET status = 'cancelled' WHERE id = ?", (checked_id,))
         store.audit(
             checked_actor,
             "reservation.cancelled",
@@ -141,10 +127,7 @@ def expire_reservations(store: Store, actor: str, now: datetime) -> int:
             (now_text,),
         )
         for row in stale:
-            conn.execute(
-                "UPDATE reservations SET status = 'expired' WHERE id = ?",
-                (row["id"],),
-            )
+            conn.execute("UPDATE reservations SET status = 'expired' WHERE id = ?", (row["id"],))
             store.audit(
                 checked_actor,
                 "reservation.expired",

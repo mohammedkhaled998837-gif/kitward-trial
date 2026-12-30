@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
-from conftest import CREATED, audit_actions, insert_customer
+from conftest import (
+    CREATED,
+    UTC,
+    assert_validation_refusals,
+    audit_actions,
+    insert_customer,
+    raises_code,
+)
+from conftest import stamp as format_instant_for_test
 from kitward import ledger, payment_plans
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 FIRST_DUE = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 
 
@@ -97,15 +104,13 @@ def test_schedule_single_instalment_and_custom_interval() -> None:
 def test_schedule_refuses_unusable_inputs(
     balance: int, instalments: int, interval: int, code: str
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, code):
         payment_plans.plan_schedule(balance, instalments, FIRST_DUE, interval_days=interval)
-    assert caught.value.code == code
 
 
 def test_schedule_refuses_naive_first_due() -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         payment_plans.plan_schedule(10000, 3, datetime(2026, 3, 1, 9, 0))
-    assert caught.value.code == "bad_time"
 
 
 def test_create_plan_snapshots_balance_and_audits(store: Store, actor: str) -> None:
@@ -125,9 +130,8 @@ def test_create_plan_snapshots_balance_and_audits(store: Store, actor: str) -> N
 
 def test_create_plan_refuses_nothing_owed_and_unknown_customer(store: Store, actor: str) -> None:
     seed_balance(store)
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "nothing_owed"):
         payment_plans.create_plan(store, actor, "CUST-2", 3, FIRST_DUE)
-    assert caught.value.code == "nothing_owed"
     with pytest.raises(NotFoundError):
         payment_plans.create_plan(store, actor, "NOPE", 3, FIRST_DUE)
     assert audit_actions(store, "customer", 2) == []
@@ -148,15 +152,12 @@ def test_record_instalment_posts_marker_payment(store: Store, actor: str) -> Non
 
 def test_record_instalment_caps_at_outstanding_balance(store: Store, actor: str) -> None:
     seed_balance(store, 10000)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "exceeds_balance"):
         payment_plans.record_instalment(store, actor, "CUST-1", 10001)
-    assert caught.value.code == "exceeds_balance"
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "nothing_owed"):
         payment_plans.record_instalment(store, actor, "CUST-2", 100)
-    assert caught.value.code == "nothing_owed"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         payment_plans.record_instalment(store, actor, "CUST-1", 0)
-    assert caught.value.code == "bad_money"
     assert ledger.customer_balance_cents(store, "CUST-1") == 10000
 
 
@@ -227,11 +228,7 @@ def test_status_part_payment_allocates_oldest_first(store: Store, actor: str) ->
     )
     assert [
         (e["paid_cents"], e["outstanding_cents"], e["state"]) for e in status["instalments"]
-    ] == [
-        (3334, 0, "paid"),
-        (666, 2667, "overdue"),
-        (0, 3333, "overdue"),
-    ]
+    ] == [(3334, 0, "paid"), (666, 2667, "overdue"), (0, 3333, "overdue")]
     assert status["arrears_cents"] == 6000
     assert status["next_due"] == {
         "number": 2,
@@ -258,21 +255,18 @@ def test_status_ignores_ordinary_payments(store: Store, actor: str) -> None:
 
 def test_status_refuses_bad_schedules(store: Store) -> None:
     seed_balance(store)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_plan"):
         payment_plans.plan_status(store, "CUST-1", [])
-    assert caught.value.code == "bad_plan"
     backwards = [
         {"due_at": "2026-04-01T09:00:00Z", "amount_cents": 100},
         {"due_at": "2026-03-01T09:00:00Z", "amount_cents": 100},
     ]
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_plan"):
         payment_plans.plan_status(store, "CUST-1", backwards)
-    assert caught.value.code == "bad_plan"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         payment_plans.plan_status(
             store, "CUST-1", [{"due_at": "2026-03-01T09:00:00Z", "amount_cents": 0}]
         )
-    assert caught.value.code == "bad_money"
     with pytest.raises(NotFoundError):
         payment_plans.plan_status(
             store, "NOPE", [{"due_at": "2026-03-01T09:00:00Z", "amount_cents": 100}]
@@ -282,65 +276,44 @@ def test_status_refuses_bad_schedules(store: Store) -> None:
 def test_fractional_instants_are_refused_not_truncated(store: Store, actor: str) -> None:
     seed_balance(store)
     fractional = FIRST_DUE + timedelta(microseconds=500000)
-    with pytest.raises(ValidationError) as caught:
-        payment_plans.plan_schedule(10000, 3, fractional)
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
-        payment_plans.create_plan(store, actor, "CUST-1", 3, fractional)
-    assert caught.value.code == "bad_time"
+    assert_validation_refusals(
+        ("bad_time", lambda: payment_plans.plan_schedule(10000, 3, fractional)),
+        ("bad_time", lambda: payment_plans.create_plan(store, actor, "CUST-1", 3, fractional)),
+    )
     schedule = payment_plans.plan_schedule(10000, 3, FIRST_DUE)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         payment_plans.plan_status(store, "CUST-1", schedule, as_of=fractional)
-    assert caught.value.code == "bad_time"
     for due_at in (fractional, "2026-03-01T09:00:00.500000Z"):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_time"):
             payment_plans.plan_status(store, "CUST-1", [{"due_at": due_at, "amount_cents": 100}])
-        assert caught.value.code == "bad_time"
     assert audit_actions(store, "customer", 1) == []
 
 
 def test_absurd_digit_counts_are_typed_errors(store: Store, actor: str) -> None:
     seed_balance(store)
     absurd = 10**5000
-    with pytest.raises(ValidationError) as caught:
-        payment_plans.plan_schedule(-absurd, 3, FIRST_DUE)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
-        payment_plans.plan_schedule(10000, absurd, FIRST_DUE)
-    assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
-        payment_plans.record_instalment(store, actor, "CUST-1", absurd)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
-        payment_plans.record_instalment(store, actor, "CUST-1", -absurd)
-    assert caught.value.code == "bad_money"
+    assert_validation_refusals(
+        ("bad_money", lambda: payment_plans.plan_schedule(-absurd, 3, FIRST_DUE)),
+        ("bad_int", lambda: payment_plans.plan_schedule(10000, absurd, FIRST_DUE)),
+        ("bad_money", lambda: payment_plans.record_instalment(store, actor, "CUST-1", absurd)),
+        ("bad_money", lambda: payment_plans.record_instalment(store, actor, "CUST-1", -absurd)),
+    )
     for amount in (absurd, -absurd):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_money"):
             payment_plans.plan_status(
-                store,
-                "CUST-1",
-                [{"due_at": "2026-03-01T09:00:00Z", "amount_cents": amount}],
+                store, "CUST-1", [{"due_at": "2026-03-01T09:00:00Z", "amount_cents": amount}]
             )
-        assert caught.value.code == "bad_money"
     assert ledger.customer_balance_cents(store, "CUST-1") == 10000
 
 
 def test_status_refuses_unbounded_schedule(store: Store) -> None:
     seed_balance(store)
     schedule = [
-        {
-            "due_at": format_instant_for_test(FIRST_DUE + timedelta(days=index)),
-            "amount_cents": 1,
-        }
+        {"due_at": format_instant_for_test(FIRST_DUE + timedelta(days=index)), "amount_cents": 1}
         for index in range(1001)
     ]
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_plan"):
         payment_plans.plan_status(store, "CUST-1", schedule)
-    assert caught.value.code == "bad_plan"
-
-
-def format_instant_for_test(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def test_customer_code_is_returned_normalised(store: Store, actor: str) -> None:

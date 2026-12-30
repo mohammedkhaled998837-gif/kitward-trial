@@ -11,36 +11,22 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.asset_report_support import evaluation_instant as evaluation_instant
 from kitward.asset_report_support import require_registered as require_registered
-from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
+from kitward.validation import bounded_check
 
-Instant = datetime | str
-
-SECONDS_PER_DAY = 86_400
 DAYS_PER_YEAR = 365
-RENTABLE = ("available", "maintenance")
 
 
-def checked_int(value: int, *, field: str, minimum: int, maximum: int) -> int:
-    # Hand-checked so an absurd digit count is refused without ever
-    # rendering the offending value into the error message.
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(
-            f"{field} must be a whole number from {minimum} to {maximum}",
-            code="bad_int",
-        )
-    if not minimum <= value <= maximum:
-        raise ValidationError(
-            f"{field} must be a whole number from {minimum} to {maximum}",
-            code="bad_int",
-        )
-    return value
+checked_int = bounded_check("{field} must be a whole number from {low} to {high}")
 
 
 def bucket(remaining_seconds: int, horizon_years: int) -> str:
@@ -54,10 +40,7 @@ def bucket(remaining_seconds: int, horizon_years: int) -> str:
 
 
 def asset_entry(
-    row: dict[str, Any],
-    as_of: datetime,
-    life_years: int,
-    horizon_years: int,
+    row: dict[str, Any], as_of: datetime, life_years: int, horizon_years: int
 ) -> dict[str, Any]:
     in_service = parse_instant(str(row["created_at"]), field="created_at")
     life = timedelta(days=life_years * DAYS_PER_YEAR)
@@ -122,10 +105,7 @@ def schedule(
 
 
 def rollup(
-    store: Store,
-    table: str,
-    key: str,
-    entries: list[dict[str, Any]],
+    store: Store, table: str, key: str, entries: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     rows = []
     for registered in store.fetch_all(f"SELECT code FROM {table} ORDER BY code"):  # noqa: S608

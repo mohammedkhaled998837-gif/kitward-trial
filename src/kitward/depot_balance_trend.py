@@ -34,37 +34,21 @@ balance event, opening and closing alike.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
-from kitward.asset_balance_trend import (
-    _SUM_KEYS,
-    _blank_month,
-    _decorate,
-    _trend,
-)
-from kitward.asset_charge_trend import _checked_moment
-from kitward.asset_revenue_trend import _require_filter
+from kitward.asset_balance_trend import _SUM_KEYS, _blank_month, _decorate, _trend
 from kitward.depot_balance_trend_cohort import aggregates as _aggregates
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
-from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
+from kitward.depot_booking_trend_entry import registered_entry as _registered_entry
+from kitward.depot_trend_report import depot_trend_report_fn
 from kitward.scoped_trend_support import finish_balance_entries as _finish_balance_entries
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
 from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import require_known_code as _require_known_code
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
 from kitward.scoped_trend_support import scoped_money_reasons_fn as _reasons_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
-
-Instant = datetime | str
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
 
 __all__ = [
     "Instant",
@@ -72,9 +56,6 @@ __all__ = [
     "depot_balance_trend_report",
     "depot_balance_trend_rows",
 ]
-
-
-_fleet_months = _scoped_fleet_months_fn(_blank_month, _SUM_KEYS, "depot", ("event_count",))
 
 
 _reasons = _reasons_fn(
@@ -87,47 +68,22 @@ _reasons = _reasons_fn(
 )
 
 
-def depot_balance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
+def _entry(
+    depot: Any, depot_id: Any, months: list[dict[str, Any]], data: dict[str, Any], _extra: Any
 ) -> dict[str, Any]:
-    """Monthly outstanding-balance trend per depot; read-only. Bad
-    instants, reversed/empty or >10-year windows and unknown filters
-    refused; ``limit`` caps the list only."""
-    win = _report_window(
-        starts_at, ends_at, limit, depot_code, field="depot_code", moment_fn=_checked_moment
+    return dict(
+        **_registered_entry(depot, months, data, depot_id, "balance_asset_count"),
+        opening_balance_cents=int(data["opening"].get(depot_id, 0)),
+        **_month_sums(months, _SUM_KEYS),
     )
-    _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
-    category = _require_filter(store, category_code, field="category")
-    depots = _depot_register(store, "asset_count")
-    _require_known_code(
-        depots, wanted, message=f"depot {wanted!r} does not exist", code="depot_not_found"
-    )
-    data = _aggregates(store, start_text, end_text, segments, category)
-    entries: list[dict[str, Any]] = []
-    for depot, depot_id, months in _entity_month_rows(
-        depots, data, segments, _blank_month, ("asset_count",)
-    ):
-        opening = int(data["opening"].get(depot_id, 0))
-        entries.append(
-            dict(
-                **_depot_entry_head(depot),
-                registered_asset_count=int(depot["asset_count"]),
-                months=months,
-                rental_count=len(data["depot_rentals"].get(depot_id, set())),
-                balance_asset_count=len(data["depot_assets"].get(depot_id, set())),
-                opening_balance_cents=opening,
-                **_month_sums(months, _SUM_KEYS),
-            )
-        )
 
-    # Distinct rentals with a balance event in scope, not incidences.
-    fleet_months = _fleet_months(entries, data, segments)
+
+def _finish(
+    entries: list[dict[str, Any]],
+    fleet_months: list[dict[str, Any]],
+    data: dict[str, Any],
+    segments: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     scope_opening, total_closing = _finish_balance_entries(
         entries, fleet_months, _decorate, _trend, _reasons
     )
@@ -156,19 +112,23 @@ def depot_balance_trend_report(
         totals[f"{prefix}closing_balance_cents"] = (
             totals[f"{prefix}opening_balance_cents"] + totals[f"{prefix}net_change_cents"]
         )
-    return _trend_report(
-        ranked,
-        "depot",
-        win,
-        fleet_months,
-        totals,
-        head=dict(depot_code=wanted, category_code=category),
-    )
+    return ranked, totals
 
 
-depot_balance_trend = _scoped_single_fn(depot_balance_trend_report, "depot", "depot_code")
-
-
-depot_balance_trend_rows = _scoped_money_rows_fn(
-    "depot", "net_change_cents", "depot_balance_trend_report"
+depot_balance_trend_report, depot_balance_trend, depot_balance_trend_rows = depot_trend_report_fn(
+    name="depot_balance_trend_report",
+    doc="Monthly outstanding-balance trend per depot; read-only. Bad "
+    "instants, reversed/empty or >10-year windows and unknown filters "
+    "refused; ``limit`` caps the list only.",
+    blank_month=_blank_month,
+    sum_keys=_SUM_KEYS,
+    count_keys=("event_count",),
+    load=lambda store, win, category: (
+        _aggregates(store, _CohortWindow(win[4], win[5], win[6]), category),
+        None,
+    ),
+    entry=_entry,
+    finish=_finish,
+    rows_key="net_change_cents",
+    defaults=("asset_count",),
 )

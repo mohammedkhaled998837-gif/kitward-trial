@@ -2,155 +2,74 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import (
-    BrokenTz,
-    WideTz,
+    DEPOSIT_TREND_MONEY_KEYS,
+    assert_direction_counts,
+    assert_fields,
+    assert_month_fields,
     assert_payment_totals_reconcile,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     by_code,
     empty_trend_report,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
+    entry_codes,
+    hire_span,
     insert_payment,
-    insert_rental_less_payment,
-    insert_returned_rental,
     month_field,
+    offset_trend_report,
+    partial_trend_report,
     raises_code,
-    seed_monthly_deposit_hires,
+    read_only,
+    seed_asset_trend_registry,
+    seed_deposit_trend_world,
+    seed_trend_registry,
 )
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from kitward.asset_deposit_trend import (
     asset_deposit_trend,
     asset_deposit_trend_report,
     asset_deposit_trend_rows,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", north, power)
-    gen2 = insert_asset(store, "GEN-2", north, power)
-    saw = insert_asset(store, "SAW-1", south, tool)
-    old = insert_asset(store, "OLD-1", north, power, status="retired")
-    idle = insert_asset(store, "IDLE-1", south, tool)
-
-    # Custody taken before the window, partly refunded before and inside it.
-    insert_returned_rental(
+    customer, gen1, gen2, saw, old, idle = seed_asset_trend_registry(store)
+    # GEN-1 custody grows 10k to 50k; SAW-1 declines 40k to 10k; the
+    # shared hire splits by line deposit weight (GEN-2 30k, OLD-1 10k).
+    seed_deposit_trend_world(
         store,
-        1,
         customer,
         [gen1],
-        checked_out_at="2025-12-15T09:00:00Z",
-        due_at="2025-12-20T09:00:00Z",
-        deposit_held_cents=6000,
-        line_deposit_cents=6000,
-    )
-    insert_payment(store, customer, 1, "refund", 2000, "2025-12-18T09:00:00Z", "deposit refund")
-    insert_payment(
-        store, customer, 1, "refund", 3000, "2026-01-10T09:00:00Z", "Deposit refund partial"
-    )
-
-    # GEN-1: taken grows 10k to 50k against varying required snapshots.
-    seed_monthly_deposit_hires(
-        store, customer, [gen1], 2, (10000, 20000, 30000, 50000), (12000, 20000, 25000, 40000)
-    )
-    insert_payment(store, customer, 2, "refund", 5000, "2026-02-06T09:00:00Z", "deposit refund")
-    insert_payment(store, customer, 4, "refund", 15000, "2026-04-10T09:00:00Z", "deposit refund")
-    # Neither moves custody: an ordinary refund and a deposit payment row.
-    insert_payment(store, customer, 2, "refund", 8888, "2026-02-07T09:00:00Z", "goodwill")
-    insert_payment(store, customer, 2, "deposit", 9999, "2026-01-02T09:00:00Z")
-
-    # SAW-1: taken declines 40k to 10k, fully covered, one refund.
-    seed_monthly_deposit_hires(store, customer, [saw], 6, (40000, 30000, 20000, 10000))
-    insert_payment(store, customer, 9, "refund", 10000, "2026-04-12T09:00:00Z", "deposit refund")
-
-    # Shared hire: custody splits by line deposit weight (30k to 10k).
-    insert_returned_rental(
-        store,
-        10,
-        customer,
+        saw,
         [old, gen2],
-        checked_out_at="2026-01-03T09:00:00Z",
-        due_at="2026-01-09T09:00:00Z",
-        deposit_held_cents=10001,
+        (10000, 30000),
+        opening_held=6000,
+        held=(10000, 20000, 30000, 50000),
+        required=(12000, 20000, 25000, 40000),
+        refunds=(5000, 15000),
+        zero_id=12,
+        zero_asset=idle,
+        after_id=13,
+        after_assets=[gen1],
     )
-    store.connection.execute(
-        "UPDATE reservation_lines SET deposit_cents = 30000 "
-        "WHERE reservation_id = 10 AND asset_id = ?",
-        (gen2,),
-    )
-    store.connection.execute(
-        "UPDATE reservation_lines SET deposit_cents = 10000 "
-        "WHERE reservation_id = 10 AND asset_id = ?",
-        (old,),
-    )
-    insert_payment(store, customer, 10, "refund", 4001, "2026-02-08T09:00:00Z", "deposit refund")
-
-    # No lines, and a rental-less refund: unattributed, never guessed.
-    insert_returned_rental(
-        store,
-        11,
-        customer,
-        [],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-09T09:00:00Z",
-        deposit_held_cents=7777,
-    )
-    insert_payment(store, customer, 11, "refund", 777, "2026-03-05T09:00:00Z", "deposit refund")
-    insert_rental_less_payment(
-        store, customer, "refund", 3333, "2026-03-07T09:00:00Z", "deposit refund"
-    )
-
-    # A checkout that took no deposit at all.
-    insert_returned_rental(
-        store,
-        12,
-        customer,
-        [idle],
-        checked_out_at="2026-03-02T09:00:00Z",
-        due_at="2026-03-09T09:00:00Z",
-        deposit_held_cents=0,
-        line_deposit_cents=5000,
-    )
-
-    # After the window: excluded at both ends of the custody flow.
-    insert_returned_rental(
-        store,
-        13,
-        customer,
-        [gen1],
-        checked_out_at="2026-05-02T09:00:00Z",
-        due_at="2026-05-09T09:00:00Z",
-        deposit_held_cents=888888,
-    )
-    insert_payment(store, customer, 13, "refund", 777777, "2026-05-03T09:00:00Z", "deposit refund")
     return store
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = asset_deposit_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = asset_deposit_trend_report(world, START, END)
     assert month_field(report["months"], "month") == ["2026-01", "2026-02", "2026-03", "2026-04"]
     assert all(m["complete"] for m in report["months"])
-    assert [e["asset_code"] for e in report["assets"]] == [
+    assert entry_codes(report, "assets", "asset_code") == [
         "GEN-1",
         "SAW-1",
         "GEN-2",
@@ -171,12 +90,9 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert month_field(gen["months"], "refund_rate_percent") == [30.0, 25.0, 0.0, 30.0]
     assert month_field(gen["months"], "change_cents") == [None, 10000, 10000, 20000]
     assert month_field(gen["months"], "change_percent") == [None, 100.0, 50.0, 66.67]
-    assert month_field(gen["months"], "trailing_3m_average_taken_cents") == [
-        None,
-        None,
-        20000.0,
-        33333.33,
-    ]
+    assert_month_fields(
+        gen["months"], trailing_3m_average_taken_cents=[None, None, 20000.0, 33333.33]
+    )
     assert month_field(gen["months"], "share_of_scope_taken_percent") == [16.67, 40.0, 60.0, 83.33]
     assert gen["taken_cents"] == 110000
     assert gen["refunded_cents"] == 23000
@@ -231,12 +147,15 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert old["taken_cents"] == 2500
     assert old["refunded_cents"] == 1000
     assert old["closing_custody_cents"] == 1500
-    assert old["reasons"] == [
-        "single_active_month",
-        "under_held",
-        "custody_still_held",
-        "deposits_after_retirement",
-    ]
+    assert_fields(
+        old,
+        reasons=[
+            "single_active_month",
+            "under_held",
+            "custody_still_held",
+            "deposits_after_retirement",
+        ],
+    )
     idle = assets["IDLE-1"]
     assert idle["taken_cents"] == 0
     assert idle["required_cents"] == 5000
@@ -288,33 +207,14 @@ def test_fleet_months_and_reconciliation(world: Store) -> None:
     assert totals["window_refund_count"] == 8
     assert totals["window_rental_count"] == 12
     assert_payment_totals_reconcile(
-        totals,
-        "",
-        "unattributed_",
-        "out_of_scope_",
-        keys=(
-            "taken_cents",
-            "refunded_cents",
-            "net_custody_cents",
-            "required_cents",
-            "checkout_count",
-            "deposit_checkout_count",
-            "refund_count",
-            "opening_custody_cents",
-            "closing_custody_cents",
-        ),
+        totals, "", "unattributed_", "out_of_scope_", keys=DEPOSIT_TREND_MONEY_KEYS
     )
-    assert totals["direction_counts"] == {
-        "growing": 1,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 3,
-    }
+    assert_direction_counts(totals, growing=1, stable=0, declining=1, insufficient_data=3)
 
 
 def test_filters_limit_single_and_rows(world: Store) -> None:
     north = asset_deposit_trend_report(world, START, END, depot_code="NORTH")
-    assert [e["asset_code"] for e in north["assets"]] == ["GEN-1", "GEN-2", "OLD-1"]
+    assert entry_codes(north, "assets", "asset_code") == ["GEN-1", "GEN-2", "OLD-1"]
     totals = north["totals"]
     assert totals["taken_cents"] == 120001
     assert totals["refunded_cents"] == 27001
@@ -331,23 +231,38 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
         == 227778
     )
     tool = asset_deposit_trend_report(world, START, END, category_code="TOOL")
-    assert [e["asset_code"] for e in tool["assets"]] == ["SAW-1", "IDLE-1"]
+    assert entry_codes(tool, "assets", "asset_code") == ["SAW-1", "IDLE-1"]
     assert tool["totals"]["taken_cents"] == 100000
     both = asset_deposit_trend_report(world, START, END, depot_code="SOUTH", category_code="POWER")
     assert both["assets"] == []
     assert both["totals"]["taken_cents"] == 0
     assert both["totals"]["out_of_scope_taken_cents"] == 220001
 
-    limited = asset_deposit_trend_report(world, START, END, limit=2)
-    assert [e["asset_code"] for e in limited["assets"]] == ["GEN-1", "SAW-1"]
-    assert limited["truncated"] is True
-    assert limited["asset_count"] == 2
-    assert limited["totals"]["taken_cents"] == 220001  # totals cover all
+    assert_trend_limited(
+        asset_deposit_trend_report,
+        world,
+        START,
+        END,
+        "assets",
+        "asset_code",
+        ["GEN-1", "SAW-1"],
+        limit=2,
+        count_field="asset_count",
+        count=2,
+        totals={"taken_cents": 220001},
+    )
 
-    single = asset_deposit_trend(world, "SAW-1", START, END)
-    assert single["asset"]["asset_code"] == "SAW-1"
-    assert single["asset"]["rank"] == 2
-    assert single["totals"]["taken_cents"] == 220001
+    assert_trend_single(
+        asset_deposit_trend,
+        world,
+        "SAW-1",
+        START,
+        END,
+        "asset",
+        "asset_code",
+        2,
+        totals={"taken_cents": 220001},
+    )
     with raises_code(NotFoundError, "asset_not_found"):
         asset_deposit_trend(world, "NOPE-1", START, END)
 
@@ -358,25 +273,19 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["taken_cents"] == 10000
     assert sum(r["taken_cents"] for r in rows) == 220001
     assert sum(r["net_custody_cents"] for r in rows) == 183000
-    with raises_code(ValidationError, "bad_report"):
-        asset_deposit_trend_rows({"assets": [{"asset_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        asset_deposit_trend_rows({})
+    assert_trend_rows_refuse_foreign(asset_deposit_trend_rows, "assets", "asset_code", "X")
 
 
 def test_partial_months_offset_and_empty(world: Store, tmp_path: Path) -> None:
-    partial = asset_deposit_trend_report(world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z")
+    partial = partial_trend_report(asset_deposit_trend_report, world)
     assert month_field(partial["months"], "month") == ["2026-01", "2026-02"]
-    assert month_field(partial["months"], "complete") == [False, False]
     # January checkouts fall before the window and into the opening balance.
     assert partial["totals"]["opening_custody_cents"] == 61001
     assert partial["totals"]["taken_cents"] == 50000
     assert partial["totals"]["refunded_cents"] == 9001
     assert partial["totals"]["closing_custody_cents"] == 102000
     assert partial["totals"]["window_taken_cents"] == 57777
-    offset = asset_deposit_trend_report(
-        world, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00"
-    )
+    offset = offset_trend_report(asset_deposit_trend_report, world)
     assert offset["totals"]["window_taken_cents"] == 227778
     empty = empty_trend_report(tmp_path, asset_deposit_trend_report, START, END)
     assert empty["assets"] == []
@@ -386,31 +295,33 @@ def test_partial_months_offset_and_empty(world: Store, tmp_path: Path) -> None:
 
 
 def test_zero_weights_split_evenly_and_over_refund(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    first = insert_asset(store, "A-1", depot, category)
-    second = insert_asset(store, "B-1", depot, category)
-    third = insert_asset(store, "C-1", depot, category)
-    insert_returned_rental(
+    ids = seed_trend_registry(
+        store,
+        ("NORTH",),
+        ("POWER",),
+        ("CUST-1",),
+        (("A-1", "NORTH", "POWER"), ("B-1", "NORTH", "POWER"), ("C-1", "NORTH", "POWER")),
+    )
+    customer, first, second, third = ids["CUST-1"], ids["A-1"], ids["B-1"], ids["C-1"]
+    hire_span(
         store,
         1,
         customer,
         [second, first],
-        checked_out_at="2026-01-02T09:00:00Z",
-        due_at="2026-01-09T09:00:00Z",
-        deposit_held_cents=10001,
+        "2026-01-02T09:00:00Z",
+        "2026-01-09T09:00:00Z",
+        10001,
         line_deposit_cents=0,
     )
     insert_payment(store, customer, 1, "refund", 3001, "2026-02-02T09:00:00Z", "deposit refund")
-    insert_returned_rental(
+    hire_span(
         store,
         2,
         customer,
         [third],
-        checked_out_at="2026-01-02T09:00:00Z",
-        due_at="2026-01-09T09:00:00Z",
-        deposit_held_cents=1000,
+        "2026-01-02T09:00:00Z",
+        "2026-01-09T09:00:00Z",
+        1000,
         line_deposit_cents=1000,
     )
     insert_payment(store, customer, 2, "refund", 1500, "2026-02-02T09:00:00Z", "deposit refund")
@@ -423,22 +334,17 @@ def test_zero_weights_split_evenly_and_over_refund(store: Store) -> None:
     assert assets["A-1"]["required_cents"] == 0
     assert assets["A-1"]["coverage_percent"] is None
     assert assets["C-1"]["closing_custody_cents"] == -500
-    assert assets["C-1"]["reasons"] == [
-        "single_active_month",
-        "refunds_exceed_taken",
-        "over_refunded",
-    ]
+    assert_fields(
+        assets["C-1"], reasons=["single_active_month", "refunds_exceed_taken", "over_refunded"]
+    )
 
 
 def test_validation(world: Store) -> None:
     assert_trend_validation(
-        asset_deposit_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
+        asset_deposit_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+        filters={"depot_code": "EAST", "category_code": "HEAVY"},
+        broken_tz=True,
     )
-
-    for bad in (BrokenTz(), WideTz()):
-        with raises_code(ValidationError, "bad_time"):
-            asset_deposit_trend_report(world, datetime(2026, 1, 1, tzinfo=bad), END)
-    with raises_code(NotFoundError, "depot_not_found"):
-        asset_deposit_trend_report(world, START, END, depot_code="EAST")
-    with raises_code(NotFoundError, "category_not_found"):
-        asset_deposit_trend_report(world, START, END, category_code="HEAVY")

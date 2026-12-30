@@ -2,18 +2,17 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import insert_customer
+from conftest import UTC, assert_validation_refusals, insert_customer, raises_code
 from kitward.errors import ValidationError
 from kitward.render import render_csv
 from kitward.reports import revenue
 from kitward.store import Store
 from kitward.tax_reports import monthly_breakdown, tax_csv_rows, tax_summary
 
-UTC = timezone.utc
 START = "2026-01-01T00:00:00Z"
 END = "2026-04-01T00:00:00Z"
 
@@ -297,38 +296,26 @@ def test_csv_rows_and_rendering(seeded: Store) -> None:
 
 def test_accepts_aware_datetimes(seeded: Store) -> None:
     summary = tax_summary(
-        seeded,
-        datetime(2026, 1, 1, tzinfo=UTC),
-        datetime(2026, 4, 1, tzinfo=UTC),
-        10,
+        seeded, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 4, 1, tzinfo=UTC), 10
     )
     assert summary["charges_total_cents"] == 137833
 
 
 @pytest.mark.parametrize("tax_percent", [-1, 101, True, 10.0, "10"])
 def test_bad_tax_percent_refused(seeded: Store, tax_percent: object) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int", exit_status=2):
         tax_summary(seeded, START, END, tax_percent)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_int"
-    assert caught.value.exit_status == 2
 
 
 def test_bad_window_and_naive_instants_refused(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as caught:
-        tax_summary(seeded, END, START, 10)
-    assert caught.value.code == "bad_window"
-    with pytest.raises(ValidationError) as caught:
-        tax_summary(seeded, START, START, 10)
-    assert caught.value.code == "bad_window"
-    with pytest.raises(ValidationError) as caught:
-        tax_summary(seeded, datetime(2026, 1, 1), END, 10)
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
-        monthly_breakdown(seeded, "2026-01-01T00:00:00", END, 10)
-    assert caught.value.code == "bad_time"
+    assert_validation_refusals(
+        ("bad_window", lambda: tax_summary(seeded, END, START, 10)),
+        ("bad_window", lambda: tax_summary(seeded, START, START, 10)),
+        ("bad_time", lambda: tax_summary(seeded, datetime(2026, 1, 1), END, 10)),
+        ("bad_time", lambda: monthly_breakdown(seeded, "2026-01-01T00:00:00", END, 10)),
+    )
 
 
 def test_csv_rows_refuses_foreign_mapping() -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_summary"):
         tax_csv_rows({"by_kind": []})
-    assert caught.value.code == "bad_summary"

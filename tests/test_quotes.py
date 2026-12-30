@@ -5,7 +5,8 @@ from typing import Any
 
 import pytest
 
-from conftest import START, UTC, at, seed_registry_fleet
+from conftest import START, UTC, assert_validation_refusals, at, raises_code, seed_registry_fleet
+from conftest import default_quote as quote
 from kitward import bookings, maintenance, pricing, quotes, registry, transfers
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -19,24 +20,9 @@ NOW = datetime(2026, 1, 20, 12, 0, tzinfo=UTC)
 @pytest.fixture()
 def seeded(store: Store, actor: str) -> Store:
     seed_registry_fleet(
-        store,
-        actor,
-        ["GEN-1", "GEN-2", "DRILL-1", "SAW-1", "PUMP-1"],
-        ["KIT-A", "KIT-B"],
+        store, actor, ["GEN-1", "GEN-2", "DRILL-1", "SAW-1", "PUMP-1"], ["KIT-A", "KIT-B"]
     )
     return store
-
-
-def quote(store: Store, **overrides: Any) -> dict[str, Any]:
-    request: dict[str, Any] = {
-        "customer_code": "CUST-1",
-        "starts_at": START,
-        "ends_at": at(days=2),
-        "asset_codes": ["GEN-1"],
-        "now": NOW,
-    }
-    request.update(overrides)
-    return quotes.quote_reservation(store, **request)
 
 
 def row_counts(store: Store) -> dict[str, int]:
@@ -114,9 +100,8 @@ def test_quote_without_entered_validity_reads_not_set(seeded: Store) -> None:
 
 @pytest.mark.parametrize("validity_hours", [0, -1, 24 * 365 + 1, True, "48"])
 def test_quote_refuses_an_unusable_validity_period(seeded: Store, validity_hours: object) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_int"):
         quote(seeded, validity_hours=validity_hours)
-    assert raised.value.code == "bad_int"
 
 
 def test_grace_period_matches_reservation_billing(seeded: Store) -> None:
@@ -228,21 +213,16 @@ def test_unknown_customer_asset_and_kit_are_refused(seeded: Store) -> None:
 
 
 def test_duplicate_selection_is_refused_however_it_arrives(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as direct:
-        quote(seeded, asset_codes=["GEN-1", "GEN-1"])
-    assert direct.value.code == "duplicate_asset"
-    with pytest.raises(ValidationError) as via_kit:
-        quote(seeded, asset_codes=["DRILL-1"], kit_codes=["KIT-A"])
-    assert via_kit.value.code == "duplicate_asset"
-    with pytest.raises(ValidationError) as two_kits:
-        quote(seeded, asset_codes=None, kit_codes=["KIT-A", "KIT-B"])
-    assert two_kits.value.code == "duplicate_asset"
+    assert_validation_refusals(
+        ("duplicate_asset", lambda: quote(seeded, asset_codes=["GEN-1", "GEN-1"])),
+        ("duplicate_asset", lambda: quote(seeded, asset_codes=["DRILL-1"], kit_codes=["KIT-A"])),
+        ("duplicate_asset", lambda: quote(seeded, asset_codes=None, kit_codes=["KIT-A", "KIT-B"])),
+    )
 
 
 def test_empty_selection_is_refused(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as error:
+    with raises_code(ValidationError, "empty_selection"):
         quote(seeded, asset_codes=None, kit_codes=None)
-    assert error.value.code == "empty_selection"
     with pytest.raises(ValidationError):
         quote(seeded, asset_codes=[], kit_codes=[])
 
@@ -251,45 +231,35 @@ def test_retired_and_lost_assets_cannot_be_quoted(seeded: Store, actor: str) -> 
     registry.set_asset_status(seeded, actor, "SAW-1", "retired")
     registry.set_asset_status(seeded, actor, "PUMP-1", "lost")
     for code in ("SAW-1", "PUMP-1"):
-        with pytest.raises(StateError) as error:
+        with raises_code(StateError, "asset_unavailable"):
             quote(seeded, asset_codes=[code])
-        assert error.value.code == "asset_unavailable"
 
 
 def test_bad_window_and_naive_times_are_refused(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as backwards:
-        quote(seeded, ends_at=START)
-    assert backwards.value.code == "bad_window"
-    with pytest.raises(ValidationError) as naive:
-        quote(seeded, starts_at=datetime(2026, 2, 2, 9, 0))
-    assert naive.value.code == "bad_time"
-    with pytest.raises(ValidationError) as naive_now:
-        quote(seeded, now=datetime(2026, 1, 20, 12, 0))
-    assert naive_now.value.code == "bad_time"
+    assert_validation_refusals(
+        ("bad_window", lambda: quote(seeded, ends_at=START)),
+        ("bad_time", lambda: quote(seeded, starts_at=datetime(2026, 2, 2, 9, 0))),
+        ("bad_time", lambda: quote(seeded, now=datetime(2026, 1, 20, 12, 0))),
+    )
 
 
 def test_bare_string_codes_and_bad_rule_are_refused(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as bare:
-        quote(seeded, asset_codes="GEN-1")
-    assert bare.value.code == "bad_code"
-    with pytest.raises(ValidationError) as rule:
-        quote(seeded, pricing_rule="weekend")
-    assert rule.value.code == "bad_pricing_rule"
+    assert_validation_refusals(
+        ("bad_code", lambda: quote(seeded, asset_codes="GEN-1")),
+        ("bad_pricing_rule", lambda: quote(seeded, pricing_rule="weekend")),
+    )
 
 
 def test_fractional_or_overflowing_now_is_refused(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as fractional:
+    with raises_code(ValidationError, "bad_time"):
         quote(seeded, now=NOW.replace(microsecond=500000))
-    assert fractional.value.code == "bad_time"
-    with pytest.raises(ValidationError) as overflow:
+    with raises_code(ValidationError, "bad_time"):
         quote(seeded, now=datetime(9999, 12, 31, 12, 0, tzinfo=UTC), validity_hours=48)
-    assert overflow.value.code == "bad_time"
 
 
 def test_quote_selection_is_capped_like_a_reservation(seeded: Store) -> None:
-    with pytest.raises(ValidationError) as error:
+    with raises_code(ValidationError, "selection_too_large"):
         quote(seeded, asset_codes=[f"ASSET-{i}" for i in range(1001)])
-    assert error.value.code == "selection_too_large"
 
 
 def test_compare_request_with_a_non_string_key_is_captured(seeded: Store) -> None:
@@ -436,11 +406,7 @@ def test_compare_ties_break_on_deposit_then_input_order(seeded: Store) -> None:
     # All three quote 100.00 for the day; the pump's 100.00 deposit
     # beats the generator's 500.00, and the two generator requests keep
     # their input order.
-    assert [entry["label"] for entry in results] == [
-        "pump",
-        "generator first",
-        "generator again",
-    ]
+    assert [entry["label"] for entry in results] == ["pump", "generator first", "generator again"]
 
 
 def test_compare_captures_each_bad_request_and_still_answers(seeded: Store) -> None:
@@ -490,13 +456,10 @@ def test_compare_captures_each_bad_request_and_still_answers(seeded: Store) -> N
     assert all(entry["message"] for entry in failures)
 
 
-def test_compare_of_nothing_is_empty_and_huge_comparisons_are_refused(
-    seeded: Store,
-) -> None:
+def test_compare_of_nothing_is_empty_and_huge_comparisons_are_refused(seeded: Store) -> None:
     assert quotes.compare_quotes(seeded, [], now=NOW) == []
-    with pytest.raises(ValidationError) as error:
+    with raises_code(ValidationError, "too_many_requests"):
         quotes.compare_quotes(seeded, [request(f"r{i}", "SAW-1") for i in range(101)], now=NOW)
-    assert error.value.code == "too_many_requests"
 
 
 def test_compare_absurd_request_value_is_typed_failure(seeded: Store) -> None:

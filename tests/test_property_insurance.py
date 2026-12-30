@@ -6,18 +6,24 @@ from __future__ import annotations
 import json
 import random
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
-import pytest
-
 from cli_drivers import run_cli_json, seed_cli
-from conftest import BrokenTz, OffsetlessTz, WideTz, audit_count, raises_code, seed_fleet
+from conftest import (
+    UTC,
+    BrokenTz,
+    Capsys,
+    OffsetlessTz,
+    WideTz,
+    assert_refusals,
+    audit_count,
+    raises_code,
+    seeded_fleet_store,
+)
 from kitward import insurance
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
 ASSETS = ["GEN-1", "GEN-2", "DRILL-1", "SAW-1"]
@@ -64,10 +70,7 @@ def listed(store: Store, moment: datetime, asset: str | None = None) -> list[dic
     return [{k: v for k, v in p.items() if k != "recorded_at"} for p in result["policies"]]
 
 
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+fleet = seeded_fleet_store
 
 
 def test_seeded_recording_walk(fleet: Store) -> None:
@@ -269,9 +272,8 @@ def test_validation_precedence_and_boundaries(fleet: Store) -> None:
         with raises_code(ValidationError, "bad_time"):
             insurance.expiring_policies(fleet, bad, -1)  # moment before horizon
     for bad_days in (-1, 3651, True, 1.5, "30", None, 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:
+        with raises_code(ValidationError, "bad_int", short=True):
             insurance.expiring_policies(fleet, EPOCH, bad_days)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     # A horizon past the last representable instant refuses typed, never
     # a raw OverflowError; a zero horizon there still answers.
     last_day = datetime(9999, 12, 31, tzinfo=UTC)
@@ -280,12 +282,10 @@ def test_validation_precedence_and_boundaries(fleet: Store) -> None:
     assert insurance.expiring_policies(fleet, last_day, 0)["policies"] == []
     # Huge refused values are described, never rendered whole.
     for huge in ("x" * 5000, ["x" * 5000]):
-        with raises_code(ValidationError, "bad_int") as caught:
+        with raises_code(ValidationError, "bad_int", short=True):
             insurance.expiring_policies(fleet, EPOCH, huge)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    with raises_code(ValidationError, "bad_code") as caught:
+    with raises_code(ValidationError, "bad_code", short=True):
         record(fleet, " " * 5000 + "bad!")
-    assert len(str(caught.value)) < 300
     assert audit_count(fleet) == before
     # Exact boundaries admitted: field caps, storable cents, one-second
     # window, offset text normalised, padded code and text stripped.
@@ -365,11 +365,7 @@ def test_corrupt_marker_matrix(fleet: Store) -> None:
     marker(fleet, 4, "not json", entity="customer")  # wrong entity: invisible
     marker(fleet, 4, "not json", action="insurance.other")  # wrong action: invisible
     # A readable hand marker: padded text stripped, offset normalised.
-    marker(
-        fleet,
-        3,
-        good_detail(insurer="  Harbour & Co ", starts_at="2026-01-01T02:00:00+02:00"),
-    )
+    marker(fleet, 3, good_detail(insurer="  Harbour & Co ", starts_at="2026-01-01T02:00:00+02:00"))
     result = insurance.list_policies(fleet, as_of=EPOCH + timedelta(days=30))
     assert result["unreadable_records"] == len(variants)
     seen = [(p["asset_code"], p["policy_number"], p["insurer"]) for p in result["policies"]]
@@ -389,10 +385,17 @@ def test_corrupt_marker_matrix(fleet: Store) -> None:
     # Corrupt cover refuses recording and coverage for that asset —
     # judged before overlap — while clean assets answer normally.
     for asset in ("GEN-1", "GEN-2"):
-        with raises_code(StateError, "insurance_record_corrupt"):
-            record(fleet, asset, policy_number="POL-NEW")
-        with raises_code(StateError, "insurance_record_corrupt"):
-            insurance.coverage_check(fleet, asset, EPOCH)
+        assert_refusals(
+            StateError,
+            (
+                "insurance_record_corrupt",
+                lambda asset=asset: record(fleet, asset, policy_number="POL-NEW"),
+            ),
+            (
+                "insurance_record_corrupt",
+                lambda asset=asset: insurance.coverage_check(fleet, asset, EPOCH),
+            ),
+        )
     assert insurance.coverage_check(fleet, "DRILL-1", EPOCH)["covered"] is True
     assert insurance.coverage_check(fleet, "SAW-1", EPOCH)["covered"] is False
     assert record(fleet, "SAW-1", policy_number="POL-SAW")["asset_code"] == "SAW-1"
@@ -431,8 +434,7 @@ def test_current_register_attribution(fleet: Store) -> None:
     assert after["unreadable_records"] == 0
 
 
-def test_cli_insurance_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_insurance_law(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     options = [
         ("--insurer", "Acme"),

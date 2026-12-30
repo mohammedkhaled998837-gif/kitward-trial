@@ -7,15 +7,24 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import (
+    assert_refusals,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    raises_code,
+    insert_depots,
+    rental_row,
+    reservation_row,
+    unchanged,
 )
+from conftest import charge_row as _charge
+from conftest import february_payment_row as _payment
+from conftest import reservation_audit_row as _audit
 from kitward.booking_funnel import customer_funnel, funnel_report, funnel_rows
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
 
 START = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -33,34 +42,16 @@ def _reservation(
     quoted_cents: int,
     deposit_cents: int = 0,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            customer_id,
-            starts_at,
-            "2026-04-01T09:00:00Z",
-            status,
-            quoted_cents,
-            deposit_cents,
-            created_at,
-        ),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    for asset_id in lines:
-        store.connection.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, "
-            "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
-    return reservation_id
-
-
-def _audit(store: Store, action: str, reservation_id: int, detail: str, at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES ('tester', ?, 'reservation', ?, ?, ?)",
-        (action, reservation_id, detail, at),
+    return reservation_row(
+        store,
+        customer_id,
+        lines,
+        created_at=created_at,
+        starts_at=starts_at,
+        ends_at="2026-04-01T09:00:00Z",
+        status=status,
+        quoted_cents=quoted_cents,
+        deposit_cents=deposit_cents,
     )
 
 
@@ -72,50 +63,19 @@ def _rental(
     returned_at: str | None,
     deposit_held_cents: int,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            "2026-04-01T09:00:00Z",
-            returned_at,
-            "returned" if returned_at else "out",
-            deposit_held_cents,
-            checked_out_at,
-        ),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def _charge(store: Store, rental_id: int, kind: str, amount_cents: int) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-        "VALUES (?, ?, ?, '2026-02-15T09:00:00Z')",
-        (rental_id, kind, amount_cents),
-    )
-
-
-def _payment(
-    store: Store,
-    customer_id: int,
-    rental_id: int | None,
-    kind: str,
-    amount_cents: int,
-    note: str = "",
-) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, "
-        "created_at) VALUES (?, ?, ?, ?, ?, '2026-02-20T09:00:00Z')",
-        (customer_id, rental_id, kind, amount_cents, note),
+    return rental_row(
+        store,
+        reservation_id,
+        checked_out_at=checked_out_at,
+        due_at="2026-04-01T09:00:00Z",
+        returned_at=returned_at,
+        deposit_held_cents=deposit_held_cents,
     )
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     drill = insert_asset(store, "DRILL-1", north, lift)
@@ -317,11 +277,7 @@ def test_stages_outcomes_and_value_are_exact(store: Store) -> None:
     report = funnel_report(store, START, END)
     assert report["starts_at"] == "2026-02-01T00:00:00Z"
     assert report["ends_at"] == "2026-03-01T00:00:00Z"
-    assert report["filters"] == {
-        "customer_code": None,
-        "depot_code": None,
-        "category_code": None,
-    }
+    assert report["filters"] == {"customer_code": None, "depot_code": None, "category_code": None}
     stages = {row["stage"]: row for row in report["stages"]}
     assert [row["stage"] for row in report["stages"]] == [
         "created",
@@ -511,10 +467,10 @@ def test_groupings_bookings_limit_and_rows(store: Store) -> None:
     assert [row["stage"] for row in rows] == ["created", "confirmed", "checked_out", "returned"]
     assert rows[2]["conversion_from_previous_percent"] == 42.86
     assert rows[3]["quoted_cents"] == 27000
-    with raises_code(ValidationError, "bad_report"):
-        funnel_rows({"stages": [{"nope": 1}]})
-    with raises_code(ValidationError, "bad_report"):
-        funnel_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: funnel_rows({"stages": [{"nope": 1}]})),
+        ("bad_report", lambda: funnel_rows({})),
+    )
 
 
 def test_filters_single_customer_and_offset(store: Store) -> None:
@@ -588,9 +544,8 @@ def test_inconsistent_rows_are_counted_not_repaired(store: Store) -> None:
 
 def test_empty_read_only_and_validation(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    funnel_report(store, START, END)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        funnel_report(store, START, END)
 
     empty = funnel_report(store, "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z")
     assert empty["totals"]["created_count"] == 0
@@ -603,28 +558,22 @@ def test_empty_read_only_and_validation(store: Store) -> None:
     assert empty["bookings"] == []
     assert empty["truncated"] is False
 
-    with raises_code(ValidationError, "bad_window"):
-        funnel_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        funnel_report(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        funnel_report(store, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        funnel_report(store, "2026-02-01T00:00:00", END)
-    with raises_code(ValidationError, "bad_int"):
-        funnel_report(store, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        funnel_report(store, START, END, limit=True)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        funnel_report(store, START, END, limit=10**5000)
-    with raises_code(NotFoundError, "customer_not_found"):
-        funnel_report(store, START, END, customer_code="NOPE")
-    with raises_code(NotFoundError, "depot_not_found"):
-        funnel_report(store, START, END, depot_code="NOPE")
-    with raises_code(NotFoundError, "category_not_found"):
-        funnel_report(store, START, END, category_code="NOPE")
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_funnel(store, "NOPE", START, END)
+    assert_validation_refusals(
+        ("bad_window", lambda: funnel_report(store, END, START)),
+        ("bad_window", lambda: funnel_report(store, START, START)),
+        ("bad_time", lambda: funnel_report(store, "2026-02-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: funnel_report(store, "2026-02-01T00:00:00", END)),
+        ("bad_int", lambda: funnel_report(store, START, END, limit=0)),
+        ("bad_int", lambda: funnel_report(store, START, END, limit=True)),
+        ("bad_int", lambda: funnel_report(store, START, END, limit=10**5000)),
+    )
+    assert_refusals(
+        NotFoundError,
+        ("customer_not_found", lambda: funnel_report(store, START, END, customer_code="NOPE")),
+        ("depot_not_found", lambda: funnel_report(store, START, END, depot_code="NOPE")),
+        ("category_not_found", lambda: funnel_report(store, START, END, category_code="NOPE")),
+        ("customer_not_found", lambda: customer_funnel(store, "NOPE", START, END)),
+    )
 
 
 @pytest.mark.parametrize("limit", [1, 10, 1000])

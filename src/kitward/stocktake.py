@@ -41,14 +41,14 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from kitward.asset_report_support import RENTABLE as EXPECTED_STATUSES
 from kitward.errors import NotFoundError, ValidationError
 from kitward.registry import ASSET_STATUSES
-from kitward.store import Store
+from kitward.store import Store, coded_row
 from kitward.validation import require_actor, require_code
 
 # Statuses expected on the shelf. Retired and lost assets stay on the
 # register for history but are never expected at a depot.
-EXPECTED_STATUSES = ("available", "maintenance")
 
 
 def _checked_seen(seen_asset_codes: Sequence[str], *, where: str) -> list[str]:
@@ -73,10 +73,13 @@ def _stored_text(value: object, field: str) -> str:
 
 
 def _depot_row(store: Store, depot_code: str) -> dict[str, Any]:
-    cleaned = require_code(depot_code, field="depot code")
-    row = store.fetch_one("SELECT id, code, name, active FROM depots WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no depot with code {cleaned!r}", code="depot_not_found")
+    row = coded_row(
+        store,
+        "SELECT id, code, name, active FROM depots WHERE code = ?",
+        depot_code,
+        field="depot code",
+        noun="depot",
+    )
     _stored_text(row["code"], "depot code")
     _stored_text(row["name"], "depot name")
     return row
@@ -227,8 +230,7 @@ def fleet_stocktake(store: Store, seen_by_depot: Mapping[str, Sequence[str]]) ->
         code = require_code(depot_code, field="depot code")
         if code in cleaned:
             raise ValidationError(
-                f"seen_by_depot lists depot {code!r} more than once",
-                code="duplicate_depot",
+                f"seen_by_depot lists depot {code!r} more than once", code="duplicate_depot"
             )
         cleaned[code] = _checked_seen(seen, where=f"seen codes for depot {code}")
 

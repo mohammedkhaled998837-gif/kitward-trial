@@ -7,20 +7,25 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward import asset_lifecycle_cost
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2026-01-01T00:00:00Z"
 
 
@@ -42,11 +47,9 @@ def _asset(
 
 
 def _world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "ACME")
     # Five 365-day years from 2021-01-01 ends 2025-12-31: past life.
@@ -116,9 +119,8 @@ def _report(store: Store, **kwargs: object) -> dict:
 
 def test_lifecycle_cost_exact(store: Store) -> None:
     _world(store)
-    audit_before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = _report(store)
-    assert store.fetch_one("SELECT COUNT(*) AS n FROM audit_log") == audit_before
+    with unchanged(store, audit_count):
+        report = _report(store)
 
     assert [entry["asset_code"] for entry in report["assets"]] == [
         "OLD-1",
@@ -273,14 +275,12 @@ def test_empty_store(store: Store) -> None:
 
 def test_validation(store: Store) -> None:
     _world(store)
-    with raises_code(ValidationError, "bad_int"):
-        _report(store, life_years=0)
-    with raises_code(ValidationError, "bad_int"):
-        _report(store, salvage_percent=91)
-    with raises_code(ValidationError, "bad_int"):
-        _report(store, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        _report(store, limit=True)
+    assert_validation_refusals(
+        ("bad_int", lambda: _report(store, life_years=0)),
+        ("bad_int", lambda: _report(store, salvage_percent=91)),
+        ("bad_int", lambda: _report(store, limit=10**5000)),
+        ("bad_int", lambda: _report(store, limit=True)),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         _report(store, depot_code="NOWHERE")
     with raises_code(NotFoundError, "category_not_found"):

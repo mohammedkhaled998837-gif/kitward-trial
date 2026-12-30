@@ -12,7 +12,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import START, at, audit_actions, charges_for, seed_fleet, stamp
+from conftest import (
+    START,
+    assert_refusals,
+    assert_validation_refusals,
+    at,
+    audit_actions,
+    charges_for,
+    raises_code,
+    seed_fleet,
+    stamp,
+)
 from kitward import bookings, extensions, ledger, maintenance, rentals, transfers
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -62,18 +72,8 @@ def test_quote_prices_one_extra_day_and_writes_nothing(store: Store, rental_id: 
     assert quote["daily_rate_cents"] == DAILY_TOTAL
     assert quote["charge_cents"] == DAILY_TOTAL
     assert quote["lines"] == [
-        {
-            "asset_code": "DRILL-1",
-            "daily_rate_cents": 4000,
-            "extra_days": 1,
-            "charge_cents": 4000,
-        },
-        {
-            "asset_code": "GEN-1",
-            "daily_rate_cents": 10000,
-            "extra_days": 1,
-            "charge_cents": 10000,
-        },
+        {"asset_code": "DRILL-1", "daily_rate_cents": 4000, "extra_days": 1, "charge_cents": 4000},
+        {"asset_code": "GEN-1", "daily_rate_cents": 10000, "extra_days": 1, "charge_cents": 10000},
     ]
     assert quote["available"] is True
     assert quote["conflicts"] == []
@@ -121,9 +121,8 @@ def test_extension_blocks_a_later_booking_over_the_new_window(store: Store, rent
     draft = bookings.create_reservation(
         store, ACTOR, "CUST-2", at(days=2), at(days=3), asset_codes=["GEN-1"]
     )
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "booking_conflict"):
         bookings.confirm_reservation(store, ACTOR, int(draft["id"]))
-    assert caught.value.code == "booking_conflict"
 
 
 def test_grace_extension_is_free_and_cannot_be_chained(store: Store, rental_id: int) -> None:
@@ -191,9 +190,8 @@ def test_conflicting_booking_is_quoted_and_refused_atomically(store: Store, rent
 
     charges_before = charges_for(store, rental_id)
     audit_before = audit_actions(store, "rental", rental_id)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "booking_conflict") as caught:
         extensions.extend_rental(store, ACTOR, rental_id, at(days=4))
-    assert caught.value.code == "booking_conflict"
     assert "GEN-1" in caught.value.message
     # Rollback: due date, reservation window, charges and audit unchanged.
     assert rental_due(store, rental_id) == stamp(at(days=2))
@@ -212,9 +210,8 @@ def test_maintenance_and_transfer_block_the_extension(store: Store, rental_id: i
     assert quote["available"] is False
     kinds = {(conflict["asset_code"], conflict["kind"]) for conflict in quote["conflicts"]}
     assert kinds == {("DRILL-1", "maintenance"), ("GEN-1", "transfer")}
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "booking_conflict"):
         extensions.extend_rental(store, ACTOR, rental_id, at(days=4))
-    assert caught.value.code == "booking_conflict"
     assert rental_due(store, rental_id) == stamp(at(days=2))
 
 
@@ -270,39 +267,34 @@ def test_asset_still_out_on_another_rental_blocks(store: Store, rental_id: int) 
 def test_returned_rental_cannot_be_extended_or_quoted(store: Store, rental_id: int) -> None:
     rentals.return_rental(store, ACTOR, rental_id, at(days=2))
 
-    with pytest.raises(StateError) as caught:
-        extensions.quote_extension(store, rental_id, at(days=3))
-    assert caught.value.code == "not_out"
-    with pytest.raises(StateError) as caught:
-        extensions.extend_rental(store, ACTOR, rental_id, at(days=3))
-    assert caught.value.code == "not_out"
+    assert_refusals(
+        StateError,
+        ("not_out", lambda: extensions.quote_extension(store, rental_id, at(days=3))),
+        ("not_out", lambda: extensions.extend_rental(store, ACTOR, rental_id, at(days=3))),
+    )
 
 
 def test_unknown_rental_is_not_found(store: Store, rental_id: int) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "not_found"):
         extensions.quote_extension(store, 999, at(days=3))
-    assert caught.value.code == "not_found"
     with pytest.raises(NotFoundError):
         extensions.extend_rental(store, ACTOR, 999, at(days=3))
 
 
 @pytest.mark.parametrize("new_due", [at(days=2), at(days=1), START])
 def test_new_due_must_move_forward(store: Store, rental_id: int, new_due: datetime) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_window"):
         extensions.quote_extension(store, rental_id, new_due)
-    assert caught.value.code == "bad_window"
     with pytest.raises(ValidationError):
         extensions.extend_rental(store, ACTOR, rental_id, new_due)
     assert rental_due(store, rental_id) == stamp(at(days=2))
 
 
 def test_naive_or_text_new_due_is_refused(store: Store, rental_id: int) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         extensions.quote_extension(store, rental_id, datetime(2026, 2, 5, 9, 0))
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         extensions.extend_rental(store, ACTOR, rental_id, "2026-02-05T09:00:00Z")  # type: ignore[arg-type]
-    assert caught.value.code == "bad_time"
 
 
 def test_offset_new_due_is_stored_as_utc(store: Store, rental_id: int) -> None:
@@ -348,12 +340,10 @@ def test_second_extension_prices_from_the_moved_due(store: Store, rental_id: int
 
 
 def test_huge_rental_id_is_refused_typed(store: Store, rental_id: int) -> None:
-    with pytest.raises(ValidationError) as caught:
-        extensions.quote_extension(store, 10**30, at(days=3))
-    assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
-        extensions.extend_rental(store, ACTOR, 10**30, at(days=3))
-    assert caught.value.code == "bad_int"
+    assert_validation_refusals(
+        ("bad_int", lambda: extensions.quote_extension(store, 10**30, at(days=3))),
+        ("bad_int", lambda: extensions.extend_rental(store, ACTOR, 10**30, at(days=3))),
+    )
     assert rental_due(store, rental_id) == stamp(at(days=2))
 
 
@@ -412,9 +402,7 @@ def test_extension_quote_states_waiver_terms(store: Store) -> None:
     assert "covered at no extra fee" in quote["waiver_note"]
 
 
-def test_old_booking_without_stored_rule_states_discount_not_recorded(
-    store: Store,
-) -> None:
+def test_old_booking_without_stored_rule_states_discount_not_recorded(store: Store) -> None:
     seed_fleet(store)
     rental_id, _ = _priced_rental(store, 2)
     # Simulate a pre-migration-22 booking: quoted with a discount the

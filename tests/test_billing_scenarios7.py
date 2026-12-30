@@ -12,135 +12,12 @@ the calendar.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
-import pytest
-
-from conftest import (
-    DRILL_CLI_ASSET,
-    GENERATOR_CLI_ASSET,
-    WIDE_REPORT_WINDOW,
-    add_customer_cli,
-    cli_ok,
-    customer_balance_cli,
-    hire_cli,
-    pay_rental_cli,
-    refund_deposit_cli,
-    report_cli,
-    return_rental_cli,
-    seed_cli,
-)
-
-FLEET = (GENERATOR_CLI_ASSET, DRILL_CLI_ASSET)
+from conftest import WIDE_REPORT_WINDOW, Capsys, report_cli, shared_ledger_cli
 
 
-def _shared_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    """Two hires billing 350.00 gross, 10.00 credits, 340.00 net.
-
-    CUST-1 hires the whole kit (generator 100.00 and drill 40.00 a
-    day) for two days: rental 280.00, damage 20.00, cleaning 10.00
-    and a 10.00 goodwill credit net to 300.00. They pay 240.00,
-    10.00 is written off, and 650.00 of the 700.00 deposit comes
-    back, so 50.00 is owed against 50.00 of custody still held.
-    CUST-2 hires the drill alone for one day at 40.00, overpays
-    with 70.00 and gets the 200.00 deposit back whole, leaving
-    30.00 of credit. Both bookings were created today, whatever
-    month the hires themselves fall in.
-    """
-    seed_cli(db, capsys, assets=FLEET)
-    add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
-    cli_ok(
-        db,
-        capsys,
-        "kit",
-        "create",
-        "--code",
-        "KIT-1",
-        "--name",
-        "Site kit",
-        "--asset",
-        "GEN-1",
-        "--asset",
-        "DRILL-1",
-    )
-
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-12-02T09:00:00Z",
-        "2026-12-04T09:00:00Z",
-        "GEN-1",
-        "DRILL-1",
-        deposit="700.00",
-    )
-    return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-12-04T09:00:00Z",
-        damage="20.00",
-        cleaning="10.00",
-    )
-    # Returns queue turnaround; ready before DRILL-1 is hired again.
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-12-04T09:00:00Z")
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        str(rental_one),
-        "--kind",
-        "other",
-        "--amount",
-        "-10.00",
-        "--note",
-        "Goodwill: late delivery by us",
-    )
-    pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "240.00", "card")
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "10.00",
-        "--kind",
-        "writeoff",
-        "--rental",
-        str(rental_one),
-        "--note",
-        "Uncollectable, agreed by manager",
-    )
-    refund_deposit_cli(db, capsys, str(rental_one), "650.00")
-    # Returned kit sits in turnaround until marked ready; the drill's
-    # next hire cannot confirm or check out before that (README).
-    # DRILL-1 was already marked ready above; only GEN-1 remains.
-    cli_ok(db, capsys, "turnaround", "ready", "GEN-1", "--at", "2026-12-04T10:00:00Z")
-    assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 5_000
-
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-12-07T09:00:00Z",
-        "2026-12-08T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
-    )
-    return_rental_cli(db, capsys, str(rental_two), at="2026-12-08T09:00:00Z")
-    pay_rental_cli(db, capsys, "CUST-2", str(rental_two), "70.00", "card")
-    refund_deposit_cli(db, capsys, str(rental_two), "200.00")
-    assert customer_balance_cli(db, capsys, "CUST-2")["balance_cents"] == -3_000
-
-
-def test_depot_and_customer_profit_trends(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    _shared_ledger(db, capsys)
+def test_depot_and_customer_profit_trends(db: str, capsys: Capsys) -> None:
+    shared_ledger_cli(db, capsys, writeoff=True)
 
     # The depot walk is operating profit: gross 350.00 less the
     # 10.00 credit is net 340.00 at MAIN, no maintenance completed,
@@ -189,11 +66,8 @@ def test_depot_and_customer_profit_trends(
     assert sum(row["profit_cents"] for row in customer["customers"]) == 32_689
 
 
-def test_asset_kit_and_category_profit_trends_split_the_charges(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    _shared_ledger(db, capsys)
+def test_asset_kit_and_category_profit_trends_split_the_charges(db: str, capsys: Capsys) -> None:
+    shared_ledger_cli(db, capsys, writeoff=True)
 
     # Each charge on the two-line hire splits evenly, so the
     # generator takes 150.00 of net and the drill 190.00 with its
@@ -209,9 +83,7 @@ def test_asset_kit_and_category_profit_trends_split_the_charges(
     assert totals["maintenance_cents"] == 0
     assert totals["writeoff_cents"] == 1_000
     assert totals["operating_profit_cents"] == 33_000
-    assert totals["profit_cents"] == (
-        totals["operating_profit_cents"] - totals["depreciation_cents"]
-    )
+    assert totals["profit_cents"] == totals["operating_profit_cents"] - totals["depreciation_cents"]
     rows = {row["asset_code"]: row for row in asset["assets"]}
     assert rows["GEN-1"]["net_revenue_cents"] == 15_000
     assert rows["GEN-1"]["writeoff_cents"] == 500
@@ -259,11 +131,8 @@ def test_asset_kit_and_category_profit_trends_split_the_charges(
     assert tools["capital_cents"] == 545_000
 
 
-def test_booking_trends_count_the_order_book(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    _shared_ledger(db, capsys)
+def test_booking_trends_count_the_order_book(db: str, capsys: Capsys) -> None:
+    shared_ledger_cli(db, capsys, writeoff=True)
 
     # Both reservations were created today, so a window covering
     # this month and the two before it holds the whole order
@@ -278,12 +147,7 @@ def test_booking_trends_count_the_order_book(
     def month_start(index: int) -> str:
         return f"{index // 12:04d}-{index % 12 + 1:02d}-01T00:00:00Z"
 
-    window = (
-        "--from",
-        month_start(month_index - 2),
-        "--to",
-        month_start(month_index + 1),
-    )
+    window = ("--from", month_start(month_index - 2), "--to", month_start(month_index + 1))
     asset = report_cli(db, capsys, "asset-booking-trend", *window)
     totals = asset["totals"]
     assert totals["bookings"] == 3

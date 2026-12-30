@@ -38,26 +38,21 @@ from __future__ import annotations
 
 import calendar as _calendar
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _DAY_SECONDS
 from kitward.calendar_report import asset_calendar
 from kitward.errors import ValidationError
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import percent as _percent
 from kitward.validation import require_int
 
-UTC = timezone.utc
-
-_DAY_SECONDS = 86_400
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 # Source kind in calendar_report -> headline state here.
-_STATE_BY_KIND = {
-    "reservation": "booked",
-    "maintenance": "maintenance",
-    "transfer": "transfer",
-}
+_STATE_BY_KIND = {"reservation": "booked", "maintenance": "maintenance", "transfer": "transfer"}
 # Headline priority when a day carries several kinds: least available wins.
 _PRIORITY = ("maintenance", "transfer", "booked")
 _MARKERS = {"booked": "B", "maintenance": "M", "transfer": "T", "free": "."}

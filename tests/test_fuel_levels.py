@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
-import pytest
+from datetime import datetime
 
 from conftest import (
+    UTC,
+    Capsys,
     balance_cents,
     cli_ok,
     ensure_depot_category,
@@ -22,7 +22,6 @@ from kitward import fuel_levels, rentals
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 
@@ -135,7 +134,7 @@ def test_unreadable_records_raise_instead_of_reading_empty(store: Store, actor: 
         fuel_levels.list_fuel_levels(store, rental_id)
 
 
-def test_cli_fuel_out_and_in(tmp_path: object, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_fuel_out_and_in(tmp_path: object, capsys: Capsys) -> None:
     db = str(tmp_path / "fuel.db")  # type: ignore[operator]
     seed_cli(db, capsys)
     _, rental_id = hire_cli(

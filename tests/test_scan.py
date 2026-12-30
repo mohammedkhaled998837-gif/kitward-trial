@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    UTC,
+    Capsys,
+    add_asset_cli,
+    add_category_cli,
+    add_depot_cli,
     cli_ok,
     ensure_depot_category,
     insert_asset,
@@ -26,7 +29,6 @@ from kitward.errors import (
 )
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 END = datetime(2026, 1, 7, 9, 0, tzinfo=UTC)
 
@@ -34,12 +36,7 @@ END = datetime(2026, 1, 7, 9, 0, tzinfo=UTC)
 def seed_machine(store: Store, *, rate: int = 3750) -> tuple[int, int]:
     depot_id, category_id = ensure_depot_category(store)
     asset_id = insert_asset(
-        store,
-        "GEN-1",
-        depot_id,
-        category_id,
-        daily_rate_cents=rate,
-        deposit_cents=20000,
+        store, "GEN-1", depot_id, category_id, daily_rate_cents=rate, deposit_cents=20000
     )
     store.connection.execute("UPDATE assets SET serial = 'SN-8842' WHERE id = ?", (asset_id,))
     customer_id = insert_customer(store, "CUST-1")
@@ -127,34 +124,18 @@ def test_scan_read_failure_is_not_empty(store: Store) -> None:
         scan.resolve_scan(store, "GEN-1")
 
 
-def test_cli_scan_shows_money_with_cents(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_scan_shows_money_with_cents(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "shop.db")
     cli_ok(db, capsys, "init")
-    cli_ok(db, capsys, "depot", "add", "--code", "MAIN", "--name", "Main depot")
-    cli_ok(db, capsys, "category", "add", "--code", "POWER", "--name", "Power tools")
-    cli_ok(
+    add_depot_cli(db, capsys, "MAIN", "Main depot")
+    add_category_cli(db, capsys, "POWER", "Power tools")
+    add_asset_cli(
         db,
         capsys,
-        "asset",
-        "add",
-        "--code",
-        "GEN-1",
-        "--name",
-        "Generator",
-        "--category",
-        "POWER",
-        "--depot",
-        "MAIN",
-        "--daily-rate",
-        "75",
-        "--deposit",
-        "200",
-        "--replacement",
-        "900",
-        "--serial",
-        "SN-8842",
+        ("GEN-1", "Generator", "75", "200", "900"),
+        category_code="POWER",
+        depot_code="MAIN",
+        serial="SN-8842",
     )
     assert run_cli(db, "rental", "scan", "sn-8842") == 0
     out = capsys.readouterr().out

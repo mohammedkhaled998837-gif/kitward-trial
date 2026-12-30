@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import (
+    UTC,
+    assert_refusals,
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    seed_fleet,
+)
+from conftest import parse_instant as instant
 from kitward import asset_documents, warranty_claims
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AT = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
-
-
-def instant(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
 @pytest.fixture()
@@ -44,12 +47,6 @@ def open_claim(store: Store, asset: str = "GEN-1", **overrides: Any) -> dict[str
     }
     kwargs.update(overrides)
     return warranty_claims.open_claim(store, "tester", asset, **kwargs)
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def test_open_claim_snapshots_current_warranty(fleet: Store) -> None:
@@ -82,10 +79,11 @@ def test_open_claim_refused_without_warranty_document(fleet: Store) -> None:
 def test_open_claim_refused_when_warranty_expired_at_claim_instant(fleet: Store) -> None:
     before = audit_count(fleet)
     # Expiring exactly at the claim instant no longer covers it.
-    with raises_code(StateError, "no_current_warranty"):
-        open_claim(fleet, at=instant("2027-01-01T00:00:00Z"))
-    with raises_code(StateError, "no_current_warranty"):
-        open_claim(fleet, at=instant("2027-06-01T00:00:00Z"))
+    assert_refusals(
+        StateError,
+        ("no_current_warranty", lambda: open_claim(fleet, at=instant("2027-01-01T00:00:00Z"))),
+        ("no_current_warranty", lambda: open_claim(fleet, at=instant("2027-06-01T00:00:00Z"))),
+    )
     assert audit_count(fleet) == before
     claim = open_claim(fleet, at=instant("2026-12-31T23:59:59Z"))
     assert claim["status"] == "open"
@@ -172,16 +170,28 @@ def test_resolve_approved_at_full_claim_and_zero(fleet: Store) -> None:
 def test_resolve_refusals_write_nothing(fleet: Store) -> None:
     claim = open_claim(fleet)
     before = audit_count(fleet)
-    with raises_code(ValidationError, "approved_exceeds_claimed"):
-        warranty_claims.resolve_claim(fleet, "adjuster", claim["id"], 125_001, at=AT)
-    with raises_code(ValidationError, "bad_outcome"):
-        warranty_claims.resolve_claim(fleet, "adjuster", claim["id"], 1, rejected=True, at=AT)
-    with raises_code(ValidationError, "bad_outcome"):
-        warranty_claims.resolve_claim(fleet, "adjuster", claim["id"], at=AT)
-    with raises_code(ValidationError, "bad_time"):
-        warranty_claims.resolve_claim(
-            fleet, "adjuster", claim["id"], 1, at=instant("2026-06-01T08:59:59Z")
-        )
+    assert_validation_refusals(
+        (
+            "approved_exceeds_claimed",
+            lambda: warranty_claims.resolve_claim(fleet, "adjuster", claim["id"], 125_001, at=AT),
+        ),
+        (
+            "bad_outcome",
+            lambda: warranty_claims.resolve_claim(
+                fleet, "adjuster", claim["id"], 1, rejected=True, at=AT
+            ),
+        ),
+        (
+            "bad_outcome",
+            lambda: warranty_claims.resolve_claim(fleet, "adjuster", claim["id"], at=AT),
+        ),
+        (
+            "bad_time",
+            lambda: warranty_claims.resolve_claim(
+                fleet, "adjuster", claim["id"], 1, at=instant("2026-06-01T08:59:59Z")
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "warranty_claim_not_found"):
         warranty_claims.resolve_claim(fleet, "adjuster", 999_999, 1, at=AT)
     with raises_code(ValidationError, "bad_int"):
@@ -238,18 +248,14 @@ def test_claim_summary_exact_totals(fleet: Store) -> None:
 
 def test_open_claim_bad_inputs_write_nothing(fleet: Store) -> None:
     before = audit_count(fleet)
-    with raises_code(ValidationError, "blank"):
-        open_claim(fleet, description="  ")
-    with raises_code(ValidationError, "bad_int"):
-        open_claim(fleet, claimed_cents=0)
-    with raises_code(ValidationError, "bad_int"):
-        open_claim(fleet, claimed_cents=-1)
-    with raises_code(ValidationError, "bad_money"):
-        open_claim(fleet, claimed_cents=10**30)
-    with raises_code(ValidationError, "bad_time"):
-        open_claim(fleet, at=datetime(2026, 6, 1, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        open_claim(fleet, at=datetime(2026, 6, 1, 9, 0, 0, 500, tzinfo=UTC))
+    assert_validation_refusals(
+        ("blank", lambda: open_claim(fleet, description=" ")),
+        ("bad_int", lambda: open_claim(fleet, claimed_cents=0)),
+        ("bad_int", lambda: open_claim(fleet, claimed_cents=-1)),
+        ("bad_money", lambda: open_claim(fleet, claimed_cents=10**30)),
+        ("bad_time", lambda: open_claim(fleet, at=datetime(2026, 6, 1, 9, 0))),
+        ("bad_time", lambda: open_claim(fleet, at=datetime(2026, 6, 1, 9, 0, 0, 500, tzinfo=UTC))),
+    )
     with raises_code(NotFoundError, "asset_not_found"):
         open_claim(fleet, "NOPE-1")
     assert audit_count(fleet) == before

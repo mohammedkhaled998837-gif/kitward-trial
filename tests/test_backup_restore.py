@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import raises_code
 from kitward.backup import backup_database, restore_database
 from kitward.errors import EnvironmentError_
 from kitward.store import Store
@@ -20,6 +21,13 @@ from kitward.transfer_io import export_records
 from test_reports_io import NOW, seeded
 
 __all__ = ["seeded"]
+
+
+def _restore_refused(source: Path, tmp_path: Path) -> None:
+    destination = tmp_path / "restored.db"
+    with raises_code(EnvironmentError_, "bad_backup"):
+        restore_database(source, destination)
+    assert not destination.exists()
 
 
 def test_backup_and_restore_round_trip(seeded: Store, tmp_path: Path) -> None:
@@ -32,13 +40,11 @@ def test_backup_and_restore_round_trip(seeded: Store, tmp_path: Path) -> None:
     with Store.open(backup) as copy:
         assert len(export_records(copy, "assets")) == 5
 
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "backup_exists"):
         backup_database(seeded, backup)
-    assert raised.value.code == "backup_exists"
     assert backup_database(seeded, backup, overwrite=True)["bytes"] > 0
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_destination"):
         backup_database(seeded, seeded.path, overwrite=True)
-    assert raised.value.code == "bad_destination"
 
     restored = tmp_path / "restored.db"
     result = restore_database(backup, restored)
@@ -48,32 +54,58 @@ def test_backup_and_restore_round_trip(seeded: Store, tmp_path: Path) -> None:
         assert stat.S_IMODE(os.stat(restored).st_mode) == 0o600
     with Store.open(restored) as copy:
         assert [row["code"] for row in export_records(copy, "depots")] == ["NORTH", "SOUTH"]
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "destination_exists"):
         restore_database(backup, restored)
-    assert raised.value.code == "destination_exists"
     assert restore_database(backup, restored, overwrite=True)["schema_version"] >= 3
+
+
+def test_restore_overwrite_drops_stale_wal_sidecars(tmp_path: Path) -> None:
+    # A crashed database leaves its -wal/-shm beside it. Restoring over
+    # it must not leave those sidecars for SQLite to replay over the
+    # restored copy, resurrecting the old database.
+    with Store.open(tmp_path / "src.db") as source:
+        source.connection.execute(
+            "INSERT INTO depots(code, name, created_at) VALUES ('SRC', 'Src', ?)", (NOW,)
+        )
+        source.connection.commit()
+        backup_database(source, tmp_path / "kitward.bak")
+    destination = tmp_path / "dst.db"
+    with Store.open(destination) as old:
+        old.connection.execute(
+            "INSERT INTO depots(code, name, created_at) VALUES ('OLD', 'Old', ?)", (NOW,)
+        )
+        old.connection.commit()
+        stale_wal = Path(f"{destination}-wal").read_bytes()
+        stale_shm = Path(f"{destination}-shm").read_bytes()
+    Path(f"{destination}-wal").write_bytes(stale_wal)
+    Path(f"{destination}-shm").write_bytes(stale_shm)
+
+    restore_database(tmp_path / "kitward.bak", destination, overwrite=True)
+
+    assert not Path(f"{destination}-wal").exists()
+    assert not Path(f"{destination}-shm").exists()
+    with Store.open(destination) as restored:
+        codes = [row[0] for row in restored.connection.execute("SELECT code FROM depots")]
+    assert codes == ["SRC"]
 
 
 def test_restore_refuses_bad_sources(tmp_path: Path) -> None:
     destination = tmp_path / "restored.db"
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_backup"):
         restore_database(tmp_path / "missing.bak", destination)
-    assert raised.value.code == "bad_backup"
 
     text_file = tmp_path / "notes.bak"
     text_file.write_text("not a database", encoding="utf-8")
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_backup"):
         restore_database(text_file, destination)
-    assert raised.value.code == "bad_backup"
 
     no_schema = tmp_path / "other.db"
     connection = sqlite3.connect(no_schema)
     connection.execute("CREATE TABLE unrelated (id INTEGER)")
     connection.commit()
     connection.close()
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_backup"):
         restore_database(no_schema, destination)
-    assert raised.value.code == "bad_backup"
 
     future = tmp_path / "future.db"
     connection = sqlite3.connect(future)
@@ -83,9 +115,8 @@ def test_restore_refuses_bad_sources(tmp_path: Path) -> None:
     connection.execute("INSERT INTO schema_migrations VALUES (999, '2026-01-01T00:00:00Z')")
     connection.commit()
     connection.close()
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_backup"):
         restore_database(future, destination)
-    assert raised.value.code == "bad_backup"
     assert not destination.exists()
 
 
@@ -98,11 +129,7 @@ def test_restore_refuses_schema_claim_without_tables(tmp_path: Path) -> None:
     connection.execute("INSERT INTO schema_migrations VALUES (1, '2026-01-01T00:00:00Z')")
     connection.commit()
     connection.close()
-    destination = tmp_path / "restored.db"
-    with pytest.raises(EnvironmentError_) as raised:
-        restore_database(hollow, destination)
-    assert raised.value.code == "bad_backup"
-    assert not destination.exists()
+    _restore_refused(hollow, tmp_path)
 
 
 def test_restore_refuses_foreign_key_violations(seeded: Store, tmp_path: Path) -> None:
@@ -118,11 +145,7 @@ def test_restore_refuses_foreign_key_violations(seeded: Store, tmp_path: Path) -
     )
     connection.commit()
     connection.close()
-    destination = tmp_path / "restored.db"
-    with pytest.raises(EnvironmentError_) as raised:
-        restore_database(backup, destination)
-    assert raised.value.code == "bad_backup"
-    assert not destination.exists()
+    _restore_refused(backup, tmp_path)
 
 
 def test_backup_restore_symlink_destinations(seeded: Store, tmp_path: Path) -> None:
@@ -131,32 +154,28 @@ def test_backup_restore_symlink_destinations(seeded: Store, tmp_path: Path) -> N
     # A symlink onto the live database is still the live database.
     live_link = tmp_path / "live.db"
     live_link.symlink_to(seeded.path)
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_destination"):
         backup_database(seeded, live_link, overwrite=True)
-    assert raised.value.code == "bad_destination"
     # Restoring onto a symlink to the source would destroy the source.
     source_link = tmp_path / "source.db"
     source_link.symlink_to(backup)
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "bad_destination"):
         restore_database(backup, source_link, overwrite=True)
-    assert raised.value.code == "bad_destination"
     # Overwriting a symlink replaces the link, never its target.
     victim = tmp_path / "victim.txt"
     victim.write_text("keep me", encoding="utf-8")
     link = tmp_path / "restored.db"
     link.symlink_to(victim)
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "destination_exists"):
         restore_database(backup, link)
-    assert raised.value.code == "destination_exists"
     restore_database(backup, link, overwrite=True)
     assert victim.read_text(encoding="utf-8") == "keep me"
     assert not link.is_symlink()
     # A dangling symlink still counts as an existing destination.
     dangling = tmp_path / "dangling.bak"
     dangling.symlink_to(tmp_path / "nowhere.bak")
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "backup_exists"):
         backup_database(seeded, dangling)
-    assert raised.value.code == "backup_exists"
     assert dangling.is_symlink()
 
 
@@ -184,26 +203,18 @@ def test_restore_refuses_hollow_schema_and_extra_objects(seeded: Store, tmp_path
         else:
             connection.execute(f'CREATE TABLE "{table}" (x)')
     connection.executemany(
-        "INSERT INTO schema_migrations VALUES (?, ?)",
-        [(version, NOW) for version in versions],
+        "INSERT INTO schema_migrations VALUES (?, ?)", [(version, NOW) for version in versions]
     )
     connection.commit()
     connection.close()
-    destination = tmp_path / "restored.db"
-    with pytest.raises(EnvironmentError_) as raised:
-        restore_database(hollow, destination)
-    assert raised.value.code == "bad_backup"
-    assert not destination.exists()
+    _restore_refused(hollow, tmp_path)
 
     connection = sqlite3.connect(backup)
     connection.execute("CREATE TABLE evil (x)")
     connection.execute("CREATE TRIGGER evil_trigger AFTER INSERT ON evil BEGIN SELECT 1; END")
     connection.commit()
     connection.close()
-    with pytest.raises(EnvironmentError_) as raised:
-        restore_database(backup, destination)
-    assert raised.value.code == "bad_backup"
-    assert not destination.exists()
+    _restore_refused(backup, tmp_path)
 
 
 def test_restore_refuses_redefined_schema_objects(seeded: Store, tmp_path: Path) -> None:
@@ -219,11 +230,7 @@ def test_restore_refuses_redefined_schema_objects(seeded: Store, tmp_path: Path)
     )
     connection.commit()
     connection.close()
-    destination = tmp_path / "restored.db"
-    with pytest.raises(EnvironmentError_) as raised:
-        restore_database(backup, destination)
-    assert raised.value.code == "bad_backup"
-    assert not destination.exists()
+    _restore_refused(backup, tmp_path)
 
 
 def test_backup_restore_absurd_inputs_are_typed(seeded: Store, tmp_path: Path) -> None:

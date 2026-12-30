@@ -14,20 +14,21 @@ from typing import Any
 
 from kitward.asset_revenue_trend import _split
 from kitward.asset_tax_trend import _KINDS, _SUM_KEYS, _add_share, _finalise
+from kitward.category_trend_support import category_reservation_lines as _category_reservation_lines
 from kitward.scoped_trend_support import finish_nested_seen_counts, scoped_blank_month_fn
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 blank_month = scoped_blank_month_fn(_SUM_KEYS, ("rental_count", "customer_count", "asset_count"))
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
     tax_percent: int,
 ) -> dict[str, Any]:
+    start_text, end_text, segments = cohort
     blank = {str(segment["month"]): segment for segment in segments}
     monthly: dict[tuple[int, str], dict[str, Any]] = {}
     asset_cells: dict[tuple[int, str], dict[str, Any]] = {}
@@ -49,27 +50,12 @@ def aggregates(
     window = dict.fromkeys(_SUM_KEYS, 0)
     window_rentals: set[int] = set()
     # reservation_id -> (asset_id, category_id, depot_code, status) lines.
-    lines_by_reservation: dict[int, list[tuple[int, int, str, str]]] = {}
-    for row in store.fetch_all(
-        """
-        SELECT rl.reservation_id, rl.asset_id, a.category_id, a.status,
-               d.code AS depot_code
-        FROM reservation_lines rl
-        JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
-        WHERE rl.reservation_id IN (SELECT rt.reservation_id FROM charges ch
-            JOIN rentals rt ON rt.id = ch.rental_id
-            WHERE ch.created_at >= ? AND ch.created_at < ?)
-        ORDER BY rl.reservation_id, d.code, a.code
-        """,
+    lines_by_reservation = _category_reservation_lines(
+        store,
+        "SELECT rt.reservation_id FROM charges ch JOIN rentals rt ON rt.id = "
+        "ch.rental_id WHERE ch.created_at >= ? AND ch.created_at < ?",
         (start_text, end_text),
-    ):
-        line = (
-            int(row["asset_id"]),
-            int(row["category_id"]),
-            str(row["depot_code"]),
-            str(row["status"]),
-        )
-        lines_by_reservation.setdefault(int(row["reservation_id"]), []).append(line)
+    )
     charges = store.fetch_all(
         """
         SELECT ch.rental_id, rt.reservation_id, rv.customer_id, ch.kind,

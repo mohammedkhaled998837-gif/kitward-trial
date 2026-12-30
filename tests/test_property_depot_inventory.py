@@ -3,16 +3,15 @@
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
 import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
+from typing import Any; import pytest
+from conftest import (OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+    UTC,
+    stamp,
+    md_h as D,
+    unchanged, percent_2dp as pct,
+)
 from kitward import depot_inventory as inv
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def present(fr):  # exact fraction presented half away from zero at 2dp
-    s = fr * 100; whole = (2 * abs(s.numerator) + s.denominator) // (2 * s.denominator); return whole / 100
-def pct(part, whole): return present(Fraction(part * 100, whole)) if whole > 0 else None
 DEPOTS = [("NORTH", 1), ("SOUTH", 1), ("EAST", 0), ("WEST", 1)]; CATS = ["POWER", "TOOL", "EMPTYCAT"]
 # code, depot, category, status, daily rate, replacement, created
 ASSETS = [("GEN-1", 0, 0, "available", 10000, 900000, D(1, 1, 0)), ("GEN-2", 0, 0, "available", 15000, 1200000, D(1, 1, 0)),
@@ -121,31 +120,32 @@ def model(as_of, depot=None, category=None, limit=None):
             "overdue_out_count": sum(r["overdue_out_count"] for r in depots.values()),
             "overdue_transit_count": sum(r["overdue_transit_count"] for r in depots.values()), **excluded, **future}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20260701)
-    fixed = [(D(6, 19), None, None, None), (D(7, 1), None, None, None), (D(7, 1), "NORTH", None, 1),
-        (D(7, 6), None, "POWER", None), (D(7, 11), "EAST", None, None), (D(8, 2), None, None, 1000),
-        (D(6, 26), None, "EMPTYCAT", None), (D(7, 21), None, "TOOL", 2)]
-    cases = list(fixed)
-    for _ in range(160):
-        cases.append((D(6, 18) + timedelta(days=rng.randrange(50), hours=rng.choice((0, 1, 7, 23))),
-            rng.choice((None, None, "NORTH", "SOUTH", "EAST", "WEST")),
-            rng.choice((None, None, "POWER", "TOOL", "EMPTYCAT")), rng.choice((None, 1, 2, 3, 1000))))
-    cnt = dict.fromkeys(("truncated", "depot_filtered", "category_filtered", "shelf_empty", "inactive", "overdue_out",
-        "overdue_transit", "inbound", "planned", "maintenance_pile", "excluded", "future", "share_none", "transit", "out"), 0)
-    reasons: set[str] = set()
-    for as_of, depot, category, limit in cases:
-        expected = model(as_of, depot, category, limit)
-        assert inv.inventory_report(store, as_of=as_of, depot_code=depot, category_code=category, limit=limit) == expected
-        totals = expected["totals"]; reasons.update(x for r in expected["depots"] for x in r["reasons"])
-        cnt["truncated"] += limit is not None and limit < expected["asset_count"]; cnt["depot_filtered"] += depot is not None
-        cnt["category_filtered"] += category is not None; cnt["shelf_empty"] += "shelf_empty" in reasons
-        cnt["inactive"] += any(not r["active"] for r in expected["depots"]); cnt["overdue_out"] += totals["overdue_out_count"] > 0
-        cnt["overdue_transit"] += totals["overdue_transit_count"] > 0; cnt["inbound"] += totals["inbound"]["count"] > 0
-        cnt["planned"] += any(r["planned_outbound"]["count"] for r in expected["depots"])
-        cnt["maintenance_pile"] += totals["on_hand_maintenance"]["count"] > 0; cnt["excluded"] += totals["retired_lost_count"] > 0
-        cnt["future"] += totals["not_in_service_count"] > 0; cnt["share_none"] += any(r["on_hand_share_percent"] is None for r in expected["depots"])
-        cnt["transit"] += totals["in_transit_out"]["count"] > 0; cnt["out"] += totals["out_on_hire"]["count"] > 0
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260701)
+        fixed = [(D(6, 19), None, None, None), (D(7, 1), None, None, None), (D(7, 1), "NORTH", None, 1),
+            (D(7, 6), None, "POWER", None), (D(7, 11), "EAST", None, None), (D(8, 2), None, None, 1000),
+            (D(6, 26), None, "EMPTYCAT", None), (D(7, 21), None, "TOOL", 2)]
+        cases = list(fixed)
+        for _ in range(160):
+            cases.append((D(6, 18) + timedelta(days=rng.randrange(50), hours=rng.choice((0, 1, 7, 23))),
+                rng.choice((None, None, "NORTH", "SOUTH", "EAST", "WEST")),
+                rng.choice((None, None, "POWER", "TOOL", "EMPTYCAT")), rng.choice((None, 1, 2, 3, 1000))))
+        cnt = dict.fromkeys(("truncated", "depot_filtered", "category_filtered", "shelf_empty", "inactive", "overdue_out",
+            "overdue_transit", "inbound", "planned", "maintenance_pile", "excluded", "future", "share_none", "transit", "out"), 0)
+        reasons: set[str] = set()
+        for as_of, depot, category, limit in cases:
+            expected = model(as_of, depot, category, limit)
+            assert inv.inventory_report(store, as_of=as_of, depot_code=depot, category_code=category, limit=limit) == expected
+            totals = expected["totals"]; reasons.update(x for r in expected["depots"] for x in r["reasons"])
+            cnt["truncated"] += limit is not None and limit < expected["asset_count"]; cnt["depot_filtered"] += depot is not None
+            cnt["category_filtered"] += category is not None; cnt["shelf_empty"] += "shelf_empty" in reasons
+            cnt["inactive"] += any(not r["active"] for r in expected["depots"]); cnt["overdue_out"] += totals["overdue_out_count"] > 0
+            cnt["overdue_transit"] += totals["overdue_transit_count"] > 0; cnt["inbound"] += totals["inbound"]["count"] > 0
+            cnt["planned"] += any(r["planned_outbound"]["count"] for r in expected["depots"])
+            cnt["maintenance_pile"] += totals["on_hand_maintenance"]["count"] > 0; cnt["excluded"] += totals["retired_lost_count"] > 0
+            cnt["future"] += totals["not_in_service_count"] > 0; cnt["share_none"] += any(r["on_hand_share_percent"] is None for r in expected["depots"])
+            cnt["transit"] += totals["in_transit_out"]["count"] > 0; cnt["out"] += totals["out_on_hire"]["count"] > 0
     assert {"inactive_depot", "shelf_empty", "overdue_returns", "inbound_in_transit"} <= reasons, reasons
     assert all(value >= 3 for value in cnt.values()), cnt
 def test_boundaries_validation_rows_single(store: Store) -> None:
@@ -186,10 +186,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         b"2026-07-01T09:00:00Z", as_of.replace(microsecond=1), as_of.replace(tzinfo=None),
         as_of.replace(tzinfo=OffsetlessTz()))
     for bad in bad_instants:
-        with raises_code(ValidationError, "bad_time") as caught: inv.inventory_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+        with raises_code(ValidationError, "bad_time", short=True): inv.inventory_report(store, as_of=bad)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     cli_ok(db, capsys, "depot", "add", "--code", "EAST", "--name", "East depot")
     cli_ok(db, capsys, "asset", "add", "--code", "GEN-1", "--name", "Generator", "--category", "TOOLS",
         "--depot", "EAST", "--daily-rate", "100.00", "--deposit", "500.00", "--replacement", "9000.00")

@@ -49,17 +49,18 @@ from typing import Any
 import pytest
 
 from conftest import (
+    assert_month_fields,
     audit_count,
+    by_code,
     cli_ok,
-    insert_asset,
-    insert_category,
     insert_charge,
-    insert_customer,
-    insert_depot,
     insert_maintenance_order,
     insert_returned_rental,
 )
+from conftest import cli_trend_window as trend
 from kitward.store import Store
+from scoped_trend_seeders import seed_invariant_registry
+from trend_seeders import cli_partial_trend_report
 
 FROM = "2026-01-01T00:00:00Z"
 TO = "2026-05-01T00:00:00Z"
@@ -67,29 +68,7 @@ DAY = 86_400
 
 
 def seed_world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    acme = insert_customer(store, "ACME")
-    beta = insert_customer(store, "BETA")
-    insert_customer(store, "GAMMA")
-    gen1 = insert_asset(store, "GEN-1", north, power)
-    gen2 = insert_asset(store, "GEN-2", north, power)
-    drill = insert_asset(store, "DRILL-1", south, tool)
-    saw = insert_asset(store, "SAW-1", south, tool)
-    idle = insert_asset(store, "IDLE-1", south, tool)
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO kits(id, code, name, created_at) VALUES "
-            "(1, 'KIT-A', 'Generator and drill', '2026-01-01T00:00:00Z'), "
-            "(2, 'KIT-B', 'Big generator and drill', '2026-01-01T00:00:00Z'), "
-            "(3, 'KIT-EMPTY', 'Nothing yet', '2026-01-01T00:00:00Z')"
-        )
-        conn.execute(
-            "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?), (?, ?), (?, ?), (?, ?)",
-            (1, gen1, 1, drill, 2, gen2, 2, drill),
-        )
+    acme, beta, gen1, gen2, drill, saw, idle = seed_invariant_registry(store, replacement=False)
 
     # (id, customer, assets, out, returned); return month is the cohort.
     hires = [
@@ -177,16 +156,6 @@ def world(store: Store, tmp_path: Path) -> str:
     return str(tmp_path / "kitward.db")
 
 
-def trend(db: str, capsys: pytest.CaptureFixture[str], name: str, *extra: str) -> dict[str, Any]:
-    document = cli_ok(db, capsys, "report", name, "--from", FROM, "--to", TO, *extra)
-    assert isinstance(document, dict)
-    return document
-
-
-def by_code(entries: list[dict[str, Any]], field: str) -> dict[str, dict[str, Any]]:
-    return {str(entry[field]): entry for entry in entries}
-
-
 def test_damage_trend_family_agrees_on_the_cohort(
     world: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -207,21 +176,11 @@ def test_damage_trend_family_agrees_on_the_cohort(
         assert report["totals"]["fleet_direction"] == "strong_worsening"
     assert [m["returns"] for m in customer["months"]] == [2, 2, 2, 2]
     assert [m["damaged"] for m in customer["months"]] == [1, 2, 0, 2]
-    assert [m["damage_net_cents"] for m in customer["months"]] == [
-        9_000,
-        27_700,
-        0,
-        65_000,
-    ]
+    assert_month_fields(customer["months"], damage_net_cents=[9_000, 27_700, 0, 65_000])
     # Credits recorded in February and March still land in the
     # January and February return months, as a positive magnitude
     # here and a signed figure in the other families.
-    assert [m["damage_credits_cents"] for m in customer["months"]] == [
-        1_001,
-        3_078,
-        0,
-        0,
-    ]
+    assert_month_fields(customer["months"], damage_credits_cents=[1_001, 3_078, 0, 0])
     assert customer["totals"]["damage_gross_cents"] == 105_779
     assert customer["totals"]["damage_credits_cents"] == 4_079
     assert customer["totals"]["damage_net_cents"] == 101_700
@@ -363,12 +322,7 @@ def test_maintenance_trend_family_agrees_on_done_cost(
         assert report["totals"]["cancelled"] == 1
         assert report["totals"]["done_cost_cents"] == 38_000
         assert report["totals"]["fleet_slope_cents_per_month"] == 4_200.0
-        assert [m["done_cost_cents"] for m in report["months"]] == [
-            7_000,
-            4_000,
-            7_000,
-            20_000,
-        ]
+        assert_month_fields(report["months"], done_cost_cents=[7_000, 4_000, 7_000, 20_000])
     assert asset["totals"]["fleet_direction"] == "strong_rising"
     assert depot["totals"]["fleet_direction"] == "strong_worsening"
     assert asset["totals"]["committed_cost_cents"] == 22_999
@@ -550,45 +504,32 @@ def test_partial_window_both_families_still_agree(
     # 15 February to 15 March: partial months at both edges. The
     # only return inside is BETA's clean SAW-1 hire on 9 March; the
     # joint hire returned 13 February, before the window.
-    def partial(name: str) -> dict[str, Any]:
-        document = cli_ok(
-            world,
-            capsys,
-            "report",
-            name,
-            "--from",
-            "2026-02-15T00:00:00Z",
-            "--to",
-            "2026-03-15T00:00:00Z",
-        )
-        assert isinstance(document, dict)
-        return document
 
-    customer = partial("customer-damage-trend")
+    customer = cli_partial_trend_report(world, capsys, "customer-damage-trend")
     assert [m["label"] for m in customer["months"]] == ["2026-02", "2026-03"]
     assert [m["complete"] for m in customer["months"]] == [False, False]
     assert customer["totals"]["returns"] == 1
     assert customer["totals"]["damaged"] == 0
     assert customer["totals"]["damage_net_cents"] == 0
-    depot = partial("depot-damage-trend")
+    depot = cli_partial_trend_report(world, capsys, "depot-damage-trend")
     assert depot["totals"]["returns"] == 1
     assert depot["totals"]["net_cents"] == 0
     # SAW-1 touches no kit, so the kit cohort is empty here.
-    kit = partial("kit-damage-trend")
+    kit = cli_partial_trend_report(world, capsys, "kit-damage-trend")
     assert kit["totals"]["returns"] == 0
     assert kit["totals"]["distinct_returns"] == 0
 
     # Orders starting inside: GEN-1 done on 15 February exactly,
     # done and in-progress in March. DRILL-1's 15 March order starts
     # at the window end and is excluded.
-    asset = partial("asset-maintenance-trend")
+    asset = cli_partial_trend_report(world, capsys, "asset-maintenance-trend")
     assert asset["totals"]["orders"] == 3
     assert asset["totals"]["done"] == 2
     assert asset["totals"]["done_cost_cents"] == 10_000
     # Merged clipped downtime: 2 days in February, the March
     # overlap merged to 4; booked depot downtime counts it twice.
     assert asset["totals"]["downtime_seconds"] == 6 * DAY
-    depot_maint = partial("depot-maintenance-trend")
+    depot_maint = cli_partial_trend_report(world, capsys, "depot-maintenance-trend")
     assert depot_maint["totals"]["orders"] == 3
     assert depot_maint["totals"]["done_cost_cents"] == 10_000
     assert depot_maint["totals"]["downtime_seconds"] == 7 * DAY

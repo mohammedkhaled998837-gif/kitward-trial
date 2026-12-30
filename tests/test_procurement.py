@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
 
-from conftest import BrokenTz, WideTz
+from conftest import UTC, BrokenTz, WideTz, raises_code
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.procurement import (
     cancel_purchase_order,
@@ -21,7 +21,6 @@ from kitward.registry import add_category, add_depot
 from kitward.store import Store
 from kitward.vendors import create_vendor, deactivate_vendor
 
-UTC = timezone.utc
 ORDERED_AT = datetime(2026, 1, 1, 9, 0, tzinfo=UTC)
 
 
@@ -113,9 +112,8 @@ def test_draft_order_totals_and_place_with_lead_time(seeded: Store, actor: str) 
     assert placed["expected_at"] == "2026-01-15T09:00:00Z"
     assert placed["outstanding_cents"] == 830_100
 
-    with pytest.raises(StateError) as again:
+    with raises_code(StateError, "bad_transition"):
         place_purchase_order(seeded, actor, int(order["id"]))
-    assert again.value.code == "bad_transition"
 
 
 def test_explicit_expected_date_is_kept_and_validated(seeded: Store, actor: str) -> None:
@@ -151,12 +149,11 @@ def test_explicit_expected_date_is_kept_and_validated(seeded: Store, actor: str)
         ],
         expected_at=datetime(2025, 12, 1, 9, 0, tzinfo=UTC),
     )
-    with pytest.raises(ValidationError) as backwards:
+    with raises_code(ValidationError, "bad_time"):
         place_purchase_order(seeded, actor, int(early["id"]), ordered_at=ORDERED_AT)
-    assert backwards.value.code == "bad_time"
     assert get_purchase_order(seeded, int(early["id"]))["status"] == "draft"
 
-    with pytest.raises(ValidationError) as naive:
+    with raises_code(ValidationError, "bad_time"):
         create_purchase_order(
             seeded,
             actor,
@@ -171,7 +168,6 @@ def test_explicit_expected_date_is_kept_and_validated(seeded: Store, actor: str)
             ],
             expected_at=datetime(2026, 2, 1, 9, 0),
         )
-    assert naive.value.code == "bad_time"
 
 
 def test_create_order_refusals(seeded: Store, actor: str) -> None:
@@ -181,32 +177,25 @@ def test_create_order_refusals(seeded: Store, actor: str) -> None:
         "quantity": 1,
         "unit_cost_cents": 100,
     }
-    with pytest.raises(NotFoundError) as vendor:
+    with raises_code(NotFoundError, "vendor_not_found"):
         create_purchase_order(seeded, actor, "NOPE", [line])
-    assert vendor.value.code == "vendor_not_found"
-    with pytest.raises(NotFoundError) as category:
+    with raises_code(NotFoundError, "category_not_found"):
         create_purchase_order(seeded, actor, "ACME", [{**line, "category_code": "NOPE"}])
-    assert category.value.code == "category_not_found"
-    with pytest.raises(ValidationError) as empty:
+    with raises_code(ValidationError, "empty_lines"):
         create_purchase_order(seeded, actor, "ACME", [])
-    assert empty.value.code == "empty_lines"
-    with pytest.raises(ValidationError) as unknown:
+    with raises_code(ValidationError, "unknown_field"):
         create_purchase_order(seeded, actor, "ACME", [{**line, "discount": 5}])
-    assert unknown.value.code == "unknown_field"
-    with pytest.raises(ValidationError) as missing:
+    with raises_code(ValidationError, "missing_field"):
         create_purchase_order(seeded, actor, "ACME", [{"category_code": "GEN"}])
-    assert missing.value.code == "missing_field"
     with pytest.raises(ValidationError):
         create_purchase_order(seeded, actor, "ACME", [{**line, "quantity": 0}])
-    with pytest.raises(ValidationError) as money:
+    with raises_code(ValidationError, "bad_money"):
         create_purchase_order(seeded, actor, "ACME", [{**line, "unit_cost_cents": -1}])
-    assert money.value.code == "bad_money"
     assert list_purchase_orders(seeded) == []
 
     deactivate_vendor(seeded, actor, "ACME")
-    with pytest.raises(StateError) as inactive:
+    with raises_code(StateError, "vendor_inactive"):
         create_purchase_order(seeded, actor, "ACME", [line])
-    assert inactive.value.code == "vendor_inactive"
 
 
 def test_cancel_rules(seeded: Store, actor: str) -> None:
@@ -228,9 +217,8 @@ def test_cancel_rules(seeded: Store, actor: str) -> None:
     receive_purchase_order(
         seeded, actor, int(partial["id"]), [receipt(line_id, ["GEN-10"])], "MAIN"
     )
-    with pytest.raises(StateError) as arrived:
+    with raises_code(StateError, "bad_transition"):
         cancel_purchase_order(seeded, actor, int(partial["id"]))
-    assert arrived.value.code == "bad_transition"
     assert get_purchase_order(seeded, int(partial["id"]))["status"] == "partially_received"
 
 
@@ -242,20 +230,9 @@ def test_list_filters(seeded: Store, actor: str) -> None:
         seeded,
         actor,
         "BETA",
-        [
-            {
-                "category_code": "DRILL",
-                "description": "Drill",
-                "quantity": 1,
-                "unit_cost_cents": 500,
-            }
-        ],
+        [{"category_code": "DRILL", "description": "Drill", "quantity": 1, "unit_cost_cents": 500}],
     )
-    assert [order["id"] for order in list_purchase_orders(seeded)] == [
-        first["id"],
-        placed["id"],
-        3,
-    ]
+    assert [order["id"] for order in list_purchase_orders(seeded)] == [first["id"], placed["id"], 3]
     assert [order["id"] for order in list_purchase_orders(seeded, status="placed")] == [
         placed["id"]
     ]
@@ -284,14 +261,7 @@ def test_summary_exact_cents(seeded: Store, actor: str) -> None:
         seeded,
         actor,
         "BETA",
-        [
-            {
-                "category_code": "DRILL",
-                "description": "Drill",
-                "quantity": 2,
-                "unit_cost_cents": 500,
-            }
-        ],
+        [{"category_code": "DRILL", "description": "Drill", "quantity": 2, "unit_cost_cents": 500}],
     )
     place_purchase_order(seeded, actor, int(beta["id"]), ordered_at=ORDERED_AT)
     beta_line = int(beta["lines"][0]["id"])
@@ -302,14 +272,7 @@ def test_summary_exact_cents(seeded: Store, actor: str) -> None:
         seeded,
         actor,
         "BETA",
-        [
-            {
-                "category_code": "DRILL",
-                "description": "Drill",
-                "quantity": 1,
-                "unit_cost_cents": 700,
-            }
-        ],
+        [{"category_code": "DRILL", "description": "Drill", "quantity": 1, "unit_cost_cents": 700}],
     )
     cancel_purchase_order(seeded, actor, int(cancelled["id"]))
 
@@ -386,7 +349,7 @@ def test_received_quantity_constraint_in_schema(seeded: Store, actor: str) -> No
 
 
 def test_huge_unit_cost_is_typed_refusal(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         create_purchase_order(
             seeded,
             actor,
@@ -400,7 +363,6 @@ def test_huge_unit_cost_is_typed_refusal(seeded: Store, actor: str) -> None:
                 }
             ],
         )
-    assert caught.value.code == "bad_money"
     assert list_purchase_orders(seeded) == []
 
 
@@ -411,9 +373,8 @@ def test_huge_order_id_is_typed_refusal(seeded: Store, actor: str) -> None:
         lambda: cancel_purchase_order(seeded, actor, 10**30),
         lambda: receive_purchase_order(seeded, actor, 10**30, [receipt(1, ["GEN-1"])], "MAIN"),
     ):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             call()
-        assert caught.value.code == "bad_int"
 
 
 def test_order_line_count_is_capped(seeded: Store, actor: str) -> None:
@@ -423,55 +384,51 @@ def test_order_line_count_is_capped(seeded: Store, actor: str) -> None:
         "quantity": 1,
         "unit_cost_cents": 100,
     }
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "too_many_lines"):
         create_purchase_order(seeded, actor, "ACME", [line] * 1001)
-    assert caught.value.code == "too_many_lines"
     assert list_purchase_orders(seeded) == []
 
 
 def test_lead_time_past_datetime_max_is_typed_refusal(seeded: Store, actor: str) -> None:
     order = draft_order(seeded, actor)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         place_purchase_order(
             seeded, actor, int(order["id"]), ordered_at=datetime(9999, 12, 31, tzinfo=UTC)
         )
-    assert caught.value.code == "bad_time"
     assert get_purchase_order(seeded, int(order["id"]))["status"] == "draft"
 
 
 # -- independent review: fractional instants and hostile magnitudes --------
 
 
-def test_fractional_expected_and_ordered_instants_are_refused(seeded: Store, actor: str) -> None:
-    fractional = datetime(2026, 2, 1, 9, 0, 0, 500_000, tzinfo=UTC)
-    with pytest.raises(ValidationError) as caught:
-        create_purchase_order(
-            seeded,
-            actor,
-            "ACME",
-            [
-                {
-                    "category_code": "GEN",
-                    "description": "Generator",
-                    "quantity": 1,
-                    "unit_cost_cents": 100,
-                }
-            ],
-            expected_at=fractional,
-        )
-    assert caught.value.code == "bad_time"
+def _assert_bad_instants(
+    seeded: Store, actor: str, expected: list[datetime], ordered: list[datetime]
+) -> None:
+    line = {
+        "category_code": "GEN",
+        "description": "Generator",
+        "quantity": 1,
+        "unit_cost_cents": 100,
+    }
+    for instant in expected:
+        with raises_code(ValidationError, "bad_time"):
+            create_purchase_order(seeded, actor, "ACME", [line], expected_at=instant)
     assert list_purchase_orders(seeded) == []
 
     order = draft_order(seeded, actor)
-    with pytest.raises(ValidationError) as caught:
-        place_purchase_order(
-            seeded,
-            actor,
-            int(order["id"]),
-            ordered_at=datetime(2026, 1, 1, 9, 0, 0, 1, tzinfo=UTC),
-        )
-    assert caught.value.code == "bad_time"
+    for instant in ordered:
+        with raises_code(ValidationError, "bad_time"):
+            place_purchase_order(seeded, actor, int(order["id"]), ordered_at=instant)
     assert get_purchase_order(seeded, int(order["id"]))["status"] == "draft"
+
+
+def test_fractional_expected_and_ordered_instants_are_refused(seeded: Store, actor: str) -> None:
+    _assert_bad_instants(
+        seeded,
+        actor,
+        [datetime(2026, 2, 1, 9, 0, 0, 500_000, tzinfo=UTC)],
+        [datetime(2026, 1, 1, 9, 0, 0, 1, tzinfo=UTC)],
+    )
 
 
 def test_absurd_digit_counts_are_typed_refusals(seeded: Store, actor: str) -> None:
@@ -513,17 +470,15 @@ def test_non_string_line_and_receipt_keys_are_typed_refusals(seeded: Store, acto
         "unit_cost_cents": 100,
         7: "surprise",
     }
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "unknown_field"):
         create_purchase_order(seeded, actor, "ACME", [line])
-    assert caught.value.code == "unknown_field"
     assert list_purchase_orders(seeded) == []
 
     order = placed_order(seeded, actor)
     entry: dict[Any, Any] = receipt(int(order["lines"][0]["id"]), ["GEN-1"])
     entry[7] = "surprise"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "unknown_field"):
         receive_purchase_order(seeded, actor, int(order["id"]), [entry], "MAIN")
-    assert caught.value.code == "unknown_field"
     assert asset_count(seeded) == 0
 
 
@@ -541,39 +496,17 @@ class _Offsetless(tzinfo):
 
 
 def test_offsetless_tzinfo_instants_are_refused(seeded: Store, actor: str) -> None:
-    line = {
-        "category_code": "GEN",
-        "description": "Generator",
-        "quantity": 1,
-        "unit_cost_cents": 100,
-    }
-    with pytest.raises(ValidationError) as expected:
-        create_purchase_order(
-            seeded,
-            actor,
-            "ACME",
-            [line],
-            expected_at=datetime(2026, 2, 1, 9, 0, tzinfo=_Offsetless()),
-        )
-    assert expected.value.code == "bad_time"
-    assert list_purchase_orders(seeded) == []
-
-    order = draft_order(seeded, actor)
-    with pytest.raises(ValidationError) as ordered:
-        place_purchase_order(
-            seeded,
-            actor,
-            int(order["id"]),
-            ordered_at=datetime(2026, 1, 1, 9, 0, tzinfo=_Offsetless()),
-        )
-    assert ordered.value.code == "bad_time"
-    assert get_purchase_order(seeded, int(order["id"]))["status"] == "draft"
+    _assert_bad_instants(
+        seeded,
+        actor,
+        [datetime(2026, 2, 1, 9, 0, tzinfo=_Offsetless())],
+        [datetime(2026, 1, 1, 9, 0, tzinfo=_Offsetless())],
+    )
 
 
 def test_absurd_status_filter_is_typed_refusal(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_choice"):
         list_purchase_orders(seeded, status=10**5000)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_choice"
 
 
 def test_non_text_note_and_reason_are_refused(seeded: Store, actor: str) -> None:
@@ -584,16 +517,14 @@ def test_non_text_note_and_reason_are_refused(seeded: Store, actor: str) -> None
         "unit_cost_cents": 100,
     }
     for bad in (None, 7, ["note"]):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_text"):
             create_purchase_order(seeded, actor, "ACME", [line], note=bad)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_text"
     assert list_purchase_orders(seeded) == []
 
     order = draft_order(seeded, actor)
     for bad in (None, 7, ["reason"]):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_text"):
             cancel_purchase_order(seeded, actor, int(order["id"]), reason=bad)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_text"
     assert get_purchase_order(seeded, int(order["id"]))["status"] == "draft"
 
 
@@ -605,32 +536,15 @@ class _NonTimedeltaTz(tzinfo):
 
 
 def test_broken_tzinfo_instants_are_refused(seeded: Store, actor: str) -> None:
-    line = {
-        "category_code": "GEN",
-        "description": "Generator",
-        "quantity": 1,
-        "unit_cost_cents": 100,
-    }
-    for broken in (BrokenTz(), WideTz(), _NonTimedeltaTz()):
-        with pytest.raises(ValidationError) as expected:
-            create_purchase_order(
-                seeded,
-                actor,
-                "ACME",
-                [line],
-                expected_at=datetime(2026, 2, 1, 9, 0, tzinfo=broken),
-            )
-        assert expected.value.code == "bad_time"
-    assert list_purchase_orders(seeded) == []
-
-    order = draft_order(seeded, actor)
-    for broken in (BrokenTz(), WideTz(), _NonTimedeltaTz()):
-        with pytest.raises(ValidationError) as ordered:
-            place_purchase_order(
-                seeded,
-                actor,
-                int(order["id"]),
-                ordered_at=datetime(2026, 1, 1, 9, 0, tzinfo=broken),
-            )
-        assert ordered.value.code == "bad_time"
-    assert get_purchase_order(seeded, int(order["id"]))["status"] == "draft"
+    _assert_bad_instants(
+        seeded,
+        actor,
+        [
+            datetime(2026, 2, 1, 9, 0, tzinfo=broken)
+            for broken in (BrokenTz(), WideTz(), _NonTimedeltaTz())
+        ],
+        [
+            datetime(2026, 1, 1, 9, 0, tzinfo=broken)
+            for broken in (BrokenTz(), WideTz(), _NonTimedeltaTz())
+        ],
+    )

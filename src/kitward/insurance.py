@@ -35,7 +35,7 @@ from datetime import timedelta
 from typing import Any
 
 from kitward.errors import ConflictError, ValidationError
-from kitward.insurance_records import MAX_WITHIN_DAYS, POLICY_ACTION
+from kitward.insurance_records import MAX_WITHIN_DAYS, POLICY_ACTION, policy_fields
 from kitward.insurance_records import asset as _asset_row
 from kitward.insurance_records import moment as _moment
 from kitward.insurance_records import policies as _policies
@@ -82,14 +82,7 @@ def record_policy(
     starts = _moment(starts_at, field="starts_at")
     ends = _moment(ends_at, field="ends_at")
     require_window(starts, ends, field="policy window")
-    detail = {
-        "insurer": insurer,
-        "policy_number": policy_number,
-        "premium_cents": premium,
-        "excess_cents": excess,
-        "starts_at": format_instant(starts),
-        "ends_at": format_instant(ends),
-    }
+    detail = policy_fields(insurer, policy_number, premium, excess, starts, ends)
     with store.transaction():
         asset = _asset_row(store, asset_code)
         existing, unreadable = _policies(store, int(asset["id"]))
@@ -125,10 +118,7 @@ def record_policy(
 
 
 def list_policies(
-    store: Store,
-    asset_code: str | None = None,
-    *,
-    as_of: Instant | None = None,
+    store: Store, asset_code: str | None = None, *, as_of: Instant | None = None
 ) -> dict[str, Any]:
     """Recorded policies, optionally for one asset, state judged at ``as_of``.
 
@@ -147,11 +137,7 @@ def list_policies(
     }
 
 
-def expiring_policies(
-    store: Store,
-    as_of: Instant | None,
-    within_days: int,
-) -> dict[str, Any]:
+def expiring_policies(store: Store, as_of: Instant | None, within_days: int) -> dict[str, Any]:
     """Policies in force at ``as_of`` that end within ``within_days``.
 
     A policy ending exactly at the horizon is included; one that has
@@ -168,8 +154,7 @@ def expiring_policies(
         # as_of near 9999-12-31 has no representable horizon; refuse
         # typed rather than crash on the date arithmetic.
         raise ValidationError(
-            "as_of plus within_days is beyond the last representable instant",
-            code="bad_time",
+            "as_of plus within_days is beyond the last representable instant", code="bad_time"
         ) from exc
     policies, unreadable = _policies(store)
     expiring: list[dict[str, Any]] = []
@@ -204,10 +189,7 @@ def coverage_check(store: Store, asset_code: str, at: Instant | None = None) -> 
     asset = _asset_row(store, asset_code)
     policies, unreadable = _policies(store, int(asset["id"]))
     _refuse_unreadable(asset, unreadable)
-    covering = next(
-        (p for p in policies if p["_starts"] <= moment < p["_ends"]),
-        None,
-    )
+    covering = next((p for p in policies if p["_starts"] <= moment < p["_ends"]), None)
     upcoming = next((p for p in policies if p["_starts"] > moment), None)
     return {
         "asset_code": asset["code"],

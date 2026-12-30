@@ -2,15 +2,16 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, ensure_depot_category, insert_asset,
-    insert_customer, raises_code, run_cli_json, seed_cli)
+from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, ensure_depot_category, insert_asset,
+    insert_customer, raises_code, run_cli_json, seed_cli,
+    stamp,
+    ymd_h as D,
+    unchanged,
+)
 from kitward import customer_service_quality as sq; from kitward import customer_surveys
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 def pts(fr):  # exact fraction presented half-up at 2dp
     n = fr * 100; return ((2 * n.numerator + n.denominator) // (2 * n.denominator)) / 100
 CUSTOMERS = [("ALPHA-1", 0), ("BRAVO-1", 1), ("CHARLIE-1", 0), ("DELTA-1", 0), ("echo-1", 0), ("FOXTROT-1", 0)]
@@ -119,24 +120,25 @@ def model(starts, ends, limit=None):
     return {"starts_at": stamp(starts), "ends_at": stamp(ends), "customers": listed, "listed_customers": len(listed),
         "band_counts": band_counts, "watchlist": watchlist, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    cases = [(D(2025, 12, 1), D(2026, 7, 1), None), (D(2026, 2, 1), D(2026, 3, 1), 1), (D(2026, 3, 1), D(2026, 4, 1), None),
-        (D(2026, 4, 1), D(2026, 5, 1), 2), (D(2025, 12, 1), D(2026, 3, 1), None), (D(2026, 7, 1), D(2026, 8, 1), None),
-        (D(2026, 1, 1), D(2026, 2, 1), 3), (D(2026, 5, 1), D(2026, 6, 2), None)]
-    for _ in range(160):
-        starts = D(2025, 12, 15, rng.choice((0, 9, 10))) + timedelta(days=rng.randrange(190))
-        cases.append((starts, starts + timedelta(days=rng.randrange(1, 181)), rng.choice((None, 1, 2, 3, 1000))))
-    cnt = dict.fromkeys(("truncated", "unrated", "watchlist", "no_surveys", "renorm", "empty"), 0); bands, reasons = set(), set()
-    for starts, ends, limit in cases:
-        expected = model(starts, ends, limit)
-        assert sq.service_quality_report(store, stamp(starts), stamp(ends), limit=limit) == expected
-        cnt["truncated"] += expected["listed_customers"] < expected["totals"]["customers"]
-        cnt["unrated"] += expected["totals"]["unrated_customers"] > 0; cnt["watchlist"] += bool(expected["watchlist"])
-        cnt["empty"] += expected["totals"]["completed_rentals"] == 0
-        for entry in model(starts, ends)["customers"]:
-            bands.add(entry["band"]); reasons.update(entry["reasons"]); cnt["no_surveys"] += "no_surveys" in entry["reasons"]
-            cnt["renorm"] += entry["score"] is not None and None in entry["components"].values()
-    assert audit_count(store) == before  # reads write nothing
+    seed(store)
+    with unchanged(store, audit_count):  # reads write nothing
+        rng = random.Random(20261227)
+        cases = [(D(2025, 12, 1), D(2026, 7, 1), None), (D(2026, 2, 1), D(2026, 3, 1), 1), (D(2026, 3, 1), D(2026, 4, 1), None),
+            (D(2026, 4, 1), D(2026, 5, 1), 2), (D(2025, 12, 1), D(2026, 3, 1), None), (D(2026, 7, 1), D(2026, 8, 1), None),
+            (D(2026, 1, 1), D(2026, 2, 1), 3), (D(2026, 5, 1), D(2026, 6, 2), None)]
+        for _ in range(160):
+            starts = D(2025, 12, 15, rng.choice((0, 9, 10))) + timedelta(days=rng.randrange(190))
+            cases.append((starts, starts + timedelta(days=rng.randrange(1, 181)), rng.choice((None, 1, 2, 3, 1000))))
+        cnt = dict.fromkeys(("truncated", "unrated", "watchlist", "no_surveys", "renorm", "empty"), 0); bands, reasons = set(), set()
+        for starts, ends, limit in cases:
+            expected = model(starts, ends, limit)
+            assert sq.service_quality_report(store, stamp(starts), stamp(ends), limit=limit) == expected
+            cnt["truncated"] += expected["listed_customers"] < expected["totals"]["customers"]
+            cnt["unrated"] += expected["totals"]["unrated_customers"] > 0; cnt["watchlist"] += bool(expected["watchlist"])
+            cnt["empty"] += expected["totals"]["completed_rentals"] == 0
+            for entry in model(starts, ends)["customers"]:
+                bands.add(entry["band"]); reasons.update(entry["reasons"]); cnt["no_surveys"] += "no_surveys" in entry["reasons"]
+                cnt["renorm"] += entry["score"] is not None and None in entry["components"].values()
     assert all(value >= 3 for value in cnt.values()), cnt
     assert bands == {"excellent", "good", "fair", "poor", "critical", "unrated"}
     assert reasons == {"no_completed_rentals", "no_surveys", "low_satisfaction", "high_friction", "overcharged_vs_quote",
@@ -184,14 +186,15 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, None, 7, b"2026-02-01",
             datetime(2026, 2, 1), D(2026, 2, 1).replace(microsecond=1), datetime(2026, 2, 1, tzinfo=OffsetlessTz())):
         for args in ((bad, ends), (starts, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: sq.service_quality_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
+            with raises_code(ValidationError, "bad_time", short=True): sq.service_quality_report(store, *args)  # type: ignore[arg-type]
     # Exactly 3660 days admitted model-exact; one second more refused.
     wide = (D(2026, 1, 1, 0), D(2026, 1, 1, 0) + timedelta(days=3660))
     assert sq.service_quality_report(store, stamp(wide[0]), stamp(wide[1])) == model(*wide)
-    with raises_code(ValidationError, "bad_window"): sq.service_quality_report(store, stamp(wide[0]), stamp(wide[1] + timedelta(seconds=1)))
-    with raises_code(ValidationError, "bad_window"): sq.customer_service_quality(store, "NOPE", ends, starts)
-    with raises_code(ValidationError, "bad_code"): sq.customer_service_quality(store, "not a code!", starts, ends)
+    assert_validation_refusals(
+        ("bad_window", lambda: sq.service_quality_report(store, stamp(wide[0]), stamp(wide[1] + timedelta(seconds=1)))),
+        ("bad_window", lambda: sq.customer_service_quality(store, "NOPE", ends, starts)),
+        ("bad_code", lambda: sq.customer_service_quality(store, "not a code!", starts, ends)),
+    )
     for code in ("NOPE", "alpha-1"):
         with raises_code(NotFoundError, "customer_not_found"): sq.customer_service_quality(store, code, starts, ends)
     # Tie-break: equal exact scores rank more completed first, then code.
@@ -209,8 +212,8 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
                 (cur.lastrowid, stamp(out)))
     tie.connection.commit(); tied = sq.service_quality_report(tie, starts, ends)["customers"]; tie.close()
     assert [(e["customer_code"], e["rank"], e["score"]) for e in tied] == [("TIE-B", 1, 100.0), ("TIE-A", 2, 100.0), ("TIE-C", 3, 100.0)]
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); store = Store.open(db)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); store = Store.open(db)
     cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; ex = store.connection.execute
     cur = ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) "

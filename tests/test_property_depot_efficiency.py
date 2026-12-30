@@ -2,22 +2,14 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import timedelta, timezone
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, cli_ok, insert_asset, insert_category,
-    insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
-from kitward import customer_surveys, depot_efficiency as eff
+from conftest import (assert_depot_cli_law, depot_small_store, BrokenTz, OffsetlessTz, WideTz, audit_count, raises_code, fraction_2dp_or_none as present, stamp,
+    md_h as D,
+    unchanged, ratio_2dp as ratio, percent_2dp as percent, per_day_2dp as per_day, seed_depot_survey_world,
+)
+from kitward import depot_efficiency as eff
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def present(fr):  # exact fraction presented half away from zero at 2dp
-    if fr is None: return None
-    s = fr * 100; whole = (2 * abs(s.numerator) + s.denominator) // (2 * s.denominator)
-    return (-whole if s < 0 else whole) / 100
-def ratio(part, whole): return present(Fraction(part, whole)) if whole > 0 else None
-def percent(part, whole): return present(Fraction(part * 100, whole)) if whole > 0 else None
-def per_day(cents, seconds): return present(Fraction(cents * 86400, seconds)) if seconds > 0 else None
 DEPOTS = [("NORTH", 1), ("SOUTH", 1), ("EAST", 0), ("WEST", 1), ("YARD", 1)]
 ASSETS = [("GEN-1", 0, "available", 900000), ("GEN-2", 0, "available", 0), ("DRILL-1", 1, "available", 120000), ("SAW-1", 1, "retired", 80000), ("PUMP-1", 2, "maintenance", 50000), ("MIX-1", 4, "lost", 30000)]  # code, depot, status, replacement
 # lines, starts, ends, status, due, returned, charges (cents, created), survey (score, at)
@@ -41,24 +33,7 @@ TRANSFERS = [(3, 1, 0, D(2, 4), "received"), (0, 0, 1, D(2, 5), "in_transit"), (
 DELIVERIES = [(0, "done", D(2, 3)), (2, "done", D(2, 4)), (2, "failed", D(2, 4)), (9, "done", D(2, 16)), (3, "done", D(2, 2)), (10, "scheduled", None), (8, "done", D(4, 1)), (6, "done", D(3, 2))]  # reservation, status, completed
 WORK = ("checkouts", "returns", "maintenance_orders_done", "transfers_in", "transfers_out", "deliveries_done")
 def seed(store):
-    depots = [insert_depot(store, c, name=f"{c.title()} depot", active=a) for c, a in DEPOTS]
-    category = insert_category(store, "POWER"); customer = insert_customer(store, "CUST-1")
-    assets = [insert_asset(store, c, depots[d], category, status=s, replacement_cents=r) for c, d, s, r in ASSETS]
-    surveys = []; rentals = []
-    with store.transaction():
-        for lines, starts, ends, status, due, returned, charges, survey in RES:
-            ex = store.connection.execute
-            rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)", (customer, stamp(starts), stamp(ends), status, stamp(starts))).lastrowid)
-            for line in lines: ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, assets[line]))
-            rental = int(ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)", (rid, stamp(starts), stamp(due), stamp(returned) if returned else None, "returned" if returned else "out", stamp(starts))).lastrowid)
-            rentals.append(rental)
-            for amount, created in charges: ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES (?, 'rental', ?, '', ?)", (rental, amount, stamp(created)))
-            if survey: surveys.append((rental, survey))
-        for asset, starts, status, cost in MAINT: store.connection.execute("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (?, 'service', ?, ?, ?, ?, ?)", (assets[asset], stamp(starts), stamp(starts + timedelta(days=1)), status, cost, stamp(starts)))
-        for asset, frm, to, starts, status in TRANSFERS: store.connection.execute("INSERT INTO transfers(asset_id, from_depot_id, to_depot_id, starts_at, ends_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (assets[asset], depots[frm], depots[to], stamp(starts), stamp(starts + timedelta(days=1)), status, stamp(starts)))
-        for res, status, completed in DELIVERIES: store.connection.execute("INSERT INTO deliveries(rental_id, kind, address, scheduled_at, status, fee_cents, created_at, completed_at) VALUES (?, 'delivery', 'Site', ?, ?, 0, ?, ?)", (rentals[res], stamp(RES[res][1]), status, stamp(RES[res][1]), stamp(completed) if completed else None))
-    for rental, (score, at) in surveys: customer_surveys.record_survey(store, "tester", rental, score, at=at)
-    return store
+    return seed_depot_survey_world(store, DEPOTS, ASSETS, RES, MAINT, transfers=TRANSFERS, deliveries=DELIVERIES)
 def raw_rows(start, end):
     window = int((end - start).total_seconds()); rows = []
     for index, (code, active) in enumerate(DEPOTS):
@@ -136,40 +111,29 @@ def model(start, end, limit=None):
     money = {"revenue_cents": unattributed, "maintenance_cost_cents": 0, "profit_cents": unattributed}
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": window, "depots": ranked[:limit] if limit is not None else ranked, "depot_count": len(entries), "rated_count": len(rated), "unrated_count": len(unrated), "totals": totals, "unattributed": money, "reconciled_totals": {k: totals[k] + money[k] for k in money}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20260202)
-    fixed = [(D(1, 10), D(1, 12)), (D(2, 10), D(2, 11)), (D(2, 2), D(3, 10)), (D(4, 1), D(4, 3)), (D(12, 30, y=2025), D(1, 5)), (D(2, 2), D(2, 2) + timedelta(seconds=1)), (D(2, 2), D(2, 3)), (D(1, 30), D(2, 1)), (D(1, 12), D(1, 14)), (D(6, 1), D(6, 3)), (D(2, 2), D(2, 4)), (D(2, 3), D(2, 4)), (D(2, 2), D(2, 3, 10))]
-    cases = [(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, 2, 4, 1000, None, 3, None, 2, None, None, 5, None), strict=True)]
-    for _ in range(160):
-        start = D(12, 28, y=2025) + timedelta(days=rng.randrange(160), hours=rng.choice((0, 1, 7, 23)))
-        cases.append((start, start + timedelta(days=rng.randrange(1, 70), hours=rng.choice((0, 3, 11))), rng.choice((None, 1, 2, 3, 4, 5, 1000))))
-    bands: set[str] = set(); reasons: set[str] = set()
-    cnt = dict.fromkeys(("truncated", "unrated", "unattributed", "negative_fleet", "zero_booked", "throughput", "over100"), 0)
-    for start, end, limit in cases:
-        expected = model(start, end, limit); assert eff.efficiency_report(store, start, end, limit=limit) == expected
-        bands.update(e["band"] for e in expected["depots"]); reasons.update(r for e in expected["depots"] for r in e["reasons"])
-        cnt["truncated"] += limit is not None and len(expected["depots"]) < expected["depot_count"]
-        cnt["unrated"] += expected["unrated_count"] > 0; cnt["unattributed"] += expected["unattributed"]["revenue_cents"] != 0
-        cnt["negative_fleet"] += expected["totals"]["profit_cents"] < 0; cnt["zero_booked"] += expected["totals"]["booked_seconds"] == 0
-        cnt["throughput"] += sum(expected["totals"][k] for k in WORK) > 0
-        cnt["over100"] += any((e["utilization_percent"] or 0) > 100 for e in expected["depots"])
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260202)
+        fixed = [(D(1, 10), D(1, 12)), (D(2, 10), D(2, 11)), (D(2, 2), D(3, 10)), (D(4, 1), D(4, 3)), (D(12, 30, y=2025), D(1, 5)), (D(2, 2), D(2, 2) + timedelta(seconds=1)), (D(2, 2), D(2, 3)), (D(1, 30), D(2, 1)), (D(1, 12), D(1, 14)), (D(6, 1), D(6, 3)), (D(2, 2), D(2, 4)), (D(2, 3), D(2, 4)), (D(2, 2), D(2, 3, 10))]
+        cases = [(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, 2, 4, 1000, None, 3, None, 2, None, None, 5, None), strict=True)]
+        for _ in range(160):
+            start = D(12, 28, y=2025) + timedelta(days=rng.randrange(160), hours=rng.choice((0, 1, 7, 23)))
+            cases.append((start, start + timedelta(days=rng.randrange(1, 70), hours=rng.choice((0, 3, 11))), rng.choice((None, 1, 2, 3, 4, 5, 1000))))
+        bands: set[str] = set(); reasons: set[str] = set()
+        cnt = dict.fromkeys(("truncated", "unrated", "unattributed", "negative_fleet", "zero_booked", "throughput", "over100"), 0)
+        for start, end, limit in cases:
+            expected = model(start, end, limit); assert eff.efficiency_report(store, start, end, limit=limit) == expected
+            bands.update(e["band"] for e in expected["depots"]); reasons.update(r for e in expected["depots"] for r in e["reasons"])
+            cnt["truncated"] += limit is not None and len(expected["depots"]) < expected["depot_count"]
+            cnt["unrated"] += expected["unrated_count"] > 0; cnt["unattributed"] += expected["unattributed"]["revenue_cents"] != 0
+            cnt["negative_fleet"] += expected["totals"]["profit_cents"] < 0; cnt["zero_booked"] += expected["totals"]["booked_seconds"] == 0
+            cnt["throughput"] += sum(expected["totals"][k] for k in WORK) > 0
+            cnt["over100"] += any((e["utilization_percent"] or 0) > 100 for e in expected["depots"])
     assert {"leading", "efficient", "below_fleet", "lagging", "unrated"} <= bands, bands
     assert {"inactive", "no_assets", "no_bookings", "idle_majority", "unrentable_assets", "loss_making",
         "maintenance_heavy", "overdue_above_fleet"} <= reasons, reasons
     assert all(value >= 3 for value in cnt.values()), cnt
-def small_store(path, spec):
-    opened = Store.open(path); category = insert_category(opened, "POWER"); customer = insert_customer(opened, "CUST-1")
-    with opened.transaction():
-        for code, charge, maintenance in spec:
-            depot = insert_depot(opened, code, name=f"{code.title()} depot")
-            if charge is None: continue
-            asset = insert_asset(opened, f"{code}-1", depot, category); ex = opened.connection.execute
-            rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'confirmed', 0, 0, ?)", (customer, stamp(D(2, 2)), stamp(D(2, 3)), stamp(D(2, 2)))).lastrowid)
-            ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, asset))
-            rental = int(ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)", (rid, stamp(D(2, 2)), stamp(D(2, 3)), stamp(D(2, 3)), stamp(D(2, 2)))).lastrowid)
-            if charge: ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES (?, 'rental', ?, '', ?)", (rental, charge, stamp(D(2, 2))))
-            if maintenance: ex("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (?, 'service', ?, ?, 'done', ?, ?)", (asset, stamp(D(2, 2)), stamp(D(2, 3)), maintenance, stamp(D(2, 2))))
-    return opened
+small_store = depot_small_store
 def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     empty = eff.efficiency_report(store, D(2, 2), D(2, 9))
     assert empty["depots"] == [] and empty["depot_count"] == 0 and empty["totals"]["utilization_percent"] is None
@@ -196,8 +160,7 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz()), start.replace(tzinfo=BrokenTz()), start.replace(tzinfo=WideTz()))
     for bad in bad_instants:
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: eff.efficiency_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
+            with raises_code(ValidationError, "bad_time", short=True): eff.efficiency_report(store, *args)  # type: ignore[arg-type]
     # Equal capacity: indices land exactly on the 110/90/70 band edges.
     bands = small_store(tmp_path / "bands.db", (("AAA", 1100, 0), ("BBB", 900, 0), ("CCC", 700, 0), ("DDD", 1300, 0)))
     got = {e["depot_code"]: (e["efficiency_index"], e["band"]) for e in eff.efficiency_report(bands, D(2, 2), D(2, 12))["depots"]}
@@ -210,24 +173,4 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     assert (row["rank"], row["band"], row["efficiency_index"]) == (1, "unrated", None)
     assert row["maintenance_cost_ratio_percent"] is None and "loss_making" in row["reasons"]; broke.close()
 def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
-    cli_ok(db, capsys, "depot", "add", "--code", "EAST", "--name", "East depot")
-    cli_ok(db, capsys, "asset", "add", "--code", "GEN-1", "--name", "Generator", "--category", "TOOLS", "--depot", "EAST", "--daily-rate", "100.00", "--deposit", "500.00", "--replacement", "9000.00")
-    opened = Store.open(db)
-    with opened.transaction():
-        ex = opened.connection.execute
-        rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (1, ?, ?, 'confirmed', 0, 0, ?)", (stamp(D(2, 2)), stamp(D(2, 4)), stamp(D(2, 2)))).lastrowid)
-        for asset in (1, 2): ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, asset))
-        rental = int(ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)", (rid, stamp(D(2, 2)), stamp(D(2, 4)), stamp(D(2, 5)), stamp(D(2, 2)))).lastrowid)
-        ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES (?, 'rental', 30001, '', ?)", (rental, stamp(D(2, 2))))
-    expected = eff.efficiency_report(opened, D(2, 2), D(2, 9)); opened.close()
-    args = ("report", "depot-efficiency", "--from", stamp(D(2, 2)), "--to", stamp(D(2, 9)))
-    code, payload = run_cli_json(db, capsys, *args); assert (code, payload) == (0, expected)
-    code, payload = run_cli_json(db, capsys, "report", "depot-efficiency-rows", "--from", "2026-02-02T11:00:00+02:00", "--to", stamp(D(2, 9)), "--limit", "1")
-    assert code == 0 and payload == eff.efficiency_rows({**expected, "depots": expected["depots"][:1]})
-    for extra in (("--limit", "0"), ("--limit", "1001")):
-        code, payload = run_cli_json(db, capsys, *args, *extra); assert code == 2 and payload["error"] == "bad_int"
-    code, payload = run_cli_json(db, capsys, "report", "depot-efficiency", "--from", stamp(D(2, 9)), "--to", stamp(D(2, 2)))
-    assert code == 2 and payload["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "depot-efficiency", "--from", "junk", "--to", stamp(D(2, 9)))
-    assert caught.value.code == 2
+    assert_depot_cli_law(tmp_path, capsys, eff.efficiency_report, eff.efficiency_rows, "depot-efficiency")

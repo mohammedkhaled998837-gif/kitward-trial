@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import datetime
 
 import pytest
 
 from conftest import (
+    UTC,
+    Capsys,
     cli_ok,
     insert_asset,
     insert_category,
     insert_depot,
+    raises_code,
     run_cli,
     run_cli_json,
+    schedule_maintenance_cli,
     seed_cli,
 )
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, StateError
@@ -26,8 +29,6 @@ from kitward.spare_parts import (
     restock_spare_part,
 )
 from kitward.store import Store
-
-UTC = timezone.utc
 
 
 @pytest.fixture()
@@ -70,9 +71,8 @@ def test_issue_deducts_stock_and_costs_order_in_cents(
 
 def test_issue_beyond_stock_refused_whole(store: Store, actor: str, order_id: int) -> None:
     add_spare_part(store, actor, "BELT-1", "Drive belt", stock=1, unit_cost_cents=2500)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "insufficient_stock"):
         issue_spare_part(store, actor, order_id, "BELT-1", 2)
-    assert caught.value.code == "insufficient_stock"
     assert list_spare_parts(store)[0]["stock"] == 1
     assert list_maintenance(store)[0]["cost_cents"] == 1000
     assert list_spare_part_issues(store, order_id) == []
@@ -102,14 +102,11 @@ def test_restock_and_duplicate_code(store: Store, actor: str) -> None:
 def test_read_error_is_not_empty(store: Store) -> None:
     store.connection.execute("DROP TABLE spare_part_issues")
     store.connection.execute("DROP TABLE spare_parts")
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "spare_parts_read_failed", exit_status=2):
         list_spare_parts(store)
-    assert caught.value.code == "spare_parts_read_failed"
-    assert caught.value.exit_status == 2
 
 
-def test_cli_spare_part_flow(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_spare_part_flow(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     part = cli_ok(
         db,
@@ -128,21 +125,15 @@ def test_cli_spare_part_flow(tmp_path: Path, capsys: pytest.CaptureFixture[str])
         "75",
     )
     assert part["unit_cost_cents"] == 7500
-    order = cli_ok(
+    order = schedule_maintenance_cli(
         db,
         capsys,
-        "maintenance",
-        "schedule",
-        "--asset",
         "DRILL-1",
-        "--kind",
-        "service",
-        "--from",
-        "2027-01-10T09:00:00+02:00",
-        "--to",
-        "2027-01-10T17:00:00+02:00",
-        "--cost",
-        "10.00",
+        kind="service",
+        starts_at="2027-01-10T09:00:00+02:00",
+        ends_at="2027-01-10T17:00:00+02:00",
+        cost="10.00",
+        ok_only=True,
     )
     issue = cli_ok(
         db,

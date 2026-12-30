@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from conftest import at, cli_ok, insert_reservation, insert_vendor, seed_cli, seed_fleet
+from conftest import (
+    Capsys,
+    at,
+    cli_ok,
+    create_reservation_cli,
+    insert_reservation,
+    insert_vendor,
+    raises_code,
+    seed_cli,
+    seed_fleet,
+)
 from kitward.cross_hire import (
     cancel_cross_hire,
     create_cross_hire,
@@ -92,16 +100,15 @@ def test_cross_hire_lifecycle_margin_and_not_fleet(seeded: Store, actor: str) ->
 
 def test_cross_hire_refusals(seeded: Store, actor: str) -> None:
     created = _create(seeded, actor)
-    with pytest.raises(ConflictError) as duplicate:
+    with raises_code(ConflictError, "duplicate_supplier_ref"):
         _create(seeded, actor)
-    assert duplicate.value.code == "duplicate_supplier_ref"
     with pytest.raises(StateError):
         return_cross_hire(seeded, actor, int(created["id"]))  # type: ignore[arg-type]
     receive_cross_hire(seeded, actor, int(created["id"]))  # type: ignore[arg-type]
     with pytest.raises(StateError):
         cancel_cross_hire(seeded, actor, int(created["id"]))  # type: ignore[arg-type]
 
-    with pytest.raises(ValidationError) as window:
+    with raises_code(ValidationError, "bad_window"):
         _create(
             seeded,
             actor,
@@ -109,42 +116,26 @@ def test_cross_hire_refusals(seeded: Store, actor: str) -> None:
             starts_at=at(days=10),
             supplier_return_due_at=at(days=11),
         )
-    assert window.value.code == "bad_window"
 
     deactivate_vendor(seeded, actor, "ACME")
-    with pytest.raises(StateError) as inactive:
+    with raises_code(StateError, "vendor_inactive"):
         _create(seeded, actor, supplier_ref="SUP-11")
-    assert inactive.value.code == "vendor_inactive"
 
 
 def test_cross_hire_read_error_is_not_empty(seeded: Store, actor: str) -> None:
     _create(seeded, actor)
     seeded.connection.execute("DROP TABLE cross_hires")
-    with pytest.raises(EnvironmentError_) as failure:
+    with raises_code(EnvironmentError_, "cross_hire_read_failed", exit_status=2):
         list_cross_hires(seeded)
-    assert failure.value.code == "cross_hire_read_failed"
-    assert failure.value.exit_status == 2
     with pytest.raises(EnvironmentError_):
         get_cross_hire(seeded, 1)
 
 
-def test_cross_hire_cli_money_and_flow(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cross_hire_cli_money_and_flow(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     cli_ok(db, capsys, "vendor", "create", "--code", "ACME", "--name", "Acme Hire")
-    reservation = cli_ok(
-        db,
-        capsys,
-        "reservation",
-        "create",
-        "--customer",
-        "CUST-1",
-        "--asset",
-        "DRILL-1",
-        "--from",
-        "2026-02-02T09:00:00Z",
-        "--to",
-        "2026-02-04T09:00:00Z",
+    reservation = create_reservation_cli(
+        db, capsys, "CUST-1", "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z", "DRILL-1"
     )
     created = cli_ok(
         db,

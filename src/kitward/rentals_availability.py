@@ -75,10 +75,7 @@ def require_assets_available(store: Store, reservation_id: int) -> None:
 
 
 def require_early_checkout_clear(
-    store: Store,
-    reservation_id: int,
-    reservation: dict[str, Any],
-    checked_out_at: datetime,
+    store: Store, reservation_id: int, reservation: dict[str, Any], checked_out_at: datetime
 ) -> None:
     """Refuse an early pickup that takes equipment already held.
 

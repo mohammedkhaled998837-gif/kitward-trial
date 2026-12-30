@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.trend_support import ceil_fraction as ceil
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
@@ -20,10 +21,6 @@ def change_percent(current: int, prior: int) -> float | None:
     if prior == 0:
         return 0.0 if current == 0 else None
     return None if prior < 0 else rounded(Fraction((current - prior) * 100, prior))
-
-
-def ceil(value: Fraction) -> int:
-    return -((-value.numerator) // value.denominator)
 
 
 def band(net: int, operating: int, target: int | None) -> str:

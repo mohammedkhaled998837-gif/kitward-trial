@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
-from conftest import charges_for, raises_code, seed_fleet
+from conftest import Capsys, charges_for, raises_code, seed_fleet
 from kitward import accessories
 from kitward.cli import main
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError
@@ -53,12 +49,7 @@ def define_keys(store: Store, actor: str) -> None:
         missing_charge_cents=7500,
     )
     accessories.define_accessory(
-        store,
-        actor,
-        name="cable",
-        asset_code="GEN-1",
-        quantity=1,
-        missing_charge_cents=3000,
+        store, actor, name="cable", asset_code="GEN-1", quantity=1, missing_charge_cents=3000
     )
 
 
@@ -72,12 +63,7 @@ def test_category_definition_inherited_and_asset_override(store: Store, actor: s
     ]
     # Asset redefinition overrides the category count; quantity 0 removes.
     accessories.define_accessory(
-        store,
-        actor,
-        name="Ignition Key",
-        asset_code="GEN-1",
-        quantity=1,
-        missing_charge_cents=9000,
+        store, actor, name="Ignition Key", asset_code="GEN-1", quantity=1, missing_charge_cents=9000
     )
     rows = accessories.list_accessories(store, asset_code="GEN-1")
     key = next(r for r in rows if r["name"].lower() == "ignition key")
@@ -174,10 +160,7 @@ def test_unreadable_marker_is_read_error_not_empty(store: Store, actor: str) -> 
         accessories.accessory_status(store, 999)
 
 
-def test_cli_define_list_status_and_missing_exit(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_define_list_status_and_missing_exit(db: str, capsys: Capsys) -> None:
     with Store.open(db) as store:
         seed_fleet(store)
         make_rental(store, returned=True)

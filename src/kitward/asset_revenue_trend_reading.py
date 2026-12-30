@@ -19,9 +19,7 @@ trend = _series_trend_fn(
 
 
 decorate = _decorate_fn(
-    "net_revenue_cents",
-    "net",
-    _rates_fn("credit_rate_percent=credits_cents/gross_revenue_cents"),
+    "net_revenue_cents", "net", _rates_fn("credit_rate_percent=credits_cents/gross_revenue_cents")
 )
 
 

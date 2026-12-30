@@ -177,18 +177,57 @@ def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
     terms = _int_field(form, "terms_days", "payment terms (days)", low=0, high=365)
     ensure_tables(store)
     previous = shop_settings(store)
+    if previous is not None and str(previous["timezone"]) != tz_name:
+        # Booking days and money events are stored as instants read
+        # in the shop timezone: a checkout typed just after midnight
+        # on the first of a month belongs to that month only under
+        # the timezone it was typed in. Relabelling the shop would
+        # move recorded money across month boundaries and shift
+        # every live booking day, so once a live booking or any
+        # recorded payment exists the timezone is part of the
+        # record, not a preference. A cancelled or expired booking
+        # with no money taken holds neither, so correcting a
+        # mistaken timezone after one still saves; money paid on
+        # account towards its deposit counts even after cancelling.
+        records = store.fetch_one(
+            "SELECT (SELECT COUNT(*) FROM reservations "
+            "WHERE status NOT IN ('cancelled', 'expired')) "
+            "+ (SELECT COUNT(*) FROM payments) "
+            "+ (SELECT COUNT(*) FROM deposit_instalment_payments) AS n"
+        )
+        count = int(records["n"]) if records is not None else 0
+        if count:
+            raise ConflictError(
+                f"timezone cannot change from {previous['timezone']} to "
+                f"{tz_name}: {count} live booking/payment record(s) "
+                "already exist and their days and money were recorded in "
+                f"{previous['timezone']} shop time; changing it would "
+                "move recorded money across month boundaries. Nothing "
+                f"was saved — keep {previous['timezone']}, or start a "
+                "new database for a shop in another timezone",
+                code="timezone_locked",
+            )
     if previous is not None and str(previous["currency"]) != currency:
         # Amounts are stored as bare cents in the shop currency; there
-        # is no conversion. Once a rental exists its invoice was issued
-        # in the old currency, and relabelling it at the same numbers
-        # would rewrite a document the customer already holds.
-        rentals = store.fetch_one("SELECT COUNT(*) AS n FROM rentals")
-        count = int(rentals["n"]) if rentals is not None else 0
+        # is no conversion. Once a booking is quoted or a rental exists
+        # its quote or invoice was issued in the old currency, and
+        # relabelling it at the same numbers would rewrite a document
+        # the customer already holds. Money recorded without either
+        # (a deposit paid on account) is held in the old currency too,
+        # including instalment-plan money left on a cancelled booking.
+        issued = store.fetch_one(
+            "SELECT (SELECT COUNT(*) FROM rentals) "
+            "+ (SELECT COUNT(*) FROM reservations WHERE status != 'cancelled') "
+            "+ (SELECT COUNT(*) FROM payments) "
+            "+ (SELECT COUNT(*) FROM deposit_instalment_payments) AS n"
+        )
+        count = int(issued["n"]) if issued is not None else 0
         if count:
             raise ConflictError(
                 f"currency cannot change from {previous['currency']} to "
-                f"{currency}: {count} rental(s) already exist and their "
-                f"invoices were issued in {previous['currency']} at these "
+                f"{currency}: {count} booking(s), rental(s) or payment(s) "
+                f"already exist and their quotes and invoices were issued "
+                f"in {previous['currency']} at these "
                 "amounts; changing the code would relabel them without "
                 f"converting anything. Nothing was saved — keep "
                 f"{previous['currency']}, or start a new database for a "
@@ -749,18 +788,24 @@ class WebApp:
             freeze_rental_tax(store, int(rental["id"]), int(settings["tax_percent"]))
             note = ""
             total_held = int(rental["deposit_held_cents"])
-            if total_held < booking_deposit:
+            # Against the agreed deposit: a negotiated instalment
+            # plan total replaces the booking snapshot, so a plan
+            # paid in full flags no shortfall.
+            agreed_deposit = int(position["agreed_cents"])
+            deposit_name = (
+                "agreed deposit" if agreed_deposit != booking_deposit else "booking deposit"
+            )
+            if total_held < agreed_deposit:
                 note = (
-                    f" That is {_money(booking_deposit - total_held, settings)} short "
-                    f"of the {_money(booking_deposit, settings)} booking "
-                    "deposit; the shortfall stays flagged on the booking "
+                    f" That is {_money(agreed_deposit - total_held, settings)} short "
+                    f"of the {_money(agreed_deposit, settings)} {deposit_name}; "
+                    "the shortfall stays flagged on the booking "
                     "until the deposit is refunded."
                 )
-            elif total_held > booking_deposit:
+            elif total_held > agreed_deposit:
                 note = (
-                    f" That is {_money(total_held - booking_deposit, settings)} more "
-                    f"than the {_money(booking_deposit, settings)} booking "
-                    "deposit."
+                    f" That is {_money(total_held - agreed_deposit, settings)} more "
+                    f"than the {_money(agreed_deposit, settings)} {deposit_name}."
                 )
             return (
                 f"Checked out: rental {rental['id']} for booking {reservation_id}, deposit "
@@ -842,22 +887,13 @@ class WebApp:
                 code="not_confirmed",
             )
         starts_at, ends_at, days = _day_window(form, ZoneInfo(str(settings["timezone"])))
-        # One transaction: cancel the old booking, create and confirm the new
-        # one, and any clash rolls the whole move back, so the customer never
-        # loses the booking they already had.
-        with store.transaction():
-            booking_lifecycle.cancel_reservation(store, self.actor, reservation_id)
-            created = bookings.create_reservation(
-                store,
-                self.actor,
-                str(old["customer_code"]),
-                starts_at,
-                ends_at,
-                asset_codes=[str(line["asset_code"]) for line in old["lines"]],
-                quoted_days=days,
-                note=str(old["note"]),
-            )
-            confirmed = booking_lifecycle.confirm_reservation(store, self.actor, int(created["id"]))
+        # The move is a correction of the booked document, so it is
+        # priced on the booked terms (snapshotted rates, deposit and
+        # pricing rule), never on today's catalogue; one transaction,
+        # so a clash rolls the whole move back.
+        confirmed = bookings.move_reservation(
+            store, self.actor, reservation_id, starts_at, ends_at, quoted_days=days
+        )
         return (
             f"Booking {reservation_id} moved to booking {confirmed['id']}: "
             f"{form['starts_on']} to {form['ends_on']}, quoted "

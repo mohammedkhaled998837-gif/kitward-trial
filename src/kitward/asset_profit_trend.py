@@ -37,7 +37,6 @@ list only. Exact cents throughout.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_profit_trend_cohort import STRAY_KEYS as _STRAY_KEYS
@@ -51,8 +50,11 @@ from kitward.asset_profit_trend_reading import percent as _percent
 from kitward.asset_profit_trend_reading import trend as _trend
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.errors import ValidationError
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import UTILIZATION_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
 from kitward.trend_support import checked_limit as _checked_limit
@@ -62,18 +64,10 @@ from kitward.trend_support import month_segments as _month_segments
 from kitward.trend_support import month_sums as _month_sums
 from kitward.trend_support import rank_entries as _rank_entries
 from kitward.trend_support import require_filter as _require_filter
-from kitward.trend_support import require_window_cap
 
-Instant = datetime | str
 _MAX_LIFE_YEARS = 100
-_DIRECTIONS = ("improving", "stable", "declining", "insufficient_data")
 
-__all__ = [
-    "Instant",
-    "asset_profit_trend",
-    "asset_profit_trend_report",
-    "asset_profit_trend_rows",
-]
+__all__ = ["Instant", "asset_profit_trend", "asset_profit_trend_report", "asset_profit_trend_rows"]
 
 
 def _checked_int(value: int, *, field: str, low: int, high: int) -> int:
@@ -82,13 +76,14 @@ def _checked_int(value: int, *, field: str, low: int, high: int) -> int:
     return value
 
 
-def asset_profit_trend_report(
-    store: Store, starts_at: Instant, ends_at: Instant, *, life_years: int = 10,
-    depot_code: str | None = None, category_code: str | None = None, limit: int | None = None,
-) -> dict[str, Any]:  # fmt: skip
+@trend_report("life_years", "depot_code", "category_code", "limit")
+def asset_profit_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly economic profit trend per asset; read-only. Bad instants,
     reversed/empty or >10-year windows, out-of-range ``life_years``/
     ``limit`` and unknown filters refused; ``limit`` caps the list."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    life_years, depot_code, category_code = call.life_years, call.depot_code, call.category_code
+    limit = call.limit
     start, end = _moment(starts_at, field="starts_at"), _moment(ends_at, field="ends_at")
     if end <= start:
         raise ValidationError("ends_at must be after starts_at", code="bad_window")
@@ -99,7 +94,9 @@ def asset_profit_trend_report(
     category = _require_filter(store, category_code, field="category")
     start_text, end_text = format_instant(start), format_instant(end)
     segments = _month_segments(start, end, bounds=True)
-    monthly, unattributed, monthly_rentals = _aggregates(store, start_text, end_text, segments)
+    monthly, unattributed, monthly_rentals = _aggregates(
+        store, _CohortWindow(start_text, end_text, segments)
+    )
 
     entries: list[dict[str, Any]] = []
     for asset in _scoped_assets(
@@ -125,9 +122,8 @@ def asset_profit_trend_report(
             "replacement_cents": int(asset["replacement_cents"]),
             "depreciation_excluded": str(asset["status"]) not in _RENTABLE,
             "_in_scope": (depot is None or str(asset["depot_code"]) == depot)
-            and (category is None or str(asset["category_code"]) == category),
-            "months": months,
-            **_month_sums(months, _SUM_KEYS),
+            and (category is None or str(asset["category_code"]) == category), "months": months,
+            **_month_sums(months, _SUM_KEYS)
         })  # fmt: skip
 
     scope = [e for e in entries if e["_in_scope"]]
@@ -170,14 +166,13 @@ def asset_profit_trend_report(
             else "profitable" if profit > 0 else "break_even" if profit == 0 else "loss_making"
         )  # fmt: skip
         entry["reasons"] = [name for name, hit in (
-            ("no_revenue", entry["band"] == "no_revenue"),
-            ("loss_making", profit < 0),
+            ("no_revenue", entry["band"] == "no_revenue"), ("loss_making", profit < 0),
             ("depreciation_heavy", net > 0 and int(entry["depreciation_cents"]) > net),
             ("maintenance_heavy", net > 0 and int(entry["maintenance_cents"]) * 4 > net),
             ("writeoffs_present", int(entry["writeoff_cents"]) > 0),
             ("declining", entry["direction"] == "declining"),
             ("idle_capital", int(entry["replacement_cents"]) > 0
-             and int(entry["charge_count"]) == 0),
+             and int(entry["charge_count"]) == 0)
         ) if hit]  # fmt: skip
 
     ranked = _rank_entries(
@@ -201,7 +196,7 @@ def asset_profit_trend_report(
         "rental_count": sum(int(f["rental_count"]) for f in fleet_months),
         **_month_sums(fleet_months, [f"unattributed_{k}" for k in _STRAY_KEYS]),
         **_month_sums(fleet_months, [f"out_of_scope_{k}" for k in _SUM_KEYS]),
-        "direction_counts": direction_counts,
+        "direction_counts": direction_counts
     }  # fmt: skip
     truncated = checked_limit is not None and len(ranked) > checked_limit
     selected = ranked[:checked_limit] if truncated else ranked
@@ -211,7 +206,7 @@ def asset_profit_trend_report(
         "months": [{k: s[k] for k in ("month", "starts_at", "ends_at", "complete")}
                    for s in segments],
         "fleet_months": fleet_months, "assets": selected,
-        "asset_count": len(selected), "truncated": truncated, "totals": totals,
+        "asset_count": len(selected), "truncated": truncated, "totals": totals
     }  # fmt: skip
 
 

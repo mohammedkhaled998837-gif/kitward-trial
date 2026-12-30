@@ -13,17 +13,18 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from conftest import audit_count, insert_reservation, raises_code, run_cli_json, seed_fleet
+from conftest import UTC, audit_count, raises_code, run_cli_json, seed_fleet, unchanged
+from conftest import photo_marker_row as marker
+from conftest import photo_rental_row as rent
 from kitward import asset_photos as photos
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 OUT = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
 BACK = datetime(2026, 2, 4, 9, 0, tzinfo=UTC)
 OUT_S, BACK_S = "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z"
@@ -36,24 +37,8 @@ def raises(code):
     return raises_code(ERRORS.get(code, ValidationError), code)
 
 
-def rent(store, customer_id, asset_ids, status="returned", returned_at=BACK_S):
-    reservation_id = insert_reservation(
-        store, customer_id, [(asset_id, 10_000) for asset_id in asset_ids],
-        starts_at=OUT_S, ends_at=BACK_S, quoted_cents=20_000)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (reservation_id, OUT_S, BACK_S, returned_at, status, OUT_S))
-    return int(cursor.lastrowid or 0)
-
-
 def reg(store, asset, reference, kind, at=OUT, **kwargs):
     return photos.register_photo(store, "sam", asset, reference, kind, at, **kwargs)
-
-
-def marker(store, asset_id, detail):
-    store.audit("sam", photos.REGISTERED_ACTION, "asset", asset_id,
-                detail if isinstance(detail, str) else json.dumps(detail))
 
 
 def proj(rows):
@@ -168,8 +153,7 @@ def test_whole_dict_marker_and_default_instant(store: Store) -> None:
         {"kind": "checkout", "note": "scratch\nnoted", "reference": expected["reference"],
          "rental_id": returned, "taken_at": OUT_S}, sort_keys=True)
     # Combined filters intersect; a filter that matches nothing is [].
-    assert photos.list_photos(store, "GEN-1", kind="checkout",
-                              rental_id=returned) == [photo]
+    assert photos.list_photos(store, "GEN-1", kind="checkout", rental_id=returned) == [photo]
     assert photos.list_photos(store, "GEN-1", kind="return", rental_id=returned) == []
     assert photos.list_photos(store, "GEN-2", kind="checkout") == []
     # No taken-at instant means now, whole seconds, registered then too.
@@ -199,10 +183,8 @@ def test_status_and_returned_at_disagreement(store: Store) -> None:
     # the rental still reads out; with no stamp any instant is allowed.
     reg(store, "GEN-2", "a.jpg", "checkout", BACK, rental_id=out_stamped)
     with raises("bad_time"):
-        reg(store, "GEN-2", "b.jpg", "checkout", BACK + timedelta(seconds=1),
-            rental_id=out_stamped)
-    reg(store, "SAW-1", "c.jpg", "checkout", BACK + timedelta(days=9),
-        rental_id=back_unstamped)
+        reg(store, "GEN-2", "b.jpg", "checkout", BACK + timedelta(seconds=1), rental_id=out_stamped)
+    reg(store, "SAW-1", "c.jpg", "checkout", BACK + timedelta(days=9), rental_id=back_unstamped)
     # Return photos judge status first, then the stamp: out-with-stamp
     # and returned-without-stamp both refuse as not returned.
     for asset, rid in (("GEN-1", out_open), ("GEN-2", out_stamped), ("SAW-1", back_unstamped)):
@@ -333,12 +315,11 @@ def test_validation_gaps_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
             ({"asset_code": "bad code!"}, "bad_code"),
             ({"asset_code": 7}, "blank"),
         ]
-        before = audit_count(store)
-        for overrides, code in cases:
-            with raises(code) as caught:
-                photos.register_photo(store, **{**base, **overrides})
-            assert len(str(caught.value)) < 300, overrides
-        assert audit_count(store) == before
+        with unchanged(store, audit_count):
+            for overrides, code in cases:
+                with raises(code) as caught:
+                    photos.register_photo(store, **{**base, **overrides})
+                assert len(str(caught.value)) < 300, overrides
         reg(store, "GEN-1", "a.jpg", "checkout", rental_id=returned)
     # CLI gaps: inspection needs no rental, list filters by rental,
     # unknown rental is a negative answer on both readers.

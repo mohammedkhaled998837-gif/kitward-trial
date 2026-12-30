@@ -3,54 +3,21 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from conftest import raises_code
+from conftest import UTC, assert_validation_refusals, raises_code
+from conftest import audit_count as _audit_count
+from conftest import blocked_customer_row as _customer
+from conftest import rental_charge_row as _rental_charge
 from kitward import payment_reminders
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 3, 15, 9, 0, tzinfo=UTC)
 CREATED = "2026-01-01T00:00:00Z"
-
-
-def _customer(store: Store, code: str, *, blocked: int = 0) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO customers(code, name, contact, blocked, created_at) VALUES (?, ?, ?, ?, ?)",
-        (code, f"Customer {code}", f"{code.lower()}@example.test", blocked, CREATED),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def _rental_charge(
-    store: Store,
-    customer_id: int,
-    *,
-    due_at: str,
-    charge_cents: int,
-    deposit_held_cents: int = 0,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?)",
-        (customer_id, "2025-01-01T00:00:00Z", due_at, charge_cents, CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, 'returned', ?, ?)",
-        (reservation_id, "2025-01-01T00:00:00Z", due_at, deposit_held_cents, CREATED),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)",
-        (rental_id, charge_cents, CREATED),
-    )
-    return rental_id
 
 
 def _payment(store: Store, customer_id: int, amount_cents: int) -> None:
@@ -91,12 +58,6 @@ def _seed_world(store: Store) -> dict[str, int]:
 
 def _row(schedule: dict[str, Any], code: str) -> dict[str, Any]:
     return next(row for row in schedule["customers"] if row["customer_code"] == code)
-
-
-def _audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def test_schedule_levels_and_totals_exact(store: Store) -> None:
@@ -276,16 +237,25 @@ def test_record_refusals_write_nothing(store: Store, actor: str) -> None:
         payment_reminders.record_reminder_sent(store, actor, "CLEAR-1", at=AS_OF)
     with raises_code(NotFoundError, "customer_not_found"):
         payment_reminders.record_reminder_sent(store, actor, "NOPE-1", at=AS_OF)
-    with raises_code(ValidationError, "bad_choice"):
-        payment_reminders.record_reminder_sent(store, actor, "FIRM-1", at=AS_OF, channel="pigeon")
-    with raises_code(ValidationError, "blank"):
-        payment_reminders.record_reminder_sent(store, " ", "FIRM-1", at=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        payment_reminders.record_reminder_sent(
-            store, actor, "FIRM-1", at=datetime(2026, 3, 15, 9, 0, 0, 500000, tzinfo=UTC)
-        )
-    with raises_code(ValidationError, "bad_code"):
-        payment_reminders.record_reminder_sent(store, actor, "bad code!", at=AS_OF)
+    assert_validation_refusals(
+        (
+            "bad_choice",
+            lambda: payment_reminders.record_reminder_sent(
+                store, actor, "FIRM-1", at=AS_OF, channel="pigeon"
+            ),
+        ),
+        ("blank", lambda: payment_reminders.record_reminder_sent(store, " ", "FIRM-1", at=AS_OF)),
+        (
+            "bad_time",
+            lambda: payment_reminders.record_reminder_sent(
+                store, actor, "FIRM-1", at=datetime(2026, 3, 15, 9, 0, 0, 500000, tzinfo=UTC)
+            ),
+        ),
+        (
+            "bad_code",
+            lambda: payment_reminders.record_reminder_sent(store, actor, "bad code!", at=AS_OF),
+        ),
+    )
     assert _audit_count(store) == before
 
     payment_reminders.record_reminder_sent(store, actor, "FIRM-1", at=AS_OF)
@@ -327,13 +297,7 @@ def test_list_and_summary_exact(store: Store, actor: str) -> None:
     assert summary["count"] == 3
     assert summary["customer_count"] == 3
     assert summary["by_level"] == {"gentle": 1, "firm": 0, "final": 1, "collections": 1}
-    assert summary["by_channel"] == {
-        "email": 1,
-        "phone": 0,
-        "letter": 2,
-        "sms": 0,
-        "in_person": 0,
-    }
+    assert summary["by_channel"] == {"email": 1, "phone": 0, "letter": 2, "sms": 0, "in_person": 0}
     assert summary["balance_cents"] == 80_000
     assert summary["overdue_cents"] == 80_000
 

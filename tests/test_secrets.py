@@ -153,9 +153,7 @@ def test_keyring_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     assert value is not None and value.reveal() == "env-dsn"
 
 
-def test_keyring_missing_or_broken_never_falls_back(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_keyring_missing_or_broken_never_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
     env = {"KITWARD_SECRET_BACKEND": "keyring,env", NAME: DSN}
     monkeypatch.setitem(sys.modules, "keyring", None)
     with raises_code(ValidationError, "bad_secret"):
@@ -168,9 +166,8 @@ def test_keyring_missing_or_broken_never_falls_back(
 
     broken.get_password = explode  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keyring", broken)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_secret") as caught:
         secrets.get_secret(NAME, environ=env)
-    assert caught.value.code == "bad_secret"
     assert "backend detail" not in caught.value.message
 
     _fake_keyring(monkeypatch, {("kitward", NAME): 42})

@@ -177,8 +177,7 @@ def propose_maintenance_windows(
             break
         end = start + duration
         gap = next(
-            (bounds for bounds in gaps if bounds[0] <= start and end <= bounds[1]),
-            (start, end),
+            (bounds for bounds in gaps if bounds[0] <= start and end <= bounds[1]), (start, end)
         )
         before = [hold for hold in holds if hold["ends_at"] <= start]
         after = [hold for hold in holds if hold["starts_at"] >= end]

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.money import percent_of
+from kitward.asset_report_support import CHARGE_KINDS as KINDS
 from kitward.store import Store
+from kitward.tax_reports import finish_tax_cell as finalise
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import SplitAggregate as _SplitAggregate
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 TAXABLE = frozenset(KINDS[:-1])
 SUM_KEYS = (
     "gross_taxable_cents",
@@ -54,18 +55,9 @@ def add_share(cell: dict[str, Any], kind: str, share: int) -> None:
     cell["charge_count"] += 1
 
 
-def finalise(cell: dict[str, Any], tax_percent: int) -> None:
-    """Floor the base at zero and model tax for one bucket-month."""
-    cell["taxable_base_cents"] = max(int(cell["net_taxable_cents"]), 0)
-    cell["tax_cents"] = percent_of(int(cell["taxable_base_cents"]), tax_percent)
-    cell["total_with_tax_cents"] = int(cell["charges_total_cents"]) + int(cell["tax_cents"])
-
-
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     scope_ids: set[int],
     tax_percent: int,
 ) -> dict[str, Any]:
@@ -76,6 +68,7 @@ def aggregates(
     totalled beside, each bucket-month floored and taxed on its own
     so the three parts sum to the window exactly.
     """
+    start_text, end_text, segments = cohort
     # Out-of-scope and line-less shares floor in their own
     # asset-month / rental-month cells, so window tax never depends
     # on which assets a filter happens to scope in.

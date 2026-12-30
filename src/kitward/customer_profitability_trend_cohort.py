@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_KINDS as KINDS
 from kitward.scoped_trend_support import scoped_blank_month_fn
 from kitward.store import Store
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 SUM_KEYS = (
     "gross_revenue_cents",
     "credits_cents",

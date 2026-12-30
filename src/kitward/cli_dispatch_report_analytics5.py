@@ -29,9 +29,7 @@ from kitward import (
     kit_cancellation_trend,
     kit_late_trend,
 )
-from kitward.cli_dispatch_report_analytics5_tail import (
-    dispatch_report_analytics5_tail,
-)
+from kitward.cli_dispatch_report_analytics5_tail import dispatch_report_analytics5_tail
 from kitward.cli_dispatch_report_support import Pair, Result, dispatch_pairs
 from kitward.store import Store
 

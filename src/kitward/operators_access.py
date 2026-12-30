@@ -32,11 +32,7 @@ def has_active_admin(store: Store) -> bool:
 
 
 def require_operator(
-    store: Store,
-    actor: str,
-    *,
-    write: bool = True,
-    admin: bool = False,
+    store: Store, actor: str, *, write: bool = True, admin: bool = False
 ) -> dict[str, Any]:
     """Return the active operator behind ``actor``, or refuse typed.
 
@@ -52,11 +48,7 @@ def require_operator(
 
 
 def require_row(
-    row: dict[str, Any] | None,
-    cleaned_actor: str,
-    *,
-    write: bool,
-    admin: bool,
+    row: dict[str, Any] | None, cleaned_actor: str, *, write: bool, admin: bool
 ) -> dict[str, Any]:
     if row is None:
         raise NotFoundError(
@@ -142,10 +134,7 @@ def check_cli_access(
 
 
 def check_restore_access(
-    source: str | Path,
-    actor: str,
-    *,
-    environ: Mapping[str, str] | None = None,
+    source: str | Path, actor: str, *, environ: Mapping[str, str] | None = None
 ) -> dict[str, Any] | None:
     """Enforce strict mode for ``restore``, which bypasses dispatch.
 

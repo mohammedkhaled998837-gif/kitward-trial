@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import raises_code
+from conftest import assert_validation_refusals, audit_count, raises_code, unchanged
+from conftest import rental_charge_row as _rental_charge
 from kitward import credit_control
 from kitward.errors import ValidationError
 from kitward.store import Store
@@ -23,33 +24,6 @@ def _customer(store: Store, code: str, *, limit_cents: int = 0, blocked: int = 0
         (code, f"Customer {code}", limit_cents, blocked, CREATED),
     )
     return int(cursor.lastrowid or 0)
-
-
-def _rental_charge(
-    store: Store,
-    customer_id: int,
-    *,
-    due_at: str,
-    charge_cents: int,
-    deposit_held_cents: int = 0,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?)",
-        (customer_id, "2025-01-01T00:00:00Z", due_at, charge_cents, CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, 'returned', ?, ?)",
-        (reservation_id, "2025-01-01T00:00:00Z", due_at, deposit_held_cents, CREATED),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)",
-        (rental_id, charge_cents, CREATED),
-    )
-    return rental_id
 
 
 def _payment(
@@ -217,10 +191,9 @@ def test_report_rows_exact(store: Store) -> None:
 
 def test_report_is_read_only(store: Store) -> None:
     _seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    credit_control.credit_control_report(store, AS_OF)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after == {"n": 0}
+    with unchanged(store, audit_count) as before:
+        credit_control.credit_control_report(store, AS_OF)
+    assert before == 0
     blocked = store.fetch_all("SELECT code FROM customers WHERE blocked = 1 ORDER BY code")
     assert [row["code"] for row in blocked] == ["BLOCKED-1", "CREDIT-1"]
 
@@ -228,10 +201,7 @@ def test_report_is_read_only(store: Store) -> None:
 def test_threshold_boundary_and_wider_threshold(store: Store) -> None:
     _seed_world(store)
     strict = credit_control.credit_control_report(store, AS_OF, threshold_days=53)
-    assert [hold["customer_code"] for hold in strict["recommended_holds"]] == [
-        "OLD-1",
-        "OVER-1",
-    ]
+    assert [hold["customer_code"] for hold in strict["recommended_holds"]] == ["OLD-1", "OVER-1"]
     wider = credit_control.credit_control_report(store, AS_OF, threshold_days=54)
     assert [hold["customer_code"] for hold in wider["recommended_holds"]] == ["OVER-1"]
 
@@ -247,12 +217,7 @@ def test_apply_holds_blocks_and_audits_exactly(store: Store, actor: str) -> None
     assert result["already_blocked"] == ["BLOCKED-1"]
 
     blocked = store.fetch_all("SELECT code FROM customers WHERE blocked = 1 ORDER BY code")
-    assert [row["code"] for row in blocked] == [
-        "BLOCKED-1",
-        "CREDIT-1",
-        "OLD-1",
-        "OVER-1",
-    ]
+    assert [row["code"] for row in blocked] == ["BLOCKED-1", "CREDIT-1", "OLD-1", "OVER-1"]
     audits = store.fetch_all(
         "SELECT actor, action, entity, entity_id, detail FROM audit_log ORDER BY id"
     )
@@ -329,10 +294,12 @@ def test_bad_threshold_refused(store: Store, actor: str, threshold: object) -> N
 
 def test_bad_inputs_refused(store: Store, actor: str) -> None:
     _seed_world(store)
-    with raises_code(ValidationError, "blank"):
-        credit_control.apply_holds(store, "  ", 30, as_of=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        credit_control.credit_control_report(store, datetime(2026, 3, 15, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        credit_control.credit_control_report(store, "not-a-time")
+    assert_validation_refusals(
+        ("blank", lambda: credit_control.apply_holds(store, " ", 30, as_of=AS_OF)),
+        (
+            "bad_time",
+            lambda: credit_control.credit_control_report(store, datetime(2026, 3, 15, 9, 0)),
+        ),
+        ("bad_time", lambda: credit_control.credit_control_report(store, "not-a-time")),
+    )
     assert store.fetch_one("SELECT COUNT(*) AS n FROM audit_log") == {"n": 0}

@@ -36,11 +36,10 @@ register values. Rows rank by profit, then net revenue, then id;
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.rental_profitability_cohort import CHARGE_KINDS as _CHARGE_KINDS
 from kitward.rental_profitability_cohort import cohort_rows as _cohort_rows
 from kitward.rental_profitability_cohort import line_rows as _line_rows
@@ -48,14 +47,15 @@ from kitward.rental_profitability_entry import percent as _percent
 from kitward.rental_profitability_entry import rental_entry as _rental_entry
 from kitward.rental_profitability_entry import two_decimals as _two_decimals
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
+from kitward.trend_support import capped as _capped
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import checked_window
 from kitward.trend_support import moment as _moment
+from kitward.trend_support import report_rows as _report_rows
 from kitward.validation import bounded_whole as _checked_int
 from kitward.validation import require_choice, require_code
-
-Instant = datetime | str
 
 __all__ = [
     "Instant",
@@ -69,12 +69,20 @@ _STATUSES = ("out", "returned")
 _MONEY_FIELDS = (
     "gross_revenue_cents",
     "credits_cents",
-    "net_revenue_cents", "cash_payments_cents", "ordinary_refunds_cents",
-    "writeoff_cents", "outstanding_cents", "deposit_held_cents",
-    "deposit_refunded_cents", "deposit_outstanding_cents",
-    "inspection_damage_cents", "unrecovered_damage_cents",
-    "depreciation_cents", "direct_costs_cents", "profit_cents",
-)  # fmt: skip
+    "net_revenue_cents",
+    "cash_payments_cents",
+    "ordinary_refunds_cents",
+    "writeoff_cents",
+    "outstanding_cents",
+    "deposit_held_cents",
+    "deposit_refunded_cents",
+    "deposit_outstanding_cents",
+    "inspection_damage_cents",
+    "unrecovered_damage_cents",
+    "depreciation_cents",
+    "direct_costs_cents",
+    "profit_cents",
+)
 
 
 def _rollup(entries: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
@@ -202,10 +210,7 @@ def rental_profitability_report(
     for position, entry in enumerate(ranked, start=1):
         entry["rank"] = position
     selected = ranked
-    truncated = False
-    if checked_limit is not None and len(selected) > checked_limit:
-        selected = selected[:checked_limit]
-        truncated = True
+    selected, truncated = _capped(selected, checked_limit)
     return {
         "starts_at": start_text,
         "ends_at": end_text,
@@ -234,19 +239,11 @@ def rental_profitability(store: Store, rental_id: int, *, life_years: int = 10) 
 
 def profitability_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One scalar row per rental; foreign mappings refused ``bad_report``."""
-    rentals = report.get("rentals") if isinstance(report, Mapping) else None
-    if not isinstance(rentals, list) or not all(
-        isinstance(entry, Mapping) and "rental_id" in entry and "profit_cents" in entry
-        for entry in rentals
-    ):
-        raise ValidationError(
-            "report did not come from rental_profitability_report", code="bad_report"
-        )
-    rows = []
-    for entry in rentals:
-        row = dict(entry)
-        row["asset_codes"] = ",".join(str(code) for code in entry.get("asset_codes", []))
-        row["category_codes"] = ",".join(str(code) for code in entry.get("category_codes", []))
-        row["flags"] = ",".join(str(flag) for flag in entry.get("flags", []))
-        rows.append(row)
-    return rows
+    return _report_rows(
+        report,
+        "rentals",
+        "report did not come from rental_profitability_report",
+        "rental_id profit_cents",
+        join=("asset_codes", "category_codes", "flags"),
+        join_str=True,
+    )

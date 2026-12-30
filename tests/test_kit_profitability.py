@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
-from conftest import CREATED, START, audit_count, raises_code, seed_fleet, stamp
+from conftest import (
+    CREATED,
+    START,
+    OffsetlessTz,
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    seed_fleet,
+    stamp,
+    unchanged,
+)
 from kitward import kit_profitability
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -63,9 +73,13 @@ def _seed_world(store: Store) -> None:
         store,
         1,
         [1, 3],
-        [("rental", 30001, inside), ("damage", 5000, inside), ("rental", -1001, inside),
-         ("late", 777, END)],
-    )  # fmt: skip
+        [
+            ("rental", 30001, inside),
+            ("damage", 5000, inside),
+            ("rental", -1001, inside),
+            ("late", 777, END),
+        ],
+    )
     _hire(store, 2, [3], [("rental", 8000, inside)])
     _hire(store, 3, [2, 3], [("rental", 20000, inside)])
     _hire(store, 4, [4], [("rental", 7000, inside)])
@@ -79,11 +93,17 @@ def _seed_world(store: Store) -> None:
                 (3, stamp(inside), stamp(inside + timedelta(days=1)), "done", 3000, CREATED),
                 (2, stamp(inside), stamp(inside + timedelta(days=1)), "scheduled", 9999, CREATED),
                 (4, stamp(inside), stamp(inside + timedelta(days=1)), "done", 1111, CREATED),
-                (1, stamp(START - timedelta(days=2)), stamp(START - timedelta(days=1)),
-                 "done", 555, CREATED),
+                (
+                    1,
+                    stamp(START - timedelta(days=2)),
+                    stamp(START - timedelta(days=1)),
+                    "done",
+                    555,
+                    CREATED,
+                ),
                 (1, stamp(inside), stamp(inside + timedelta(days=1)), "cancelled", 444, CREATED),
             ],
-        )  # fmt: skip
+        )
         conn.executemany(
             "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at) "
             "VALUES (1, ?, 'writeoff', ?, ?)",
@@ -93,9 +113,8 @@ def _seed_world(store: Store) -> None:
 
 def test_exact_kit_profitability(store: Store) -> None:
     _seed_world(store)
-    before = audit_count(store)
-    report = kit_profitability.kit_profitability_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = kit_profitability.kit_profitability_report(store, START, END)
     assert report["window_seconds"] == 73 * 86400
     assert report["life_years"] == 10
     assert [kit["kit_code"] for kit in report["kits"]] == ["KIT-A", "KIT-B", "KIT-EMPTY"]
@@ -260,35 +279,49 @@ def test_quiet_kits_and_empty_store(store: Store) -> None:
 
 def test_validation_and_offset_equivalence(store: Store) -> None:
     _seed_world(store)
-    with raises_code(ValidationError, "bad_window"):
-        kit_profitability.kit_profitability_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        kit_profitability.kit_profitability_report(store, START, START + timedelta(days=3661))
-    with raises_code(ValidationError, "bad_time"):
-        kit_profitability.kit_profitability_report(store, "2026-02-02T09:00:00.5Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        kit_profitability.kit_profitability_report(
-            store,
-            datetime(2026, 2, 2, 9, 0),
-            END,  # naive
-        )
+    assert_validation_refusals(
+        ("bad_window", lambda: kit_profitability.kit_profitability_report(store, END, START)),
+        (
+            "bad_window",
+            lambda: kit_profitability.kit_profitability_report(
+                store, START, START + timedelta(days=3661)
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: kit_profitability.kit_profitability_report(
+                store, "2026-02-02T09:00:00.5Z", END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: kit_profitability.kit_profitability_report(
+                store, datetime(2026, 2, 2, 9, 0), END
+            ),
+        ),  # naive
+    )
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> None:
-            return None
-
-    with raises_code(ValidationError, "bad_time"):
-        kit_profitability.kit_profitability_report(
-            store, datetime(2026, 2, 2, 9, 0, tzinfo=OffsetLess()), END
-        )
-    with raises_code(ValidationError, "bad_int"):
-        kit_profitability.kit_profitability_report(store, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        kit_profitability.kit_profitability_report(store, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        kit_profitability.kit_profitability_report(store, START, END, life_years=True)
-    with raises_code(ValidationError, "bad_int"):
-        kit_profitability.kit_profitability_report(store, START, END, life_years=101)
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: kit_profitability.kit_profitability_report(
+                store, datetime(2026, 2, 2, 9, 0, tzinfo=OffsetlessTz()), END
+            ),
+        ),
+        ("bad_int", lambda: kit_profitability.kit_profitability_report(store, START, END, limit=0)),
+        (
+            "bad_int",
+            lambda: kit_profitability.kit_profitability_report(store, START, END, limit=10**5000),
+        ),
+        (
+            "bad_int",
+            lambda: kit_profitability.kit_profitability_report(store, START, END, life_years=True),
+        ),
+        (
+            "bad_int",
+            lambda: kit_profitability.kit_profitability_report(store, START, END, life_years=101),
+        ),
+    )
 
     # The same window written with a +02:00 offset answers identically.
     offset = timezone(timedelta(hours=2))

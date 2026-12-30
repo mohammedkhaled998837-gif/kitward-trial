@@ -2,18 +2,12 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli
+from conftest import assert_validation_refusals, OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, ymd_h as D, unchanged, fraction_2dp_or_none as present, percent_2dp as pct
 from kitward import customer_value_matrix as vm
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; YEAR = timedelta(days=365)
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rc(fr):
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-def present(fr): return rc(fr * 100) / 100 if fr is not None else None
-def pct(part, total): return present(Fraction(part * 100, total)) if total > 0 else None
+YEAR = timedelta(days=365)
 # code, registered, blocked
 CUSTOMERS = [("ALPHA-1", D(2024, 1, 5), 0), ("BRAVO-1", D(2024, 1, 20), 1), ("CHARLIE-1", D(2024, 2, 1), 0),
     ("DELTA-1", D(2025, 6, 1), 0), ("ECHO-1", D(2026, 6, 1), 0), ("FOXTROT-1", D(2027, 1, 1), 0),
@@ -159,30 +153,32 @@ def model(as_of, limit=None):
         "matrix": {band: [c for c in cells if c["value_band"] == band] for band in ("high", "medium", "low")},
         "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys(("truncated", "excluded", "unrated", "negative", "growth_none",
-        "blocked", "empty"), 0)
-    band_seen = dict.fromkeys(("high", "medium", "low"), 0)
-    trend_seen = dict.fromkeys(("growing", "stable", "declining", "new"), 0); cells_seen = set()
-    fixed = [D(2023, 12, 1), D(2024, 2, 3), D(2025, 7, 1, 0), D(2026, 7, 1, 0), D(2027, 7, 1)]
-    cases = [(at, lim) for at in fixed for lim in (None, 1, 1000)]
-    for _ in range(160):
-        at = D(2024, 1, 1) + timedelta(days=rng.randrange(0, 1400), hours=rng.randrange(0, 24))
-        cases.append((at, rng.choice((None, 1, 3, 1000))))
-    for at, limit in cases:
-        expected = model(at, limit); got = vm.value_matrix_report(store, as_of=stamp(at), limit=limit)
-        assert got == expected
-        full = model(at); totals = full["totals"]
-        seen["truncated"] += limit is not None and len(got["customers"]) < len(full["customers"])
-        seen["excluded"] += totals["excluded_registered_after_count"] > 0
-        seen["unrated"] += totals["unrated_customer_count"] > 0
-        seen["negative"] += any(r["value_cents"] < 0 for r in full["customers"])
-        seen["growth_none"] += any(r["growth_percent"] is None and r["rated"] for r in full["customers"])
-        seen["blocked"] += any(c["blocked_count"] for c in full["cells"]); seen["empty"] += totals["customer_count"] == 0
-        for row in full["customers"]:
-            if row["rated"]:
-                band_seen[row["value_band"]] += 1; trend_seen[row["trend"]] += 1; cells_seen.add(row["cell"])
-    assert audit_count(store) == before; assert all(seen[k] >= 3 for k in seen), seen
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys(("truncated", "excluded", "unrated", "negative", "growth_none",
+            "blocked", "empty"), 0)
+        band_seen = dict.fromkeys(("high", "medium", "low"), 0)
+        trend_seen = dict.fromkeys(("growing", "stable", "declining", "new"), 0); cells_seen = set()
+        fixed = [D(2023, 12, 1), D(2024, 2, 3), D(2025, 7, 1, 0), D(2026, 7, 1, 0), D(2027, 7, 1)]
+        cases = [(at, lim) for at in fixed for lim in (None, 1, 1000)]
+        for _ in range(160):
+            at = D(2024, 1, 1) + timedelta(days=rng.randrange(0, 1400), hours=rng.randrange(0, 24))
+            cases.append((at, rng.choice((None, 1, 3, 1000))))
+        for at, limit in cases:
+            expected = model(at, limit); got = vm.value_matrix_report(store, as_of=stamp(at), limit=limit)
+            assert got == expected
+            full = model(at); totals = full["totals"]
+            seen["truncated"] += limit is not None and len(got["customers"]) < len(full["customers"])
+            seen["excluded"] += totals["excluded_registered_after_count"] > 0
+            seen["unrated"] += totals["unrated_customer_count"] > 0
+            seen["negative"] += any(r["value_cents"] < 0 for r in full["customers"])
+            seen["growth_none"] += any(r["growth_percent"] is None and r["rated"] for r in full["customers"])
+            seen["blocked"] += any(c["blocked_count"] for c in full["cells"]); seen["empty"] += totals["customer_count"] == 0
+            for row in full["customers"]:
+                if row["rated"]:
+                    band_seen[row["value_band"]] += 1; trend_seen[row["trend"]] += 1; cells_seen.add(row["cell"])
+    assert all(seen[k] >= 3 for k in seen), seen
     assert all(band_seen[k] >= 3 for k in band_seen), band_seen
     assert all(trend_seen[k] >= 3 for k in trend_seen), trend_seen; assert len(cells_seen) >= 8, cells_seen
 def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
@@ -214,11 +210,13 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         with raises_code(ValidationError, "bad_report"): vm.value_matrix_rows(foreign)  # type: ignore[arg-type]
     with raises_code(NotFoundError, "customer_not_found"): vm.customer_value_cell(store, "NOPE", as_of=stamp(at))
     with raises_code(NotFoundError, "customer_not_found"): vm.customer_value_cell(store, "Hotel-1", as_of=stamp(at))
-    with raises_code(ValidationError, "bad_time"): vm.customer_value_cell(store, "FOXTROT-1", as_of=stamp(at))
-    # precedence: limit before as_of; code shape before as_of; as_of before existence
-    with raises_code(ValidationError, "bad_int"): vm.value_matrix_report(store, as_of="junk", limit=0)
-    with raises_code(ValidationError, "bad_code"): vm.customer_value_cell(store, "bad code!", as_of="junk")
-    with raises_code(ValidationError, "bad_time"): vm.customer_value_cell(store, "NOPE", as_of="junk")
+    assert_validation_refusals(
+        ("bad_time", lambda: vm.customer_value_cell(store, "FOXTROT-1", as_of=stamp(at))),
+        ("bad_int", lambda: vm.value_matrix_report(store, as_of="junk", limit=0)),
+        ("bad_code", lambda: vm.customer_value_cell(store, "bad code!", as_of=stamp(at))),
+        ("bad_time", lambda: vm.customer_value_cell(store, "bad code!", as_of="junk")),
+        ("bad_time", lambda: vm.customer_value_cell(store, "NOPE", as_of="junk")),
+    )
     for bad in (0, -1, 1001, True, 1.5, "3", 10**5000):
         with raises_code(ValidationError, "bad_int"):
             vm.value_matrix_report(store, as_of=stamp(at), limit=bad)  # type: ignore[arg-type]
@@ -227,12 +225,11 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     for bad in ("2026-07-01T00:00:00.500Z", "2026-07-01T00:00:00", "2026-07-01", "", "x" * 5000,
             20260701, datetime(2026, 7, 1), datetime(2026, 7, 1, tzinfo=OffsetlessTz()),
             datetime(2026, 7, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             vm.value_matrix_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     assert vm.value_matrix_report(store)["totals"]["customer_count"] >= 11
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     store = Store.open(db)
     cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     hire(store, cid, D(2026, 6, 1), D(2026, 6, 3), [("rental", 12345, D(2026, 6, 1))]); store.connection.commit()

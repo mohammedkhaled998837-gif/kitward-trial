@@ -10,7 +10,13 @@ from typing import Any
 
 import pytest
 
-from conftest import audit_count, raises_code
+from conftest import (
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    tables_snapshot,
+    unchanged,
+)
 from kitward import operators
 from kitward.errors import (
     ConflictError,
@@ -27,10 +33,8 @@ ROLES = ("admin", "operator", "viewer")
 
 
 def snapshot(store: Store) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    return (
-        store.fetch_all("SELECT * FROM operators ORDER BY id"),
-        store.fetch_all("SELECT * FROM audit_log ORDER BY id"),
-    )
+    operators, audit = tables_snapshot(store, "operators", "audit_log")
+    return operators, audit
 
 
 def seed_roles(store: Store) -> dict[str, dict[str, Any]]:
@@ -153,18 +157,17 @@ def test_require_operator_precedence_matrix(store: Store) -> None:
         ("WYN", False, True, "operator_forbidden"),
         ("WYN", True, True, "operator_forbidden"),
     ]
-    before = snapshot(store)
-    for actor, write, admin, expected in cases:
-        if expected in ROLES:
-            row = operators.require_operator(store, actor, write=write, admin=admin)
-            assert row["code"] == actor and row["role"] == expected, (actor, write, admin)
-        else:
-            error = NotFoundError if expected == "operator_unknown" else StateError
-            with raises_code(error, expected):
-                operators.require_operator(store, actor, write=write, admin=admin)
-    # The actor is stripped before matching; reads write nothing.
-    assert operators.require_operator(store, "  ADA\t")["code"] == "ADA"
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        for actor, write, admin, expected in cases:
+            if expected in ROLES:
+                row = operators.require_operator(store, actor, write=write, admin=admin)
+                assert row["code"] == actor and row["role"] == expected, (actor, write, admin)
+            else:
+                error = NotFoundError if expected == "operator_unknown" else StateError
+                with raises_code(error, expected):
+                    operators.require_operator(store, actor, write=write, admin=admin)
+        # The actor is stripped before matching; reads write nothing.
+        assert operators.require_operator(store, "  ADA\t")["code"] == "ADA"
     for blank in ("", "   ", None, 7, ["ADA"]):
         with raises_code(ValidationError, "blank"):
             operators.require_operator(store, blank)  # type: ignore[arg-type]
@@ -297,10 +300,11 @@ def test_create_validation_precedence_and_boundaries(store: Store) -> None:
         (("ADA", "ADA", "Duplicate"), {"role": "admin"}, "duplicate_code"),
     ]
     for args, kwargs, code in stacked:
-        before = snapshot(store)
-        with raises_code(ValidationError if code != "duplicate_code" else ConflictError, code):
+        with (
+            unchanged(store, snapshot),
+            raises_code(ValidationError if code != "duplicate_code" else ConflictError, code),
+        ):
             operators.create_operator(store, *args, **kwargs)
-        assert snapshot(store) == before
     # A deactivated code stays taken forever; codes are never recycled.
     operators.deactivate_operator(store, "ADA", "VIC")
     with raises_code(ConflictError, "duplicate_code"):
@@ -341,10 +345,10 @@ def test_create_validation_precedence_and_boundaries(store: Store) -> None:
         assert caught.value.code == "bad_choice" and len(str(caught.value)) < 200
     # get/deactivate validate shape before existence, strip, and the
     # deactivating actor need not be registered at the domain level.
-    with raises_code(ValidationError, "bad_code"):
-        operators.get_operator(store, "bad code!")
-    with raises_code(ValidationError, "blank"):
-        operators.deactivate_operator(store, " ", "NOBODY")
+    assert_validation_refusals(
+        ("bad_code", lambda: operators.get_operator(store, "bad code!")),
+        ("blank", lambda: operators.deactivate_operator(store, " ", "NOBODY")),
+    )
     assert operators.deactivate_operator(store, "anyone", " OLI ")["active"] == 0
 
 
@@ -399,8 +403,7 @@ def test_restore_access_law(tmp_path: Path) -> None:
             operators.check_restore_access(path, "ADA", environ=STRICT)
     # Duplicates of some other code do not block the restoring admin.
     path = backup_file(
-        tmp_path / "dup-other.db",
-        [("ADA", "admin", 1), ("BOB", "viewer", 1), ("BOB", "viewer", 0)],
+        tmp_path / "dup-other.db", [("ADA", "admin", 1), ("BOB", "viewer", 1), ("BOB", "viewer", 0)]
     )
     assert operators.check_restore_access(path, "ADA", environ=STRICT) is not None
     # No operators table (or an empty file) means nobody is registered.

@@ -7,8 +7,7 @@ from typing import Any
 
 from kitward.asset_charge_trend import _trend as _series_trend
 from kitward.scoped_trend_support import money_decorate_fn, money_reasons, renamed_trend_fn
-
-DIRECTIONS = ("growing", "stable", "declining", "insufficient_data")
+from kitward.trend_support import MONEY_DIRECTIONS as DIRECTIONS
 
 __all__ = ["DIRECTIONS", "decorate", "reasons", "trend"]
 

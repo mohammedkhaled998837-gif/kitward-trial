@@ -4,17 +4,14 @@
 # fmt: off
 import random; from datetime import datetime, timedelta, timezone
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot,
-    insert_charge, insert_maintenance_order, insert_payment, insert_returned_rental, raises_code, run_cli_json, seed_cli)
+from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot,
+    insert_charge, insert_maintenance_order, insert_payment, insert_returned_rental, raises_code, run_cli_json, UTC,
+    fraction_2dp_or_none as present, stamp,
+    md_h as D,
+    unchanged, percent_2dp as pct, seed_depot_cli_hires,
+)
 from kitward import depot_profitability as dp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def present(fr):
-    if fr is None: return None
-    s = fr * 100; whole = (2 * abs(s.numerator) + s.denominator) // (2 * s.denominator); return (-whole if s < 0 else whole) / 100  # half away, 2dp
-def pct(part, total): return present(Fraction(part * 100, total)) if total > 0 else None
 def band(net, econ):
     if net <= 0: return "no_revenue"
     margin = Fraction(econ, net)
@@ -159,22 +156,24 @@ def model(start, end, life=10, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "prior_starts_at": stamp(prior_start), "life_years": life, "band": band(net, econ),
         "flags": flags, "depots": selected, "depot_count": len(selected), "truncated": limit is not None and len(ranked) > limit, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20260214)
-    cases = [(D(2, 1), D(3, 1), 10, None), (D(3, 1), D(3, 29), 5, 2), (D(1, 1), D(4, 1), 1, None), (D(4, 1), D(5, 20), 100, 1),
-        (D(6, 1), D(6, 8), 10, None), (D(12, 15, y=2025), D(1, 15), 10, 1000), (D(2, 2), D(2, 3), 10, None), (D(1, 1), D(1, 1, y=2027), 10, 3)]
-    for _ in range(160):
-        start = D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))
-        cases.append((start, start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
-            rng.choice((1, 5, 10, 100)), rng.choice((None, 1, 2, 3, 1000))))
-    bands: set[str] = set(); reasons: set[str] = set(); cnt = dict.fromkeys(("truncated", "unattributed", "writeoffs", "negative_econ", "share_none", "prior_move"), 0)
-    for start, end, life, limit in cases:
-        expected = model(start, end, life, limit)
-        assert dp.depot_profitability_report(store, start, end, life_years=life, limit=limit) == expected
-        bands.update(e["band"] for e in expected["depots"]); reasons.update(x for e in expected["depots"] for x in e["reasons"])
-        cnt["truncated"] += expected["truncated"]; cnt["unattributed"] += any(e["depot_code"] == "unattributed" for e in expected["depots"])
-        cnt["writeoffs"] += "writeoffs_present" in expected["flags"]; cnt["negative_econ"] += any(e["economic_profit_cents"] < 0 for e in expected["depots"])
-        cnt["share_none"] += any(e["share_of_net_revenue_percent"] is None for e in expected["depots"]); cnt["prior_move"] += expected["totals"]["prior_net_revenue_cents"] != 0
-    assert audit_count(store) == before; assert {"strong", "healthy", "thin", "loss_making", "no_revenue"} <= bands, bands
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260214)
+        cases = [(D(2, 1), D(3, 1), 10, None), (D(3, 1), D(3, 29), 5, 2), (D(1, 1), D(4, 1), 1, None), (D(4, 1), D(5, 20), 100, 1),
+            (D(6, 1), D(6, 8), 10, None), (D(12, 15, y=2025), D(1, 15), 10, 1000), (D(2, 2), D(2, 3), 10, None), (D(1, 1), D(1, 1, y=2027), 10, 3)]
+        for _ in range(160):
+            start = D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))
+            cases.append((start, start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
+                rng.choice((1, 5, 10, 100)), rng.choice((None, 1, 2, 3, 1000))))
+        bands: set[str] = set(); reasons: set[str] = set(); cnt = dict.fromkeys(("truncated", "unattributed", "writeoffs", "negative_econ", "share_none", "prior_move"), 0)
+        for start, end, life, limit in cases:
+            expected = model(start, end, life, limit)
+            assert dp.depot_profitability_report(store, start, end, life_years=life, limit=limit) == expected
+            bands.update(e["band"] for e in expected["depots"]); reasons.update(x for e in expected["depots"] for x in e["reasons"])
+            cnt["truncated"] += expected["truncated"]; cnt["unattributed"] += any(e["depot_code"] == "unattributed" for e in expected["depots"])
+            cnt["writeoffs"] += "writeoffs_present" in expected["flags"]; cnt["negative_econ"] += any(e["economic_profit_cents"] < 0 for e in expected["depots"])
+            cnt["share_none"] += any(e["share_of_net_revenue_percent"] is None for e in expected["depots"]); cnt["prior_move"] += expected["totals"]["prior_net_revenue_cents"] != 0
+    assert {"strong", "healthy", "thin", "loss_making", "no_revenue"} <= bands, bands
     assert {"inactive_depot", "capital_without_revenue", "economic_loss", "maintenance_heavy", "credits_heavy",
         "wear_exceeds_gross_profit", "low_utilization", "writeoffs_present"} <= reasons, reasons; assert all(v >= 3 for v in cnt.values()), cnt
 def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
@@ -204,9 +203,11 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     for code, error, err_code in (("NOWHERE", NotFoundError, "depot_not_found"), ("north", NotFoundError, "depot_not_found"), ("", ValidationError, "blank"),
             ("x" * 65, ValidationError, "bad_code"), ("bad code!", ValidationError, "bad_code"), (10**5000, ValidationError, "bad_code"), (None, ValidationError, "bad_code")):
         with raises_code(error, err_code): dp.depot_profitability(store, code, start, end)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_time"): dp.depot_profitability_report(store, "junk", end, life_years=0, limit=0)  # precedence
-    with raises_code(ValidationError, "bad_time"): dp.depot_profitability_report(store, start, "junk", life_years=0)
-    with raises_code(ValidationError, "bad_window"): dp.depot_profitability_report(store, end, start, life_years=0)
+    assert_validation_refusals(
+        ("bad_time", lambda: dp.depot_profitability_report(store, "junk", end, life_years=0, limit=0)),
+        ("bad_time", lambda: dp.depot_profitability_report(store, start, "junk", life_years=0)),
+        ("bad_window", lambda: dp.depot_profitability_report(store, end, start, life_years=0)),
+    )
     with raises_code(ValidationError, "bad_int") as caught: dp.depot_profitability_report(store, start, end, life_years=0, limit=0)
     assert "life_years" in str(caught.value)  # life judged before limit
     with raises_code(ValidationError, "bad_window"): dp.depot_profitability_report(store, datetime(1, 1, 10, tzinfo=UTC), datetime(1, 2, 9, tzinfo=UTC))  # prior before year 1
@@ -218,26 +219,13 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz()))
     for bad in bad_instants:
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: dp.depot_profitability_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); cli_ok(db, capsys, "depot", "add", "--code", "EAST", "--name", "East depot")
-    cli_ok(db, capsys, "asset", "add", "--code", "GEN-1", "--name", "Generator", "--category", "TOOLS", "--depot", "EAST",
-        "--daily-rate", "100.00", "--deposit", "500.00", "--replacement", "9000.00")
-    opened = Store.open(db)
-    with opened.transaction():  # direct-inserted cross-depot hire, maintenance, write-off
-        ex = opened.connection.execute
-        for rid, out, due, amount in ((1, D(1, 10), D(1, 12), 10000), (2, D(2, 10), D(2, 13), 30001), (3, D(2, 15), D(2, 16), -2000)):
-            ex("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, 1, ?, ?, 'fulfilled', 0, 0, ?)",
-                (rid, stamp(out), stamp(due), stamp(out)))
-            for asset in ((1,) if rid == 1 else (1, 2) if rid == 2 else (2,)):
-                ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, asset))
-            ex("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 'returned', 0, ?)",
-                (rid, rid, stamp(out), stamp(due), stamp(due), stamp(out)))
-            ex("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)", (rid, amount, stamp(out)))
+            with raises_code(ValidationError, "bad_time", short=True) as caught: dp.depot_profitability_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    def extra(ex):  # direct-inserted maintenance and write-off
         ex("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (1, 'service', ?, ?, 'done', 4000, ?)",
             (stamp(D(2, 5)), stamp(D(2, 6)), stamp(D(2, 5))))
         ex("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at) VALUES (1, 2, 'writeoff', 2500, ?)", (stamp(D(2, 20)),))
+    opened = seed_depot_cli_hires(db, capsys, extra)
     expected = dp.depot_profitability_report(opened, D(2, 1), D(3, 1)); opened.close(); args = ("report", "depot-profitability", "--from", stamp(D(2, 1)), "--to", stamp(D(3, 1)))
     code, payload = run_cli_json(db, capsys, *args); assert (code, payload) == (0, expected); assert payload["flags"] == ["writeoffs_present"] and payload["totals"]["writeoff_cents"] == 2500
     code, payload = run_cli_json(db, capsys, "report", "depot-profitability-rows", "--from", "2026-02-01T11:00:00+02:00", "--to", stamp(D(3, 1)), "--limit", "1")

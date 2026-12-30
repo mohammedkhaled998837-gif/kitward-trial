@@ -45,11 +45,7 @@ def cohort_rows(
         members.setdefault(cohort, set()).add(code)
         retained, count, spend = cells.get((cohort, month - cohort), (set(), 0, 0))
         retained.add(code)
-        cells[(cohort, month - cohort)] = (
-            retained,
-            count + 1,
-            spend + int(rental["spend_cents"]),
-        )
+        cells[(cohort, month - cohort)] = (retained, count + 1, spend + int(rental["spend_cents"]))
 
     current = month_index(moment)
     rows: list[dict[str, Any]] = []

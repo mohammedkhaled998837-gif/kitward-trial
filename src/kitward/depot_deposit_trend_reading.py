@@ -12,13 +12,14 @@ from typing import Any
 
 from kitward.asset_revenue_trend import _change_percent, _rounded
 from kitward.scoped_trend_support import (
+    deposit_reasons,
     money_decorate_fn,
-    money_reasons,
     money_series_fit,
     peak_trough_months,
 )
+from kitward.trend_support import MONEY_DIRECTIONS, trailing_streak
 
-DIRECTIONS = ("growing", "stable", "declining", "insufficient_data")
+DIRECTIONS = MONEY_DIRECTIONS
 
 
 def trend(months: list[dict[str, Any]]) -> dict[str, Any]:  # slope/direction/momentum
@@ -32,14 +33,6 @@ def trend(months: list[dict[str, Any]]) -> dict[str, Any]:  # slope/direction/mo
     variance = sum((Fraction(net) - mean) ** 2 for net in nets) / count
     volatility = round(math.sqrt(float(variance)), 2)
     peak, trough = peak_trough_months(months, active, "net_movement_cents")
-
-    def streak(rising: bool) -> int:
-        total = 0
-        for index in range(count - 1, 0, -1):
-            if nets[index] == nets[index - 1] or (nets[index] > nets[index - 1]) != rising:
-                break
-            total += 1
-        return total
 
     return dict(
         active_month_count=len(active),
@@ -64,8 +57,8 @@ def trend(months: list[dict[str, Any]]) -> dict[str, Any]:  # slope/direction/mo
         peak_net_movement_cents=None if peak is None else int(peak["net_movement_cents"]),
         trough_month=None if trough is None else trough["month"],
         trough_net_movement_cents=None if trough is None else int(trough["net_movement_cents"]),
-        growth_streak_months=streak(True),
-        decline_streak_months=streak(False),
+        growth_streak_months=trailing_streak(nets, True),
+        decline_streak_months=trailing_streak(nets, False),
     )
 
 
@@ -78,15 +71,8 @@ decorate = money_decorate_fn(
 
 
 def reasons(entry: Mapping[str, Any]) -> list[str]:  # deterministic, fixed order
-    taken, refunded = int(entry["taken_cents"]), int(entry["refunded_cents"])
     active = bool(entry["deposit_count"] or entry["refund_count"])
-    return money_reasons(
+    return deposit_reasons(
         entry,
-        ("custody_growing", "custody_shrinking", None, "no_deposits"),
-        (refunded > taken and refunded > 0, "refunds_exceed_taken"),
-        (taken > 0 and refunded * 2 > taken, "refund_heavy"),
-        (taken > 0 and not refunded, "zero_refunds"),
         (not entry["active"] and active, "inactive_depot_deposits"),
-        empty_check=(not active, "no_deposits"),
-        active=active,
     )

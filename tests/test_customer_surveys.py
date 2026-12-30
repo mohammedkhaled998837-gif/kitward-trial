@@ -2,57 +2,29 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
     insert_category,
     insert_depot,
-    insert_reservation,
     raises_code,
     seed_fleet,
+    unchanged,
 )
+from conftest import photo_rental_row as make_rental
 from kitward import customer_surveys
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 RETURNED = "2026-02-04T09:00:00Z"
 AT = datetime(2026, 2, 5, 9, 0, tzinfo=UTC)
-
-
-def make_rental(
-    store: Store,
-    customer_id: int,
-    asset_ids: list[int],
-    *,
-    status: str = "returned",
-    returned_at: str | None = RETURNED,
-) -> int:
-    reservation_id = insert_reservation(
-        store,
-        customer_id,
-        [(asset_id, 10_000) for asset_id in asset_ids],
-        starts_at="2026-02-02T09:00:00Z",
-        ends_at="2026-02-04T09:00:00Z",
-        quoted_cents=20_000,
-    )
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-        "'2026-02-04T09:00:00Z', ?, ?, '2026-02-02T09:00:00Z')",
-        (reservation_id, returned_at, status),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 @pytest.fixture()
@@ -184,10 +156,10 @@ def test_low_score_followups(world: dict[str, Any]) -> None:
     assert followups[0]["depot_codes"] == ["SOUTH"]
     wider = customer_surveys.low_score_followups(store, threshold=3)
     assert [f["score"] for f in wider["followups"]] == [2, 3, 1]
-    with raises_code(ValidationError, "bad_int"):
-        customer_surveys.low_score_followups(store, threshold=0)
-    with raises_code(ValidationError, "bad_int"):
-        customer_surveys.low_score_followups(store, threshold=6)
+    assert_validation_refusals(
+        ("bad_int", lambda: customer_surveys.low_score_followups(store, threshold=0)),
+        ("bad_int", lambda: customer_surveys.low_score_followups(store, threshold=6)),
+    )
 
 
 def test_list_surveys_filters(world: dict[str, Any]) -> None:
@@ -206,56 +178,62 @@ def test_list_surveys_filters(world: dict[str, Any]) -> None:
 def test_record_refusals_write_nothing(world: dict[str, Any]) -> None:
     store = world["store"]
     rentals = world["rentals"]
-    before = audit_count(store)
-    with raises_code(StateError, "rental_not_returned"):
-        customer_surveys.record_survey(store, "tester", rentals["still_out"], 5, at=AT)
-    with raises_code(ConflictError, "duplicate_survey"):
-        customer_surveys.record_survey(store, "tester", rentals["north_five"], 1, at=AT)
-    with raises_code(NotFoundError, "rental_not_found"):
-        customer_surveys.record_survey(store, "tester", 9999, 5, at=AT)
-    with raises_code(ValidationError, "bad_time"):
-        customer_surveys.record_survey(
-            store,
-            "tester",
-            rentals["unsurveyed"],
-            5,
-            at=datetime(2026, 2, 4, 8, 59, 59, tzinfo=UTC),
-        )
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        with raises_code(StateError, "rental_not_returned"):
+            customer_surveys.record_survey(store, "tester", rentals["still_out"], 5, at=AT)
+        with raises_code(ConflictError, "duplicate_survey"):
+            customer_surveys.record_survey(store, "tester", rentals["north_five"], 1, at=AT)
+        with raises_code(NotFoundError, "rental_not_found"):
+            customer_surveys.record_survey(store, "tester", 9999, 5, at=AT)
+        with raises_code(ValidationError, "bad_time"):
+            customer_surveys.record_survey(
+                store,
+                "tester",
+                rentals["unsurveyed"],
+                5,
+                at=datetime(2026, 2, 4, 8, 59, 59, tzinfo=UTC),
+            )
 
 
 @pytest.mark.parametrize("score", [0, 6, -1, True, 4.5, "5"])
 def test_bad_scores_refused(world: dict[str, Any], score: Any) -> None:
     store = world["store"]
-    before = audit_count(store)
-    with raises_code(ValidationError, "bad_int"):
+    with unchanged(store, audit_count), raises_code(ValidationError, "bad_int"):
         customer_surveys.record_survey(
             store, "tester", world["rentals"]["unsurveyed"], score, at=AT
         )
-    assert audit_count(store) == before
 
 
 def test_bad_inputs_refused(world: dict[str, Any]) -> None:
     store = world["store"]
     rental_id = world["rentals"]["unsurveyed"]
-    before = audit_count(store)
-    with raises_code(ValidationError, "blank"):
-        customer_surveys.record_survey(store, "  ", rental_id, 5, at=AT)
-    with raises_code(ValidationError, "bad_int"):
-        customer_surveys.record_survey(store, "tester", 10**30, 5, at=AT)
-    with raises_code(ValidationError, "too_long"):
-        customer_surveys.record_survey(store, "tester", rental_id, 5, "x" * 1001, at=AT)
-    with raises_code(ValidationError, "bad_time"):
-        customer_surveys.record_survey(
-            store,
-            "tester",
-            rental_id,
-            5,
-            at=datetime(2026, 2, 5, 9, 0, 0, 500000, tzinfo=UTC),
+    with unchanged(store, audit_count):
+        assert_validation_refusals(
+            ("blank", lambda: customer_surveys.record_survey(store, " ", rental_id, 5, at=AT)),
+            ("bad_int", lambda: customer_surveys.record_survey(store, "tester", 10**30, 5, at=AT)),
+            (
+                "too_long",
+                lambda: customer_surveys.record_survey(
+                    store, "tester", rental_id, 5, "x" * 1001, at=AT
+                ),
+            ),
+            (
+                "bad_time",
+                lambda: customer_surveys.record_survey(
+                    store,
+                    "tester",
+                    rental_id,
+                    5,
+                    at=datetime(2026, 2, 5, 9, 0, 0, 500000, tzinfo=UTC),
+                ),
+            ),
+            (
+                "bad_time",
+                lambda: customer_surveys.record_survey(
+                    store, "tester", rental_id, 5, at=datetime(2026, 2, 5, 9, 0)
+                ),
+            ),
         )
-    with raises_code(ValidationError, "bad_time"):
-        customer_surveys.record_survey(store, "tester", rental_id, 5, at=datetime(2026, 2, 5, 9, 0))
-    assert audit_count(store) == before
 
 
 def test_corrupt_and_orphan_markers_counted_not_averaged(world: dict[str, Any]) -> None:
@@ -284,11 +262,10 @@ def test_corrupt_and_orphan_markers_counted_not_averaged(world: dict[str, Any]) 
 
 def test_reads_write_nothing(world: dict[str, Any]) -> None:
     store = world["store"]
-    before = audit_count(store)
-    customer_surveys.survey_summary(store)
-    customer_surveys.list_surveys(store)
-    customer_surveys.low_score_followups(store)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        customer_surveys.survey_summary(store)
+        customer_surveys.list_surveys(store)
+        customer_surveys.low_score_followups(store)
 
 
 def test_empty_store_summary(store: Store) -> None:

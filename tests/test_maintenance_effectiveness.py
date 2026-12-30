@@ -1,10 +1,24 @@
 """Maintenance effectiveness: exact planned share, fix and repeat rates."""
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
-from conftest import audit_count, insert_asset, insert_category, insert_depot, raises_code
+from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_category,
+    insert_depot,
+    insert_depots,
+    order_row,
+    raises_code,
+    service_plan_row,
+    unchanged,
+)
 from kitward.errors import NotFoundError, ValidationError
 from kitward.maintenance_effectiveness import (
     asset_maintenance_effectiveness,
@@ -17,29 +31,20 @@ START = "2026-01-01T00:00:00Z"
 END = "2026-04-01T00:00:00Z"  # 90 days
 
 
-def _order(
-    store: Store, asset_id: int, kind: str, starts: str, ends: str, status: str, cost: int
-) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, '2025-12-01T00:00:00Z')",
-        (asset_id, kind, starts, ends, status, cost),
-    )
+_order = partial(order_row, created_at="2025-12-01T00:00:00Z")
 
 
-def _plan(store: Store, asset_id: int, name: str, *, active: int = 1) -> None:
-    store.connection.execute(
-        "INSERT INTO service_plans(asset_id, name, interval_days, last_done_at, active, "
-        "created_at) VALUES (?, ?, 90, '2025-12-01T00:00:00Z', ?, '2025-12-01T00:00:00Z')",
-        (asset_id, name, active),
-    )
+_plan = partial(
+    service_plan_row,
+    interval_days=90,
+    last_done_at="2025-12-01T00:00:00Z",
+    created_at="2025-12-01T00:00:00Z",
+)
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, tool)
     insert_asset(store, "IDLE-1", south, power)
@@ -93,9 +98,8 @@ def _by_code(report: dict) -> dict:
 
 def test_exact_effectiveness_ranking_and_bands(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = maintenance_effectiveness_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = maintenance_effectiveness_report(store, START, END)
     assert report["asset_count"] == 3
     assert report["excluded_not_in_service"] == 1
     assert report["repeat_window_days"] == 30
@@ -267,43 +271,35 @@ def test_empty_store_and_validation(store: Store) -> None:
     assert report["totals"]["effectiveness_score"] is None
     assert [row["month"] for row in report["by_month"]] == ["2026-01", "2026-02", "2026-03"]
 
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_effectiveness_report(store, END, START)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_effectiveness_report(store, "2026-01-01T00:00:00.5Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_effectiveness_report(store, datetime(2026, 1, 1), END)
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_effectiveness_report(store, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_effectiveness_report(store, START, END, repeat_window_days=0)
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_effectiveness_report(store, START, END, repeat_window_days=True)
-
-
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
+    assert_validation_refusals(
+        ("bad_window", lambda: maintenance_effectiveness_report(store, END, START)),
+        (
+            "bad_time",
+            lambda: maintenance_effectiveness_report(store, "2026-01-01T00:00:00.5Z", END),
+        ),
+        ("bad_time", lambda: maintenance_effectiveness_report(store, datetime(2026, 1, 1), END)),
+        ("bad_int", lambda: maintenance_effectiveness_report(store, START, END, limit=10**5000)),
+        (
+            "bad_int",
+            lambda: maintenance_effectiveness_report(store, START, END, repeat_window_days=0),
+        ),
+        (
+            "bad_int",
+            lambda: maintenance_effectiveness_report(store, START, END, repeat_window_days=True),
+        ),
+    )
 
 
 def test_offset_equivalence_and_offset_less_refused(store: Store) -> None:
     _seed(store)
     plus_two = timezone(timedelta(hours=2))
     shifted = maintenance_effectiveness_report(
-        store,
-        datetime(2026, 1, 1, 2, tzinfo=plus_two),
-        datetime(2026, 4, 1, 2, tzinfo=plus_two),
+        store, datetime(2026, 1, 1, 2, tzinfo=plus_two), datetime(2026, 4, 1, 2, tzinfo=plus_two)
     )
     assert shifted["totals"]["orders"] == 6
     assert shifted["starts_at"] == START
     with raises_code(ValidationError, "bad_time"):
-        maintenance_effectiveness_report(store, datetime(2026, 1, 1, tzinfo=_OffsetLess()), END)
+        maintenance_effectiveness_report(store, datetime(2026, 1, 1, tzinfo=OffsetlessTz()), END)
 
 
 @pytest.mark.parametrize("repeat_days", [1, 365])

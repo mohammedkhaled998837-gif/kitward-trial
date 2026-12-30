@@ -79,10 +79,7 @@ def _checked_series_shape(
 
 
 def series_preview(
-    first_start: datetime,
-    duration_hours: int,
-    occurrences: int,
-    interval_days: int = 7,
+    first_start: datetime, duration_hours: int, occurrences: int, interval_days: int = 7
 ) -> list[tuple[datetime, datetime]]:
     """The windows a series would occupy, without touching the database.
 

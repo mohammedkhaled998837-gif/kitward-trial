@@ -13,15 +13,15 @@ import re
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 
-from kitward.errors import ValidationError
+from kitward.kit_utilization_support import instant as instant
 from kitward.kit_utilization_support import intersect as intersect
 from kitward.kit_utilization_support import merge as merge
 from kitward.kit_utilization_support import present as present
 from kitward.kit_utilization_support import seconds as seconds
-from kitward.timeparse import parse_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import rounded as rounded
-
-Instant = datetime | str
+from kitward.trend_support import slope_values
+from kitward.validation import bounded_whole
 
 UTC = timezone.utc
 WEEK = timedelta(days=7)
@@ -30,43 +30,19 @@ UNRENTABLE = ("retired", "lost")
 FRACTIONAL = re.compile(r"[Tt ]\d{2}:\d{2}:\d{2}\.\d+")
 
 
-def instant(value: Instant, *, field: str) -> datetime:
-    if isinstance(value, str):
-        if FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return parse_instant(value, field=field)
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValidationError(
-                f"{field} needs an explicit offset, for example 2026-02-02T09:00:00Z",
-                code="bad_time",
-            )
-        if value.microsecond:
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return value.astimezone(UTC)
-    raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
-
-
 def checked_int(value: int, *, field: str, minimum: int, maximum: int) -> int:
     # Never render the value: absurd digit counts must refuse typed.
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(f"{field} must be a whole number", code="bad_int")
-    if value < minimum or value > maximum:
-        raise ValidationError(f"{field} must be from {minimum} to {maximum}", code="bad_int")
-    return value
+    return bounded_whole(
+        value,
+        field=field,
+        minimum=minimum,
+        maximum=maximum,
+        range_message=f"{field} must be from {minimum} to {maximum}",
+    )
 
 
 def slope(series: list[Fraction]) -> Fraction | None:
-    count = len(series)
-    if count < 2:
-        return None
-    mean_x = Fraction(count - 1, 2)
-    mean_y = sum(series, Fraction(0)) / count
-    numerator = sum(
-        ((Fraction(i) - mean_x) * (v - mean_y) for i, v in enumerate(series)), Fraction(0)
-    )
-    denominator = sum(((Fraction(i) - mean_x) ** 2 for i in range(count)), Fraction(0))
-    return numerator / denominator
+    return slope_values(series) if len(series) >= 2 else None
 
 
 def direction(delta: Fraction | None) -> str | None:

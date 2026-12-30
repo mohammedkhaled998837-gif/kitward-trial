@@ -35,33 +35,19 @@ from datetime import datetime
 from typing import Any
 
 from kitward.kit_revenue_trend_cohort import load as _load
-from kitward.kit_revenue_trend_reading import (
-    CHARGE_KINDS as _CHARGE_KINDS,
-)
-from kitward.kit_revenue_trend_reading import (
-    MonthAccumulator as _MonthAccumulator,
-)
-from kitward.kit_revenue_trend_reading import (
-    month_row as _month_row,
-)
-from kitward.kit_revenue_trend_reading import (
-    month_segments as _month_segments,
-)
-from kitward.kit_revenue_trend_reading import (
-    percent as _percent,
-)
-from kitward.kit_revenue_trend_reading import (
-    trend as _trend,
-)
-from kitward.kit_revenue_trend_reading import (
-    walk as _walk,
-)
+from kitward.kit_revenue_trend_reading import CHARGE_KINDS as _CHARGE_KINDS
+from kitward.kit_revenue_trend_reading import MonthAccumulator as _MonthAccumulator
+from kitward.kit_revenue_trend_reading import month_row as _month_row
+from kitward.kit_revenue_trend_reading import month_segments as _month_segments
+from kitward.kit_revenue_trend_reading import percent as _percent
+from kitward.kit_revenue_trend_reading import trend as _trend
+from kitward.kit_revenue_trend_reading import walk as _walk
 from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import checked_window as _checked_window
 from kitward.trend_support import moment as _moment
 
@@ -72,19 +58,15 @@ __all__ = ["Instant", "kit_revenue_trend", "kit_revenue_trend_report", "kit_reve
 _UNRENTABLE = ("retired", "lost")
 
 
-def kit_revenue_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("kit_code", "limit")
+def kit_revenue_trend_report(call: TrendCall) -> dict[str, Any]:
     """Ranked monthly kit revenue trend; read-only.
 
     Kits rank by net, then gross, then code; empty kits unranked
     last. ``limit`` caps the list only, ``kit_code`` narrows to one.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    kit_code, limit = call.kit_code, call.limit
     start, end, checked_limit = _checked_window(starts_at, ends_at, limit, moment_fn=_moment)
     start_text, end_text = format_instant(start), format_instant(end)
     segments = _month_segments(start, end)
@@ -158,18 +140,15 @@ def _kit_entry(
         ("mostly_partial", bool(count) and net - whole > whole and net > 0),
         ("silent_latest_month", bool(count and months and not months[-1]["charge_count"])),
     )
-    entry: dict[str, Any] = dict(
-        kit_code=kit["code"], kit_name=kit["name"], rank=None,
+    entry: dict[str, Any] = dict(kit_code=kit["code"], kit_name=kit["name"], rank=None,
         component_count=count, empty=count == 0,
         has_unrentable_component=any(c["status"] in _UNRENTABLE for c in components),
         gross_revenue_cents=gross, credits_cents=credits, net_revenue_cents=net,
         whole_kit_net_cents=whole, partial_net_cents=net - whole,
         whole_kit_share_percent=_percent(whole, net),
         charge_count=len(charge_ids), rental_count=len(rental_ids),
-        whole_kit_rentals=len(whole_rental_ids),
-        partial_rentals=len(rental_ids - whole_rental_ids),
-        flags=[name for name, applies in flag_checks if applies],
-        months=months, **trend,
+        whole_kit_rentals=len(whole_rental_ids), partial_rentals=len(rental_ids - whole_rental_ids),
+        flags=[name for name, applies in flag_checks if applies], months=months, **trend
     )  # fmt: skip
     entry.update(_month_sums(months, (f"{kind}_cents" for kind in _CHARGE_KINDS)))
     return entry
@@ -214,7 +193,7 @@ def _totals(entries: list[dict[str, Any]], fleet_months: list[dict[str, Any]]) -
         fleet_volatility_cents=trend["volatility_cents"],
         fleet_peak_month=trend["peak_month"],
         fleet_trough_month=trend["trough_month"],
-    )  # fmt: skip
+    )
     totals["whole_kit_share_percent"] = _percent(
         totals["whole_kit_net_cents"], totals["kit_attributed_net_cents"]
     )
@@ -229,7 +208,7 @@ _ROW_KEYS = (
     "net_cents", "whole_kit_net_cents", "partial_net_cents", "whole_kit_share_percent",
     "charge_count", "rental_count", "whole_kit_rentals", "partial_rentals",
     "cumulative_net_cents", "change_cents", "change_percent",
-    *(f"{kind}_cents" for kind in _CHARGE_KINDS),
+    *(f"{kind}_cents" for kind in _CHARGE_KINDS)
 )  # fmt: skip
 kit_revenue_trend_rows = _scoped_rows_fn(
     "kit",

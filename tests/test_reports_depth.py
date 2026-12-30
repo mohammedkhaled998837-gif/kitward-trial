@@ -5,11 +5,7 @@ import pytest
 from kitward.asset_reports import asset_roi
 from kitward.errors import NotFoundError, ValidationError
 from kitward.ledger_reports import customer_statement, receivables_aging
-from kitward.reports import (
-    customer_balances,
-    depot_profit,
-    revenue,
-)
+from kitward.reports import customer_balances, depot_profit, revenue
 from kitward.store import Store
 
 NOW = "2025-12-31T09:00:00Z"
@@ -123,12 +119,7 @@ def test_receivables_aging_buckets_and_allocation(store: Store) -> None:
     add_rental(store, 3, 1, [1], due_at="2026-03-01T00:00:00Z")  # 31d
     add_rental(store, 4, 1, [1], due_at="2026-01-30T00:00:00Z")  # 61d
     add_rental(
-        store,
-        5,
-        1,
-        [1],
-        checked_out_at="2025-12-27T08:00:00Z",
-        due_at="2025-12-31T00:00:00Z",
+        store, 5, 1, [1], checked_out_at="2025-12-27T08:00:00Z", due_at="2025-12-31T00:00:00Z"
     )  # 91d
     add_charge(store, 1, 1, "rental", 10000, "2026-03-30T00:00:00Z")
     add_charge(store, 2, 2, "rental", 5000, "2026-02-25T00:00:00Z")
@@ -245,16 +236,7 @@ def test_customer_statement_running_balance_and_custody(store: Store) -> None:
     add_payment(store, 2, 1, 1, "payment", 40000, "2026-01-02T01:00:00Z")
     add_payment(store, 3, 1, 1, "writeoff", 2332, "2026-01-03T01:00:00Z")
     add_payment(store, 4, 1, 1, "refund", 1000, "2026-01-03T02:00:00Z", "goodwill")
-    add_payment(
-        store,
-        5,
-        1,
-        1,
-        "refund",
-        5000,
-        "2026-01-04T00:00:00Z",
-        "deposit refund partial",
-    )
+    add_payment(store, 5, 1, 1, "refund", 5000, "2026-01-04T00:00:00Z", "deposit refund partial")
     add_payment(store, 6, 1, None, "payment", 500, "2026-01-05T00:00:00Z")
 
     statement = customer_statement(store, "ACME")
@@ -314,11 +296,7 @@ def test_customer_statement_running_balance_and_custody(store: Store) -> None:
     assert windowed["closing_balance_cents"] == 59167
 
     ended = customer_statement(store, "ACME", ends_at="2026-01-03T00:00:00Z")
-    assert [line["kind"] for line in ended["lines"]] == [
-        "deposit_held",
-        "rental",
-        "payment",
-    ]
+    assert [line["kind"] for line in ended["lines"]] == ["deposit_held", "rental", "payment"]
     assert ended["closing_balance_cents"] == 60000
     assert ended["closing_custody_held_cents"] == 50000
 
@@ -329,10 +307,7 @@ def test_customer_statement_running_balance_and_custody(store: Store) -> None:
         customer_statement(store, "NOPE")
     with pytest.raises(ValidationError):
         customer_statement(
-            store,
-            "ACME",
-            starts_at="2026-01-03T00:00:00Z",
-            ends_at="2026-01-03T00:00:00Z",
+            store, "ACME", starts_at="2026-01-03T00:00:00Z", ends_at="2026-01-03T00:00:00Z"
         )
 
 

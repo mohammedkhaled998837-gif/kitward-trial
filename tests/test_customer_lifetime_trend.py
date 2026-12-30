@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta
+from functools import partial
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import TREND_APR_END_TEXT as END
+from conftest import TREND_START_TEXT as START
+from conftest import (
+    assert_direction_counts,
+    assert_empty_trend,
+    assert_month_fields,
+    assert_trend_validation,
+    entry_codes,
+    raises_code,
+    read_only,
+    registered_customer_row,
+    trend_world,
+)
 from kitward.customer_lifetime_trend import (
     customer_lifetime_trend,
     lifetime_trend_report,
@@ -14,17 +27,9 @@ from kitward.customer_lifetime_trend import (
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
+from trend_seeders import assert_trend_limited
 
-START = "2026-01-01T00:00:00Z"
-END = "2026-04-01T00:00:00Z"
-
-
-def _customer(store: Store, code: str, *, registered_at: str = "2025-01-01T09:00:00Z") -> int:
-    customer_id = insert_customer(store, code)
-    store.connection.execute(
-        "UPDATE customers SET created_at = ? WHERE id = ?", (registered_at, customer_id)
-    )
-    return customer_id
+_customer = partial(registered_customer_row, registered_at="2025-01-01T09:00:00Z")
 
 
 def _rental(
@@ -120,16 +125,17 @@ def _seed(store: Store) -> None:
     _customer(store, "FUTURE-1", registered_at="2026-04-02T09:00:00Z")
 
 
+world = trend_world(_seed)
+
+
 def _by_code(report: dict) -> dict:
     return {row["customer_code"]: row for row in report["customers"]}
 
 
-def test_lifetime_trend_exact(store: Store) -> None:
-    _seed(store)
-    before = audit_count(store)
-    report = lifetime_trend_report(store, START, END)
-    assert audit_count(store) == before
-    assert [row["customer_code"] for row in report["customers"]] == [
+def test_lifetime_trend_exact(world: Store) -> None:
+    with read_only(world):
+        report = lifetime_trend_report(world, START, END)
+    assert entry_codes(report, "customers", "customer_code") == [
         "FADE-1",
         "GROW-1",
         "NEW-1",
@@ -150,21 +156,9 @@ def test_lifetime_trend_exact(store: Store) -> None:
         "rental_count": 1,
     }
     assert [month["increment_net_cents"] for month in grow["months"]] == [10000, 18000, 30000]
-    assert [month["cumulative_historical_value_cents"] for month in grow["months"]] == [
-        20000,
-        38000,
-        68000,
-    ]
-    assert [month["cumulative_cash_collected_cents"] for month in grow["months"]] == [
-        10000,
-        19000,
-        19000,
-    ]
-    assert [month["cumulative_balance_cents"] for month in grow["months"]] == [
-        10000,
-        19000,
-        46000,
-    ]
+    assert_month_fields(grow["months"], cumulative_historical_value_cents=[20000, 38000, 68000])
+    assert_month_fields(grow["months"], cumulative_cash_collected_cents=[10000, 19000, 19000])
+    assert [month["cumulative_balance_cents"] for month in grow["months"]] == [10000, 19000, 46000]
     assert grow["closing"]["historical_value_cents"] == 68000
     assert grow["closing"]["gross_cents"] == 70000
     assert grow["closing"]["deposit_cash_custody_cents"] == 3000
@@ -215,11 +209,7 @@ def test_lifetime_trend_exact(store: Store) -> None:
 
     fleet = report["fleet_months"]
     assert [month["increment_net_cents"] for month in fleet] == [30000, 33000, 35000]
-    assert [month["cumulative_historical_value_cents"] for month in fleet] == [
-        70000,
-        103000,
-        138000,
-    ]
+    assert_month_fields(fleet, cumulative_historical_value_cents=[70000, 103000, 138000])
     assert [month["rented_customer_count"] for month in fleet] == [3, 4, 4]
     assert [month["active_customer_count"] for month in fleet] == [3, 3, 2]
     assert [month["new_rented_customer_count"] for month in fleet] == [1, 1, 0]
@@ -244,12 +234,7 @@ def test_lifetime_trend_exact(store: Store) -> None:
     assert totals["closing_balance_cents"] == 80000
     assert totals["closing_deposit_cash_custody_cents"] == 3000
     assert totals["closing_rental_count"] == 10
-    assert totals["direction_counts"] == {
-        "improving": 2,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 2,
-    }
+    assert_direction_counts(totals, improving=2, stable=0, declining=1, insufficient_data=2)
     # Opening plus increments equals closing, per customer and fleet.
     for row in report["customers"]:
         increments = sum(month["increment_net_cents"] for month in row["months"])
@@ -259,19 +244,25 @@ def test_lifetime_trend_exact(store: Store) -> None:
         )
 
 
-def test_single_limit_and_rows(store: Store) -> None:
-    _seed(store)
-    single = customer_lifetime_trend(store, "GROW-1", START, END)
+def test_single_limit_and_rows(world: Store) -> None:
+    single = customer_lifetime_trend(world, "GROW-1", START, END)
     assert single["customer"]["rank"] == 2
     assert single["totals"]["closing_historical_value_cents"] == 138000
     assert len(single["fleet_months"]) == 3
 
-    limited = lifetime_trend_report(store, START, END, limit=2)
-    assert [row["customer_code"] for row in limited["customers"]] == ["FADE-1", "GROW-1"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["customer_count"] == 5
+    assert_trend_limited(
+        lifetime_trend_report,
+        world,
+        START,
+        END,
+        "customers",
+        "customer_code",
+        ["FADE-1", "GROW-1"],
+        limit=2,
+        totals={"customer_count": 5},
+    )
 
-    rows = lifetime_trend_rows(lifetime_trend_report(store, START, END))
+    rows = lifetime_trend_rows(lifetime_trend_report(world, START, END))
     assert len(rows) == 15
     grow_march = [
         row for row in rows if row["customer_code"] == "GROW-1" and row["month"] == "2026-03"
@@ -282,14 +273,13 @@ def test_single_limit_and_rows(store: Store) -> None:
     with raises_code(ValidationError, "bad_report"):
         lifetime_trend_rows({"customers": [{"customer_code": "X-1"}]})
     with raises_code(NotFoundError, "customer_not_found"):
-        customer_lifetime_trend(store, "FUTURE-1", START, END)
+        customer_lifetime_trend(world, "FUTURE-1", START, END)
     with raises_code(NotFoundError, "customer_not_found"):
-        lifetime_trend_report(store, START, END, customer_code="NOPE-1")
+        lifetime_trend_report(world, START, END, customer_code="NOPE-1")
 
 
-def test_partial_month_and_offset_equivalence(store: Store) -> None:
-    _seed(store)
-    report = lifetime_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
+def test_partial_month_and_offset_equivalence(world: Store) -> None:
+    report = lifetime_trend_report(world, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
     assert [(month["month"], month["complete"]) for month in report["months"]] == [
         ("2026-01", False),
         ("2026-02", True),
@@ -299,58 +289,37 @@ def test_partial_month_and_offset_equivalence(store: Store) -> None:
     grow = _by_code(report)["GROW-1"]
     assert grow["opening"]["historical_value_cents"] == 20000
     assert [month["increment_net_cents"] for month in grow["months"]] == [0, 18000, 30000]
-    offset = lifetime_trend_report(store, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00")
+    offset = lifetime_trend_report(world, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00")
     assert offset["starts_at"] == START
     assert offset["totals"]["closing_historical_value_cents"] == 138000
 
 
 def test_empty_store(store: Store) -> None:
-    report = lifetime_trend_report(store, START, END)
-    assert report["customers"] == []
-    assert report["totals"]["closing_historical_value_cents"] == 0
-    assert report["totals"]["growth_percent"] is None
-    assert [month["cumulative_historical_value_cents"] for month in report["fleet_months"]] == [
-        0,
-        0,
-        0,
-    ]
+    report = assert_empty_trend(
+        lifetime_trend_report,
+        store,
+        START,
+        END,
+        "customers",
+        closing_historical_value_cents=0,
+        growth_percent=None,
+    )
+    assert_month_fields(report["fleet_months"], cumulative_historical_value_cents=[0, 0, 0])
     assert lifetime_trend_rows(report) == []
 
 
-def test_validation(store: Store) -> None:
-    _seed(store)
-    with raises_code(ValidationError, "bad_window"):
-        lifetime_trend_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        lifetime_trend_report(store, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        lifetime_trend_report(store, "2020-01-01T00:00:00Z", "2031-01-01T00:00:00Z")
-    with raises_code(ValidationError, "bad_time"):
-        lifetime_trend_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        lifetime_trend_report(store, datetime(2026, 1, 1), END)
-    offset_less = datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=2))).replace(
-        tzinfo=timezone.utc
+def test_validation(world: Store) -> None:
+    assert_trend_validation(
+        lifetime_trend_report, world, "2026-01-01T00:00:00Z", "2026-04-01T00:00:00Z"
     )
 
     # A tzinfo whose utcoffset() is None is naive in effect.
-    class _OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
 
-    with raises_code(ValidationError, "bad_time"):
-        lifetime_trend_report(store, offset_less.replace(tzinfo=_OffsetLess()), END)
-    for bad_limit in (0, -1, 1001, True):
-        with raises_code(ValidationError, "bad_int"):
-            lifetime_trend_report(store, START, END, limit=bad_limit)
     # Absurd digit counts are refused without rendering the value;
     # kept out of parametrize ids for the same reason.
-    with raises_code(ValidationError, "bad_int"):
-        lifetime_trend_report(store, START, END, limit=10**5000)
 
 
 @pytest.mark.parametrize("limit", [1, 5, 1000])
-def test_limit_bounds(store: Store, limit: int) -> None:
-    _seed(store)
-    report = lifetime_trend_report(store, START, END, limit=limit)
+def test_limit_bounds(world: Store, limit: int) -> None:
+    report = lifetime_trend_report(world, START, END, limit=limit)
     assert report["customer_count"] == min(limit, 5)

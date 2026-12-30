@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from conftest import assert_refusals, assert_validation_refusals, raises_code
 from kitward import customers, registry
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -77,12 +78,10 @@ def test_depot_rejects_bad_codes(store: Store, bad_code: str) -> None:
 
 
 def test_depot_rejects_blank_name_and_blank_actor(store: Store) -> None:
-    with pytest.raises(ValidationError) as blank_name:
-        registry.add_depot(store, ACTOR, "NORTH", "   ")
-    assert blank_name.value.code == "blank"
-    with pytest.raises(ValidationError) as blank_actor:
-        registry.add_depot(store, "  ", "NORTH", "North")
-    assert blank_actor.value.code == "blank"
+    assert_validation_refusals(
+        ("blank", lambda: registry.add_depot(store, ACTOR, "NORTH", "   ")),
+        ("blank", lambda: registry.add_depot(store, "  ", "NORTH", "North")),
+    )
     assert registry.list_depots(store, include_inactive=True) == []
     assert audit_rows(store) == []
 
@@ -130,13 +129,11 @@ def test_set_depot_active_same_state_is_noop_without_audit(store: Store) -> None
 
 
 def test_set_depot_active_missing_and_non_bool(store: Store) -> None:
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "depot_not_found"):
         registry.set_depot_active(store, ACTOR, "NOWHERE", False)
-    assert missing.value.code == "depot_not_found"
     registry.add_depot(store, ACTOR, "NORTH", "North")
-    with pytest.raises(ValidationError) as bad_bool:
+    with raises_code(ValidationError, "bad_bool"):
         registry.set_depot_active(store, ACTOR, "NORTH", 0)  # type: ignore[arg-type]
-    assert bad_bool.value.code == "bad_bool"
     assert registry.get_depot(store, "NORTH")["active"] == 1
 
 
@@ -152,18 +149,15 @@ def test_category_create_get_list_and_duplicate(store: Store) -> None:
     registry.add_category(store, ACTOR, "ACCESS", "Access equipment")
     assert [row["code"] for row in registry.list_categories(store)] == ["ACCESS", "POWER"]
     assert registry.get_category(store, "POWER") == created
-    with pytest.raises(ConflictError) as raised:
+    with raises_code(ConflictError, "duplicate_code"):
         registry.add_category(store, ACTOR, "POWER", "Again")
-    assert raised.value.code == "duplicate_code"
 
 
 def test_category_missing_and_blank_name(store: Store) -> None:
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "category_not_found"):
         registry.get_category(store, "POWER")
-    assert missing.value.code == "category_not_found"
-    with pytest.raises(ValidationError) as blank:
+    with raises_code(ValidationError, "blank"):
         registry.add_category(store, ACTOR, "POWER", "")
-    assert blank.value.code == "blank"
 
 
 # --------------------------------------------------------------------------
@@ -186,7 +180,7 @@ def test_customer_defaults_and_credit_limit(store: Store) -> None:
 
 def test_customer_rejects_negative_or_non_integer_credit(store: Store) -> None:
     for bad in (-1, True, 12.5):
-        with pytest.raises(ValidationError) as raised:
+        with raises_code(ValidationError, "bad_money"):
             customers.add_customer(
                 store,
                 ACTOR,
@@ -194,18 +188,15 @@ def test_customer_rejects_negative_or_non_integer_credit(store: Store) -> None:
                 "Acme",
                 credit_limit_cents=bad,  # type: ignore[arg-type]
             )
-        assert raised.value.code == "bad_money"
     assert customers.list_customers(store) == []
 
 
 def test_customer_duplicate_and_missing(store: Store) -> None:
     customers.add_customer(store, ACTOR, "ACME", "Acme")
-    with pytest.raises(ConflictError) as duplicate:
+    with raises_code(ConflictError, "duplicate_code"):
         customers.add_customer(store, ACTOR, "ACME", "Acme Two")
-    assert duplicate.value.code == "duplicate_code"
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "customer_not_found"):
         customers.get_customer(store, "GHOST")
-    assert missing.value.code == "customer_not_found"
 
 
 def test_customer_blocking_filters_list_and_audits(store: Store) -> None:
@@ -220,12 +211,7 @@ def test_customer_blocking_filters_list_and_audits(store: Store) -> None:
     unblocked = customers.set_customer_blocked(store, "credit-team", "ACME", False)
     assert unblocked["blocked"] == 0
     actions = [row["action"] for row in audit_rows(store)]
-    assert actions == [
-        "customer.create",
-        "customer.create",
-        "customer.block",
-        "customer.unblock",
-    ]
+    assert actions == ["customer.create", "customer.create", "customer.block", "customer.unblock"]
 
 
 def test_customer_block_same_state_is_noop(store: Store) -> None:
@@ -233,9 +219,8 @@ def test_customer_block_same_state_is_noop(store: Store) -> None:
     before = audit_rows(store)
     assert customers.set_customer_blocked(store, ACTOR, "ACME", False)["blocked"] == 0
     assert audit_rows(store) == before
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "customer_not_found"):
         customers.set_customer_blocked(store, ACTOR, "GHOST", True)
-    assert missing.value.code == "customer_not_found"
 
 
 # --------------------------------------------------------------------------
@@ -268,31 +253,27 @@ def test_asset_creation_with_service_interval(store: Store) -> None:
 
 def test_asset_requires_existing_category_and_depot(store: Store) -> None:
     registry.add_depot(store, ACTOR, "NORTH", "North")
-    with pytest.raises(NotFoundError) as no_category:
+    with raises_code(NotFoundError, "category_not_found"):
         make_asset(store, "DRILL-1")
-    assert no_category.value.code == "category_not_found"
     registry.add_category(store, ACTOR, "POWER", "Power")
-    with pytest.raises(NotFoundError) as no_depot:
+    with raises_code(NotFoundError, "depot_not_found"):
         make_asset(store, "DRILL-1", depot_code="NOWHERE")
-    assert no_depot.value.code == "depot_not_found"
     assert registry.list_assets(store) == []
 
 
 def test_asset_duplicate_code_conflicts(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "DRILL-1")
-    with pytest.raises(ConflictError) as raised:
+    with raises_code(ConflictError, "duplicate_code"):
         make_asset(store, "DRILL-1", name="Second drill")
-    assert raised.value.code == "duplicate_code"
     assert registry.get_asset(store, "DRILL-1")["name"] == "Asset DRILL-1"
 
 
 @pytest.mark.parametrize("field", ["daily_rate_cents", "deposit_cents", "replacement_cents"])
 def test_asset_rejects_negative_money(store: Store, field: str) -> None:
     seed_depot_and_category(store)
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_money"):
         make_asset(store, "DRILL-1", **{field: -100})
-    assert raised.value.code == "bad_money"
     assert registry.list_assets(store) == []
 
 
@@ -323,9 +304,8 @@ def test_asset_rejects_bad_numbers_and_names(
 
 
 def test_get_missing_asset(store: Store) -> None:
-    with pytest.raises(NotFoundError) as raised:
+    with raises_code(NotFoundError, "asset_not_found"):
         registry.get_asset(store, "GHOST-1")
-    assert raised.value.code == "asset_not_found"
 
 
 def test_list_assets_filters(store: Store) -> None:
@@ -357,12 +337,11 @@ def test_list_assets_filters(store: Store) -> None:
 
 def test_list_assets_unknown_filter_is_an_error(store: Store) -> None:
     seed_depot_and_category(store)
-    with pytest.raises(NotFoundError) as depot:
-        registry.list_assets(store, depot_code="NOWHERE")
-    assert depot.value.code == "depot_not_found"
-    with pytest.raises(NotFoundError) as category:
-        registry.list_assets(store, category_code="NOPE")
-    assert category.value.code == "category_not_found"
+    assert_refusals(
+        NotFoundError,
+        ("depot_not_found", lambda: registry.list_assets(store, depot_code="NOWHERE")),
+        ("category_not_found", lambda: registry.list_assets(store, category_code="NOPE")),
+    )
     with pytest.raises(ValidationError) as status:
         registry.list_assets(store, status="rented")
     assert status.value.code == "bad_choice"
@@ -427,12 +406,10 @@ def test_asset_forbidden_transitions(store: Store, start: str, target: str) -> N
 def test_asset_status_rejects_unknown_status_and_missing_asset(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "DRILL-1")
-    with pytest.raises(ValidationError) as bad_status:
+    with raises_code(ValidationError, "bad_choice"):
         registry.set_asset_status(store, ACTOR, "DRILL-1", "rented")
-    assert bad_status.value.code == "bad_choice"
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "asset_not_found"):
         registry.set_asset_status(store, ACTOR, "GHOST-1", "lost")
-    assert missing.value.code == "asset_not_found"
 
 
 def test_meter_advances_and_equal_reading_is_accepted(store: Store) -> None:
@@ -453,22 +430,18 @@ def test_meter_advances_and_equal_reading_is_accepted(store: Store) -> None:
 def test_meter_refuses_to_go_backwards(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "GEN-1", meter_hours=100)
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "meter_backwards", exit_status=2):
         registry.update_asset_meter(store, ACTOR, "GEN-1", 99)
-    assert raised.value.code == "meter_backwards"
-    assert raised.value.exit_status == 2
     assert registry.get_asset(store, "GEN-1")["meter_hours"] == 100
 
 
 def test_meter_rejects_negative_and_missing_asset(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "GEN-1")
-    with pytest.raises(ValidationError) as negative:
+    with raises_code(ValidationError, "bad_int"):
         registry.update_asset_meter(store, ACTOR, "GEN-1", -5)
-    assert negative.value.code == "bad_int"
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "asset_not_found"):
         registry.update_asset_meter(store, ACTOR, "GHOST-1", 10)
-    assert missing.value.code == "asset_not_found"
 
 
 # --------------------------------------------------------------------------
@@ -508,18 +481,14 @@ def test_single_asset_kit_and_list_kits(store: Store) -> None:
 def test_kit_rejects_empty_duplicate_and_malformed_items(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "DRILL-1")
-    with pytest.raises(ValidationError) as empty:
+    with raises_code(ValidationError, "empty_kit"):
         registry.create_kit(store, ACTOR, "KIT-1", "Kit", [])
-    assert empty.value.code == "empty_kit"
-    with pytest.raises(ValidationError) as duplicate:
+    with raises_code(ValidationError, "duplicate_asset"):
         registry.create_kit(store, ACTOR, "KIT-1", "Kit", ["DRILL-1", " DRILL-1 "])
-    assert duplicate.value.code == "duplicate_asset"
-    with pytest.raises(ValidationError) as malformed:
+    with raises_code(ValidationError, "bad_kit_items"):
         registry.create_kit(store, ACTOR, "KIT-1", "Kit", "DRILL-1")  # type: ignore[arg-type]
-    assert malformed.value.code == "bad_kit_items"
-    with pytest.raises(ValidationError) as bad_code:
+    with raises_code(ValidationError, "bad_code"):
         registry.create_kit(store, ACTOR, "KIT-1", "Kit", ["bad code"])
-    assert bad_code.value.code == "bad_code"
     assert registry.list_kits(store) == []
 
 
@@ -527,9 +496,8 @@ def test_kit_with_missing_asset_rolls_back(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "DRILL-1")
     audit_before = audit_rows(store)
-    with pytest.raises(NotFoundError) as raised:
+    with raises_code(NotFoundError, "asset_not_found"):
         registry.create_kit(store, ACTOR, "KIT-1", "Kit", ["DRILL-1", "GHOST-1"])
-    assert raised.value.code == "asset_not_found"
     assert registry.list_kits(store) == []
     assert store.fetch_all("SELECT * FROM kit_items") == []
     assert audit_rows(store) == audit_before
@@ -539,12 +507,10 @@ def test_kit_duplicate_code_and_missing_kit(store: Store) -> None:
     seed_depot_and_category(store)
     make_asset(store, "DRILL-1")
     registry.create_kit(store, ACTOR, "KIT-1", "Kit", ["DRILL-1"])
-    with pytest.raises(ConflictError) as duplicate:
+    with raises_code(ConflictError, "duplicate_code"):
         registry.create_kit(store, ACTOR, "KIT-1", "Kit again", ["DRILL-1"])
-    assert duplicate.value.code == "duplicate_code"
-    with pytest.raises(NotFoundError) as missing:
+    with raises_code(NotFoundError, "kit_not_found"):
         registry.get_kit(store, "KIT-9")
-    assert missing.value.code == "kit_not_found"
 
 
 # --------------------------------------------------------------------------

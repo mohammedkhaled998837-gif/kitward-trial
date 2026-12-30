@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from conftest import ensure_depot_category, insert_asset, insert_customer, insert_reservation
+from conftest import (
+    UTC,
+    ensure_depot_category,
+    insert_asset,
+    insert_customer,
+    insert_reservation,
+    raises_code,
+)
 from kitward import authorized_pickup, scan
 from kitward.errors import EnvironmentError_, ValidationError
 from kitward.maintenance import complete_maintenance, schedule_maintenance
@@ -24,7 +31,6 @@ from test_webui import (
     rows,
 )
 
-UTC = timezone.utc
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -37,9 +43,8 @@ def test_missing_instalment_payments_table_refuses_and_names_it(tmp_path: Path) 
     conn.commit()
     conn.close()
     # Before: the table was recreated empty and the plan read "paid 0".
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "db_schema") as caught:
         Store.open(path)
-    assert caught.value.code == "db_schema"
     assert "deposit_instalment_payments" in str(caught.value)
 
 
@@ -60,9 +65,8 @@ def test_maintenance_close_below_issued_parts_refused(store: Store, actor: str) 
     assert issue["total_cents"] == 15000  # parts issued: 150.00
     # Closing at --cost 0 (or anything under 150.00) must refuse.
     for bad in (0, 14999):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "cost_below_parts"):
             complete_maintenance(store, actor, int(order["id"]), cost_cents=bad)
-        assert caught.value.code == "cost_below_parts"
     done = complete_maintenance(store, actor, int(order["id"]), cost_cents=15000)
     assert done["cost_cents"] == 15000
 

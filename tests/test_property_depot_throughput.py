@@ -2,18 +2,15 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
+import random; from datetime import timedelta, timezone
+from fractions import Fraction; import pytest
+from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+    fraction_2dp_or_none as present, stamp,
+    md_h as D,
+    unchanged, percent_2dp as pct,
+)
 from kitward import depot_throughput as thr
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9, y=2026): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def present(fr):  # exact fraction presented half away from zero at 2dp
-    if fr is None: return None
-    s = fr * 100; whole = (2 * abs(s.numerator) + s.denominator) // (2 * s.denominator); return (-whole if s < 0 else whole) / 100
-def pct(part, whole): return present(Fraction(part * 100, whole)) if whole > 0 else None
 DEPOTS = [("NORTH", 1), ("SOUTH", 1), ("EAST", 0), ("WEST", 1), ("YARD", 1)]
 ASSETS = [("GEN-1", 0, "available"), ("GEN-2", 0, "available"), ("DRILL-1", 1, "available"), ("SAW-1", 1, "retired"), ("PUMP-1", 2, "maintenance"), ("MIX-1", 4, "lost")]
 RENT = [((0,), D(2, 2), D(2, 4), D(2, 5)), ((2,), D(2, 2), D(2, 3), D(2, 3)), ((1, 2), D(2, 3), D(2, 5), None), ((), D(2, 2), D(2, 3), D(2, 4)),  # lines, out, due, returned
@@ -141,27 +138,28 @@ def model(start, end, depot=None, limit=None):
         "window_days": present(Fraction(window, 86400)), "depots": ranked, "depot_count": len(DEPOTS),
         "rated_count": len(rated), "unrated_count": len(unrated), "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20260202)
-    fixed = [(D(1, 10), D(1, 12)), (D(2, 2), D(2, 3)), (D(2, 2), D(3, 10)), (D(4, 1), D(4, 3)),
-        (D(12, 30, y=2025), D(1, 5)), (D(2, 2), D(2, 2) + timedelta(seconds=800)), (D(2, 12), D(2, 13)), (D(6, 1), D(6, 8))]
-    cases = [(s, e, depot, limit) for (s, e), depot, limit in zip(fixed,
-        (None, "SOUTH", None, "WEST", None, None, "NORTH", None), (None, None, 2, None, 1000, None, None, 1), strict=True)]
-    for _ in range(160):
-        start = D(12, 28, y=2025) + timedelta(days=rng.randrange(160), hours=rng.choice((0, 1, 7, 23)))
-        cases.append((start, start + timedelta(days=rng.randrange(1, 70), hours=rng.choice((0, 3, 11))),
-            rng.choice((None, None, "NORTH", "EAST", "WEST", "YARD")), rng.choice((None, 1, 2, 3, 1000))))
-    bands: set[str] = set(); reasons: set[str] = set()
-    cnt = dict.fromkeys(("truncated", "filtered", "backlog", "no_fleet_movements", "attributed_above_distinct", "negative_duration"), 0)
-    for start, end, depot, limit in cases:
-        expected = model(start, end, depot, limit)
-        assert thr.throughput_report(store, start, end, depot_code=depot, limit=limit) == expected
-        bands.update(r["band"] for r in expected["depots"]); reasons.update(x for r in expected["depots"] for x in r["reasons"])
-        cnt["truncated"] += limit is not None and depot is None and limit < len(DEPOTS)
-        cnt["filtered"] += depot is not None; cnt["backlog"] += expected["totals"]["backlog_items"] > 0
-        cnt["no_fleet_movements"] += expected["totals"]["counter_movements"] == 0
-        cnt["attributed_above_distinct"] += expected["totals"]["checkouts"] > expected["totals"]["distinct_checkouts"]
-        cnt["negative_duration"] += (expected["totals"]["shortest_hire_days"] or 0) < 0
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260202)
+        fixed = [(D(1, 10), D(1, 12)), (D(2, 2), D(2, 3)), (D(2, 2), D(3, 10)), (D(4, 1), D(4, 3)),
+            (D(12, 30, y=2025), D(1, 5)), (D(2, 2), D(2, 2) + timedelta(seconds=800)), (D(2, 12), D(2, 13)), (D(6, 1), D(6, 8))]
+        cases = [(s, e, depot, limit) for (s, e), depot, limit in zip(fixed,
+            (None, "SOUTH", None, "WEST", None, None, "NORTH", None), (None, None, 2, None, 1000, None, None, 1), strict=True)]
+        for _ in range(160):
+            start = D(12, 28, y=2025) + timedelta(days=rng.randrange(160), hours=rng.choice((0, 1, 7, 23)))
+            cases.append((start, start + timedelta(days=rng.randrange(1, 70), hours=rng.choice((0, 3, 11))),
+                rng.choice((None, None, "NORTH", "EAST", "WEST", "YARD")), rng.choice((None, 1, 2, 3, 1000))))
+        bands: set[str] = set(); reasons: set[str] = set()
+        cnt = dict.fromkeys(("truncated", "filtered", "backlog", "no_fleet_movements", "attributed_above_distinct", "negative_duration"), 0)
+        for start, end, depot, limit in cases:
+            expected = model(start, end, depot, limit)
+            assert thr.throughput_report(store, start, end, depot_code=depot, limit=limit) == expected
+            bands.update(r["band"] for r in expected["depots"]); reasons.update(x for r in expected["depots"] for x in r["reasons"])
+            cnt["truncated"] += limit is not None and depot is None and limit < len(DEPOTS)
+            cnt["filtered"] += depot is not None; cnt["backlog"] += expected["totals"]["backlog_items"] > 0
+            cnt["no_fleet_movements"] += expected["totals"]["counter_movements"] == 0
+            cnt["attributed_above_distinct"] += expected["totals"]["checkouts"] > expected["totals"]["distinct_checkouts"]
+            cnt["negative_duration"] += (expected["totals"]["shortest_hire_days"] or 0) < 0
     assert {"busy", "steady", "quiet", "idle", "unrated"} <= bands, bands
     assert {"inactive", "no_assets", "no_movements", "net_inflow", "net_outflow", "backlog_present",
         "unrentable_assets", "throughput_above_fleet", "throughput_below_fleet"} <= reasons, reasons
@@ -188,9 +186,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             "starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": expected["window_seconds"],
             "window_days": expected["window_days"], "totals": expected["totals"], "depot": entry}
     # Precedence: limit, then instants, then window, then depot shape/existence.
-    with raises_code(ValidationError, "bad_int"): thr.throughput_report(store, end, start, depot_code="bad code!", limit=0)
-    with raises_code(ValidationError, "bad_time"): thr.throughput_report(store, "junk", end, depot_code="bad code!")
-    with raises_code(ValidationError, "bad_window"): thr.throughput_report(store, end, start, depot_code="NOWHERE")
+    assert_validation_refusals(
+        ("bad_int", lambda: thr.throughput_report(store, end, start, depot_code="bad code!", limit=0)),
+        ("bad_time", lambda: thr.throughput_report(store, "junk", end, depot_code="bad code!")),
+        ("bad_window", lambda: thr.throughput_report(store, end, start, depot_code="NOWHERE")),
+    )
     for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
         with raises_code(ValidationError, "bad_int"): thr.throughput_report(store, start, end, limit=bad_limit)  # type: ignore[arg-type]
     for args, error, code in ((("bad code!", end, start), ValidationError, "bad_code"),
@@ -203,10 +203,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         start.replace(tzinfo=OffsetlessTz()))
     for bad in bad_instants:
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: thr.throughput_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+            with raises_code(ValidationError, "bad_time", short=True): thr.throughput_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     cli_ok(db, capsys, "depot", "add", "--code", "EAST", "--name", "East depot")
     cli_ok(db, capsys, "asset", "add", "--code", "GEN-1", "--name", "Generator", "--category", "TOOLS",
         "--depot", "EAST", "--daily-rate", "100.00", "--deposit", "500.00", "--replacement", "9000.00")

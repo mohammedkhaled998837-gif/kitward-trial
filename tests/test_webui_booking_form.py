@@ -19,6 +19,7 @@ from test_webui import (
     add_registry,
     assert_ok,
     assert_refused,
+    assert_unreadable_customers,
     count,
     form_fields,
     import_customers,
@@ -129,11 +130,7 @@ def test_booking_clash_is_refused_with_reason_and_values_kept(tmp_path: Path) ->
     assert_ok(
         screen.post(
             "/booking",
-            {
-                "asset_codes": "DRILL-1",
-                "starts_on": "2027-02-01",
-                "ends_on": "2027-02-04",
-            },
+            {"asset_codes": "DRILL-1", "starts_on": "2027-02-01", "ends_on": "2027-02-04"},
         )
     )
     reply = assert_refused(
@@ -159,23 +156,13 @@ def test_booking_clash_is_refused_with_reason_and_values_kept(tmp_path: Path) ->
 def test_booking_without_asset_or_with_backwards_days(tmp_path: Path) -> None:
     screen = _screen_with_customer(tmp_path)
     reply = assert_refused(
-        screen.post(
-            "/booking",
-            {
-                "starts_on": "2027-02-01",
-                "ends_on": "2027-02-04",
-            },
-        )
+        screen.post("/booking", {"starts_on": "2027-02-01", "ends_on": "2027-02-04"})
     )
     assert "tick at least one asset" in reply.text
     reply = assert_refused(
         screen.post(
             "/booking",
-            {
-                "asset_codes": "DRILL-1",
-                "starts_on": "2027-02-04",
-                "ends_on": "2027-02-01",
-            },
+            {"asset_codes": "DRILL-1", "starts_on": "2027-02-04", "ends_on": "2027-02-01"},
         )
     )
     assert "return day must be after the start day" in reply.text
@@ -192,11 +179,7 @@ def test_booking_for_blocked_customer_is_refused(tmp_path: Path) -> None:
     reply = assert_refused(
         screen.post(
             "/booking",
-            {
-                "asset_codes": "DRILL-1",
-                "starts_on": "2027-02-01",
-                "ends_on": "2027-02-02",
-            },
+            {"asset_codes": "DRILL-1", "starts_on": "2027-02-01", "ends_on": "2027-02-02"},
         )
     )
     assert "blocked" in reply.text
@@ -211,13 +194,4 @@ def test_booking_form_waits_for_customer_and_asset(tmp_path: Path) -> None:
 
 
 def test_unreadable_register_is_not_an_empty_shop(tmp_path: Path) -> None:
-    screen = _screen_with_customer(tmp_path)
-    connection = sqlite3.connect(screen.db_path)
-    connection.execute("ALTER TABLE customers RENAME COLUMN code TO code_x")
-    connection.commit()
-    connection.close()
-    reply = screen.request("GET", "/")
-    assert reply.status == 500, reply
-    assert "could not be read" in reply.text
-    assert "not an empty shop" in reply.text
-    assert "No customers yet" not in reply.text
+    assert_unreadable_customers(_screen_with_customer(tmp_path), "code")

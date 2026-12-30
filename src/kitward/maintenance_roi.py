@@ -37,24 +37,30 @@ Depot/category are current register values.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import single_asset_entry
+from kitward.maintenance_effectiveness_scoring import checked_filters as _checked_filters
+from kitward.maintenance_effectiveness_scoring import checked_window as _checked_window
+from kitward.maintenance_effectiveness_scoring import rollup_by
 from kitward.maintenance_roi_cohort import load as _load
-from kitward.maintenance_roi_scoring import BANDS, MAX_WINDOW_DAYS, SECONDS_PER_DAY, Instant
+from kitward.maintenance_roi_scoring import (
+    BANDS,
+    Instant,
+)
 from kitward.maintenance_roi_scoring import absorb as _absorb
 from kitward.maintenance_roi_scoring import blank as _blank
 from kitward.maintenance_roi_scoring import checked_limit as _checked_limit
 from kitward.maintenance_roi_scoring import finish as _finish
-from kitward.maintenance_roi_scoring import instant as _instant
 from kitward.maintenance_roi_scoring import merged_seconds as _merged_seconds
 from kitward.maintenance_roi_scoring import rounded_cents as _rounded_cents
-from kitward.maintenance_roi_scoring import two_decimals as _two_decimals
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
-from kitward.validation import require_code
+from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import report_rows as _report_rows
+from kitward.trend_support import rounded as _two_decimals
 
 __all__ = [
     "BANDS",
@@ -65,32 +71,18 @@ __all__ = [
 ]
 
 
-def maintenance_roi_report(
-    store: Store, starts_at: Instant, ends_at: Instant, *,
-    depot_code: str | None = None, category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:  # fmt: skip
+@trend_report("depot_code", "category_code", "limit")
+def maintenance_roi_report(call: TrendCall) -> dict[str, Any]:
     """Maintenance ROI per asset, worst first. Read-only.
 
     ``limit`` caps returned rows after ranking; totals, rollups and
     months cover every selected asset. Unknown filters refuse.
     """
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
-    if end - start > timedelta(days=MAX_WINDOW_DAYS):
-        raise ValidationError(f"window must span at most {MAX_WINDOW_DAYS} days", code="bad_window")
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
+    start, end = _checked_window(starts_at, ends_at)
     limit = _checked_limit(limit)
-    depot_filter = category_filter = None
-    if depot_code is not None:
-        depot_filter = require_code(depot_code, field="depot_code")
-        if store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_filter,)) is None:
-            raise NotFoundError(f"no depot with code {depot_filter!r}", code="depot_not_found")
-    if category_code is not None:
-        category_filter = require_code(category_code, field="category_code")
-        found = store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_filter,))
-        if found is None:
-            raise NotFoundError(f"no category {category_filter!r}", code="category_not_found")
+    depot_filter, category_filter = _checked_filters(store, depot_code, category_code)
     start_text, end_text = format_instant(start), format_instant(end)
 
     cohort = _load(store, start, end, depot_filter, category_filter)
@@ -108,12 +100,17 @@ def maintenance_roi_report(
         bucket["lost_revenue_estimate_cents"] = _rounded_cents(
             Fraction(bucket["downtime_seconds"] * int(asset["daily_rate_cents"]), SECONDS_PER_DAY)
         )
-        entries.append({
-            "asset_code": asset["code"], "name": asset["name"],
-            "depot_code": asset["depot_code"], "category_code": asset["category_code"],
-            "status": asset["status"], "daily_rate_cents": asset["daily_rate_cents"],
-            **_finish(bucket),
-        })  # fmt: skip
+        entries.append(
+            {
+                "asset_code": asset["code"],
+                "name": asset["name"],
+                "depot_code": asset["depot_code"],
+                "category_code": asset["category_code"],
+                "status": asset["status"],
+                "daily_rate_cents": asset["daily_rate_cents"],
+                **_finish(bucket),
+            }
+        )
 
     def sort_key(entry: dict[str, Any]) -> tuple[Any, ...]:
         roi = entry["_roi"]
@@ -127,18 +124,9 @@ def maintenance_roi_report(
         del entry["_roi"]
 
     def rollup(key: str) -> list[dict[str, Any]]:
-        groups: dict[str, dict[str, Any]] = {}
-        counts: dict[str, int] = {}
-        for asset_id, bucket in figures.items():
-            name = str(asset_rows[asset_id][key])
-            _absorb(groups.setdefault(name, _blank()), bucket)
-            counts[name] = counts.get(name, 0) + 1
-        result = []
-        for name in sorted(groups):
-            finished = _finish(groups[name])
-            del finished["_roi"]
-            result.append({key: name, "asset_count": counts[name], **finished})
-        return result
+        return rollup_by(
+            figures, asset_rows, key, blank=_blank, absorb=_absorb, finish=_finish, drop="_roi"
+        )
 
     totals_bucket = _blank()
     for bucket in figures.values():
@@ -155,55 +143,67 @@ def maintenance_roi_report(
         month = month_buckets[key]
         net = month["revenue_cents"] - month["maintenance_cost_cents"]
         cost = month["maintenance_cost_cents"]
-        by_month.append({
-            "month": key, "maintenance_orders": month["orders"],
+        by_month.append({"month": key, "maintenance_orders": month["orders"],
             "maintenance_cost_cents": cost, "revenue_cents": month["revenue_cents"],
             "net_cents": net,
             "maintenance_roi_percent": _two_decimals(Fraction(net * 100, cost)) if cost else None,
         })  # fmt: skip
 
     return {
-        "starts_at": start_text, "ends_at": end_text,
+        "starts_at": start_text,
+        "ends_at": end_text,
         "window_seconds": int((end - start).total_seconds()),
-        "depot_code": depot_filter, "category_code": category_filter,
+        "depot_code": depot_filter,
+        "category_code": category_filter,
         "assets": entries[:limit] if limit is not None else entries,
-        "asset_count": len(entries), "truncated": limit is not None and len(entries) > limit,
+        "asset_count": len(entries),
+        "truncated": limit is not None and len(entries) > limit,
         "by_band": {band: sum(1 for e in entries if e["band"] == band) for band in BANDS},
-        "by_depot": rollup("depot_code"), "by_category": rollup("category_code"),
-        "by_kind": by_kind, "by_month": by_month, "totals": totals,
+        "by_depot": rollup("depot_code"),
+        "by_category": rollup("category_code"),
+        "by_kind": by_kind,
+        "by_month": by_month,
+        "totals": totals,
         "excluded_not_in_service": excluded,
-    }  # fmt: skip
+    }
 
 
 def asset_maintenance_roi(
     store: Store, asset_code: str, starts_at: Instant, ends_at: Instant
 ) -> dict[str, Any]:
     """One asset's ROI entry, keeping its fleet-wide rank."""
-    code = require_code(asset_code, field="asset_code")
-    report = maintenance_roi_report(store, starts_at, ends_at)
-    for entry in report["assets"]:
-        if entry["asset_code"] == code:
-            return {"starts_at": report["starts_at"], "ends_at": report["ends_at"], **entry}
-    exists = store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,))
-    if exists is None:
-        raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
-    raise ValidationError(
-        f"asset {code!r} was not in service before {report['ends_at']}", code="bad_time"
+    return single_asset_entry(
+        store,
+        asset_code,
+        lambda code: maintenance_roi_report(store, starts_at, ends_at),
+        ("starts_at", "ends_at"),
+        missing_template="asset {code} was not in service before {ends_at}",
     )
 
 
 def maintenance_roi_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat per-asset rows for CSV/table rendering."""
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list) or any(
-        not isinstance(entry, Mapping) or "asset_code" not in entry for entry in assets
-    ):
-        raise ValidationError("report is not a maintenance ROI report", code="bad_report")
-    keys = (
-        "rank", "asset_code", "depot_code", "category_code", "status",
-        "maintenance_orders", "maintenance_cost_cents", "preventive_cost_cents",
-        "corrective_cost_cents", "revenue_cents", "net_cents",
-        "maintenance_roi_percent", "band", "availability_percent", "downtime_days",
-        "lost_revenue_estimate_cents",
-    )  # fmt: skip
-    return [{key: entry[key] for key in keys} for entry in assets]
+    return _report_rows(
+        report,
+        "assets",
+        "report is not a maintenance ROI report",
+        ("asset_code",),
+        (
+            "rank",
+            "asset_code",
+            "depot_code",
+            "category_code",
+            "status",
+            "maintenance_orders",
+            "maintenance_cost_cents",
+            "preventive_cost_cents",
+            "corrective_cost_cents",
+            "revenue_cents",
+            "net_cents",
+            "maintenance_roi_percent",
+            "band",
+            "availability_percent",
+            "downtime_days",
+            "lost_revenue_estimate_cents",
+        ),
+    )

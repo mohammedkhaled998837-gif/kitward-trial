@@ -120,8 +120,7 @@ def load_log(store: Store, customer_code: str | None) -> tuple[list[dict[str, An
     customer filter: conversion is a fact about the log, not the filter.
     """
     rows = store.fetch_all(
-        "SELECT id, actor, detail FROM audit_log WHERE action = ? ORDER BY id",
-        (SENT_ACTION,),
+        "SELECT id, actor, detail FROM audit_log WHERE action = ? ORDER BY id", (SENT_ACTION,)
     )
     readable: list[dict[str, Any]] = []
     unreadable = 0
@@ -135,8 +134,7 @@ def load_log(store: Store, customer_code: str | None) -> tuple[list[dict[str, An
 
     lost: dict[int, dict[str, Any]] = {}
     for row in store.fetch_all(
-        "SELECT id, actor, detail FROM audit_log WHERE action = ? ORDER BY id",
-        (LOST_ACTION,),
+        "SELECT id, actor, detail FROM audit_log WHERE action = ? ORDER BY id", (LOST_ACTION,)
     ):
         detail = markers.parse_detail(row)
         quote_id = detail.get("quote_id") if detail is not None else None

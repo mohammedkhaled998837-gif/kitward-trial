@@ -37,20 +37,20 @@ from fractions import Fraction
 from typing import Any
 
 from kitward import price_elasticity
+from kitward.asset_report_support import RENTABLE as _RENTABLE
 from kitward.errors import NotFoundError, ValidationError
 from kitward.price_elasticity import _booked, _evaluation, _percent, _revenue_events, _rounded
 from kitward.price_optimization_entries import Row
 from kitward.price_optimization_entries import cents as _cents
 from kitward.price_optimization_entries import checked_int as _checked_int
 from kitward.price_optimization_entries import entry as _entry
-from kitward.price_optimization_entries import median as _median
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import median_fraction as _median
 from kitward.validation import require_code
 
-Instant = datetime | str
 Span = tuple[datetime, datetime]
-_RENTABLE = ("available", "maintenance")
 _ACTIONS = ("increase", "decrease", "hold", "set_rate", "insufficient_data")
 
 __all__ = ["Instant", "price_optimization_report", "price_optimization_rows"]
@@ -163,7 +163,9 @@ def price_optimization_report(
     medians: dict[str, Fraction] = {}
     for category in {str(a["category_code"]) for a in rentable}:
         peers = [a for a in rentable if a["category_code"] == category]
-        medians[category] = _median([Fraction(int(a["daily_rate_cents"])) for a in peers])
+        medians[category] = _median(
+            [Fraction(int(a["daily_rate_cents"])) for a in peers]
+        ) or Fraction(0)  # peers is never empty
     entries: list[Row] = []
     for asset in selected:
         code, category = str(asset["code"]), str(asset["category_code"])

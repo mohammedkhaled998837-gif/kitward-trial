@@ -13,12 +13,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_KINDS as KINDS
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import SplitAggregate as _SplitAggregate
 from kitward.trend_support import add_revenue_share as add_share
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 SUM_KEYS = (
     "gross_revenue_cents",
     "credits_cents",
@@ -34,7 +35,7 @@ blank_month = _blank_month_fn(SUM_KEYS, ("rental_count",))
 
 
 def aggregates(
-    store: Store, start_text: str, end_text: str, segments: list[dict[str, Any]]
+    store: Store, cohort: _CohortWindow
 ) -> tuple[
     dict[tuple[int, str], dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -48,6 +49,7 @@ def aggregates(
     Three set-based queries (charges, their reservations' lines ordered
     depot then asset code, done maintenance); splitting is exact cents.
     """
+    start_text, end_text, segments = cohort
     split = _SplitAggregate(segments, blank_month, SUM_KEYS, kind_keys=KINDS)
     rentals_by_month: dict[str, set[int]] = {month: set() for month in split.blank}
     charge_count = split.feed_charges(

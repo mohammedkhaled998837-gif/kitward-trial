@@ -7,13 +7,15 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_charge,
     insert_customer,
-    insert_depot,
+    insert_depots,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.late_return_analytics import (
@@ -63,10 +65,8 @@ def _rental(
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     drill = insert_asset(store, "DRILL-1", north, lift)
@@ -209,10 +209,7 @@ def test_customers_ranking_and_repeat_offenders(store: Store) -> None:
     assert second["total_late_days"] == 3
     assert second["late_variance_cents"] == 2000
     assert report["repeat_offender_count"] == 2
-    assert [row["customer_code"] for row in report["repeat_offenders"]] == [
-        "CUST-1",
-        "CUST-2",
-    ]
+    assert [row["customer_code"] for row in report["repeat_offenders"]] == ["CUST-1", "CUST-2"]
     # Groupings reconcile back to the cohort.
     for key in ("by_customer", "by_depot", "by_category", "by_month", "by_weekday"):
         assert sum(row["returned_count"] for row in report[key]) == 7, key
@@ -327,30 +324,27 @@ def test_rows_flatten_exactly(store: Store) -> None:
             "late_variance_cents": 2000,
         },
     ]
-    with raises_code(ValidationError, "bad_report"):
-        late_return_rows({"by_customer": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        late_return_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: late_return_rows({"by_customer": "nope"})),
+        ("bad_report", lambda: late_return_rows({})),
+    )
 
 
 def test_empty_store_offset_and_read_only(store: Store) -> None:
-    before = audit_count(store)
-    report = late_return_report(store, START, END)
-    assert report["totals"]["returned_count"] == 0
-    assert report["totals"]["late_rate_percent"] is None
-    assert report["totals"]["mean_late_seconds"] is None
-    assert report["by_customer"] == []
-    assert report["still_out_overdue"]["count"] == 0
-    assert [row["month"] for row in report["by_month"]] == ["2026-01", "2026-02"]
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = late_return_report(store, START, END)
+        assert report["totals"]["returned_count"] == 0
+        assert report["totals"]["late_rate_percent"] is None
+        assert report["totals"]["mean_late_seconds"] is None
+        assert report["by_customer"] == []
+        assert report["still_out_overdue"]["count"] == 0
+        assert [row["month"] for row in report["by_month"]] == ["2026-01", "2026-02"]
 
     _seed(store)
     offset = late_return_report(store, "2026-01-01T02:00:00+02:00", "2026-03-01T02:00:00+02:00")
     assert offset["totals"] == late_return_report(store, START, END)["totals"]
     aware = late_return_report(
-        store,
-        datetime(2026, 1, 1, tzinfo=timezone.utc),
-        datetime(2026, 3, 1, tzinfo=timezone.utc),
+        store, datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 3, 1, tzinfo=timezone.utc)
     )
     assert aware["totals"]["returned_count"] == 7
 

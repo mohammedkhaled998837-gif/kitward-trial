@@ -13,8 +13,9 @@ from typing import Any
 
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import month_windows
 
-Instant = datetime | str
 Segments = list[tuple[str, datetime, datetime, bool]]
 Buckets = dict[int, list[dict[str, Any]]]
 
@@ -24,20 +25,10 @@ _ZERO_KEYS = ("gross_revenue_cents", "credits_cents", "net_revenue_cents",
 
 def segments(start: datetime, end: datetime) -> Segments:
     """UTC month segments intersecting the half-open window."""
-    result: Segments = []
-    cursor = start.replace(day=1, hour=0, minute=0, second=0)
-    while cursor < end:
-        following = (
-            cursor.replace(year=cursor.year + 1, month=1)
-            if cursor.month == 12
-            else cursor.replace(month=cursor.month + 1)
-        )
-        result.append(
-            (cursor.strftime("%Y-%m"), max(cursor, start), min(following, end),
-             cursor >= start and following <= end)
-        )  # fmt: skip
-        cursor = following
-    return result
+    return [
+        (cursor.strftime("%Y-%m"), low, high, complete)
+        for cursor, _following, low, high, complete in month_windows(start, end)
+    ]
 
 
 def blank_months(month_segments: Segments) -> list[dict[str, Any]]:
@@ -50,7 +41,7 @@ def blank_months(month_segments: Segments) -> list[dict[str, Any]]:
 
 def fill_charges(
     store: Store, start_text: str, end_text: str, buckets: Buckets,
-    month_index: dict[str, int],
+    month_index: dict[str, int]
 ) -> dict[int, int]:  # fmt: skip
     """Billed revenue by customer and creation month, one query."""
     rows = store.fetch_all(
@@ -90,7 +81,7 @@ def fill_charges(
 
 def fill_writeoffs(
     store: Store, start_text: str, end_text: str, buckets: Buckets,
-    month_index: dict[str, int],
+    month_index: dict[str, int]
 ) -> None:  # fmt: skip
     """Bad debt by the customer it was written off against, by month."""
     rows = store.fetch_all(

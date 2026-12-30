@@ -51,19 +51,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _DAY
 from kitward.booking_lead_time_cohort import load as _load_cohort
 from kitward.booking_lead_time_support import BUCKETS as _BUCKETS
-from kitward.booking_lead_time_support import DAY as _DAY
 from kitward.booking_lead_time_support import MAX_LIMIT as _MAX_LIMIT
 from kitward.booking_lead_time_support import Instant
 from kitward.booking_lead_time_support import moment as _moment
 from kitward.booking_lead_time_support import percent as _percent
 from kitward.booking_lead_time_support import stats as _stats
 from kitward.bookings import RESERVATION_STATUSES
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, report_rows, trend_report
+from kitward.trend_support import capped as _capped
 from kitward.validation import require_code, require_int
 
 __all__ = [
@@ -73,14 +74,8 @@ __all__ = [
 ]
 
 
-def booking_lead_time(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def booking_lead_time(call: TrendCall) -> dict[str, Any]:
     """Lead-time analysis for reservations created in the window.
 
     Instants may be aware datetimes or ISO-8601 text with an offset;
@@ -91,11 +86,18 @@ def booking_lead_time(
     reservation entries returned; every total, bucket and breakdown
     still describes the whole cohort. Read-only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _ordered_window(starts_at, ends_at, _moment)
     checked_limit = (
-        None if limit is None else require_int(limit, field="limit", minimum=1, maximum=_MAX_LIMIT)
+        None
+        if call.limit is None
+        else require_int(call.limit, field="limit", minimum=1, maximum=_MAX_LIMIT)
     )
-    wanted = None if customer_code is None else require_code(customer_code, field="customer_code")
+    wanted = (
+        None
+        if call.customer_code is None
+        else require_code(call.customer_code, field="customer_code")
+    )
     if wanted is not None:
         row = store.fetch_one("SELECT code FROM customers WHERE code = ?", (wanted,))
         if row is None:
@@ -225,10 +227,7 @@ def booking_lead_time(
     for entry in entries:
         del entry["_cancelled_detail"]
     selected = entries
-    truncated = False
-    if checked_limit is not None and len(selected) > checked_limit:
-        selected = selected[:checked_limit]
-        truncated = True
+    selected, truncated = _capped(selected, checked_limit)
     return {
         "starts_at": start_text,
         "ends_at": end_text,
@@ -252,9 +251,6 @@ def lead_time_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     Refuses mappings that did not come from :func:`booking_lead_time`,
     so a hand-built dict cannot be rendered as if it were measured.
     """
-    buckets = report.get("buckets") if isinstance(report, Mapping) else None
-    if not isinstance(buckets, list) or not all(
-        isinstance(row, Mapping) and "bucket" in row and "count" in row for row in buckets
-    ):
-        raise ValidationError("report did not come from booking_lead_time", code="bad_report")
-    return [dict(row) for row in buckets]
+    return report_rows(
+        report, "buckets", "report did not come from booking_lead_time", ("bucket", "count")
+    )

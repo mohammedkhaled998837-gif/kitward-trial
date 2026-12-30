@@ -27,9 +27,7 @@ blank = blank_series_fn(SERIES_KEYS)
 
 
 def accumulate(
-    entries: Sequence[Mapping[str, Any]],
-    month_index: Mapping[tuple[int, int], int],
-    count: int,
+    entries: Sequence[Mapping[str, Any]], month_index: Mapping[tuple[int, int], int], count: int
 ) -> tuple[dict[str, dict[str, list[int]]], dict[str, list[int]], dict[str, int]]:
     """Per-customer monthly series from the returned-rental cohort."""
     by_customer: dict[str, dict[str, list[int]]] = {}

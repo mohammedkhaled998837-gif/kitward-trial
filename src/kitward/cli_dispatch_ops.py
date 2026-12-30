@@ -31,11 +31,12 @@ from kitward import (
     stocktake,
     turnaround,
 )
+from kitward.cli_dispatch_report_support import Result as Result
+from kitward.cli_dispatch_report_support import json_file
 from kitward.errors import ValidationError
 from kitward.store import Store
 
 JsonListFile = Callable[[str], list[Any]]
-Result = tuple[Any, int]
 
 
 def dispatch_payment_plan(
@@ -86,12 +87,7 @@ def dispatch_deposit_plan(store: Store, actor: str, args: argparse.Namespace) ->
         ), 0
     if action == "settle":
         return deposit_instalments.settle_cancelled_plan(
-            store,
-            actor,
-            args.reservation_id,
-            args.amount,
-            method=args.method,
-            note=args.note,
+            store, actor, args.reservation_id, args.amount, method=args.method, note=args.note
         ), 0
     result = deposit_instalments.plan_status(
         store, args.reservation_id, as_of=args.as_of, timezone_name=args.timezone
@@ -127,13 +123,8 @@ def dispatch_label(store: Store, _actor: str, args: argparse.Namespace) -> Resul
 
 
 def _json_mapping_file(path: str) -> dict[str, Any]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValidationError(f"cannot read {path}: {exc}", code="bad_file") from exc
-    if not isinstance(data, dict):
-        raise ValidationError(f"{path} must contain a JSON object", code="bad_file")
-    return data
+    result: dict[str, Any] = json_file(path, dict)
+    return result
 
 
 def dispatch_stocktake(store: Store, actor: str, args: argparse.Namespace) -> Result:

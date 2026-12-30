@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from conftest import OffsetlessTz, audit_count, raises_code
+from conftest import OffsetlessTz, audit_count, raises_code, tables_snapshot, unchanged
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.ledger import MAX_AMOUNT_CENTS
 from kitward.procurement import PURCHASE_ORDER_STATUSES as STATUSES
@@ -80,18 +80,14 @@ def seeded(store: Store) -> Store:
 
 def snapshot(store: Store) -> tuple[Any, ...]:
     """Every table a procurement verb may write, in row order."""
-    tables = (
-        "vendors depots categories purchase_orders purchase_order_lines assets audit_log".split()
-    )
-    return tuple(tuple(store.fetch_all(f"SELECT * FROM {t} ORDER BY id")) for t in tables)  # noqa: S608
+    tables = "vendors depots categories purchase_orders purchase_order_lines assets audit_log"
+    return tuple(tuple(rows) for rows in tables_snapshot(store, *tables.split()))
 
 
 def refuses(store: Store, code: str, call: Any) -> None:
     """One typed refusal that writes nothing at all."""
-    before = snapshot(store)
-    with raises_code(ERRORS.get(code, ValidationError), code):
+    with unchanged(store, snapshot), raises_code(ERRORS.get(code, ValidationError), code):
         call()
-    assert snapshot(store) == before
 
 
 def refuse_all(store: Store, cases: list[tuple[str, Any]]) -> None:

@@ -8,7 +8,6 @@ business rules live here; exit codes follow kitward.errors.
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from kitward import (
     asset_insurance_claims,
@@ -25,9 +24,8 @@ from kitward import (
     warranty_claims,
 )
 from kitward.cli_dispatch_ops import _json_mapping_file
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.store import Store
-
-Result = tuple[Any, int]
 
 
 def dispatch_warranty_claim(store: Store, actor: str, args: argparse.Namespace) -> Result:
@@ -199,10 +197,7 @@ def dispatch_customer_tier(store: Store, _actor: str, args: argparse.Namespace) 
     if action == "show":
         return customer_tiers.customer_tier(store, tiers, args.customer, as_of=args.at), 0
     result = customer_tiers.tier_report(
-        store,
-        tiers,
-        as_of=args.at,
-        upgrade_threshold_percent=args.upgrade_threshold_percent,
+        store, tiers, as_of=args.at, upgrade_threshold_percent=args.upgrade_threshold_percent
     )
     if action == "rows":
         return customer_tiers.tier_rows(result), 0
@@ -283,10 +278,7 @@ def dispatch_contract_rate(store: Store, actor: str, args: argparse.Namespace) -
         ), 0
     if action == "list":
         return contract_rates.list_contracts(
-            store,
-            customer_code=args.customer,
-            category_code=args.category,
-            as_of=args.at,
+            store, customer_code=args.customer, category_code=args.category, as_of=args.at
         ), 0
     if action == "expiring":
         result = contract_rates.expiring_contracts(

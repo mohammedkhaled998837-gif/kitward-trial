@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
     assert_discount_trend_validation,
     assert_fields,
     assert_kit_trend_partial_offset,
     assert_kit_trend_rows,
     assert_month_fields,
-    audit_count,
     book_discount,
     book_monthly_discounts,
     by_code,
@@ -22,6 +22,7 @@ from conftest import (
     insert_customer,
     month_field,
     raises_code,
+    read_only,
     seed_discount_registry,
 )
 from kitward.customer_discount_trend import (
@@ -31,9 +32,7 @@ from kitward.customer_discount_trend import (
 )
 from kitward.errors import NotFoundError
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single
 
 
 @pytest.fixture()
@@ -69,15 +68,9 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = customer_discount_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
-    assert month_field(report["customers"], "customer_code") == [
-        "ALPHA",
-        "BETA",
-        "EMPTY",
-        "GAMMA",
-    ]
+    with read_only(world):
+        report = customer_discount_trend_report(world, START, END)
+    assert month_field(report["customers"], "customer_code") == ["ALPHA", "BETA", "EMPTY", "GAMMA"]
     customers = by_code(report["customers"], "customer_code")
 
     alpha = customers["ALPHA"]
@@ -186,14 +179,21 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert only["customers"][0]["rank"] == 2  # fleet rank kept
     assert only["totals"]["gross_discount_cents"] == 20000
 
-    limited = customer_discount_trend_report(world, START, END, limit=2)
-    assert month_field(limited["customers"], "customer_code") == ["ALPHA", "BETA"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["gross_discount_cents"] == 20000  # totals cover all
+    assert_trend_limited(
+        customer_discount_trend_report,
+        world,
+        START,
+        END,
+        "customers",
+        "customer_code",
+        ["ALPHA", "BETA"],
+        limit=2,
+        totals={"gross_discount_cents": 20000},
+    )
 
-    single = customer_discount_trend(world, "BETA", START, END)
-    assert single["customer"]["customer_code"] == "BETA"
-    assert single["customer"]["rank"] == 2
+    assert_trend_single(
+        customer_discount_trend, world, "BETA", START, END, "customer", "customer_code", 2
+    )
     with raises_code(NotFoundError, "customer_not_found"):
         customer_discount_trend(world, "NOPE", START, END)
 
@@ -227,10 +227,9 @@ def test_partial_months_offset_and_empty(tmp_path: Path, world: Store) -> None:
 
 
 def test_validation(world: Store) -> None:
-    assert_discount_trend_validation(customer_discount_trend_report, world, END)
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_discount_trend_report(world, START, END, customer_code="NOPE")
-    with raises_code(NotFoundError, "depot_not_found"):
-        customer_discount_trend_report(world, START, END, depot_code="EAST")
-    with raises_code(NotFoundError, "category_not_found"):
-        customer_discount_trend_report(world, START, END, category_code="HEAVY")
+    assert_discount_trend_validation(
+        customer_discount_trend_report,
+        world,
+        END,
+        filters={"customer_code": "NOPE", "depot_code": "EAST", "category_code": "HEAVY"},
+    )

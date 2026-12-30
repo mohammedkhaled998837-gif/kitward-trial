@@ -6,12 +6,11 @@ import json
 import random
 import re
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import CREATED, audit_count, insert_customer, raises_code, run_cli_json
+from conftest import CREATED, audit_count, insert_customer, raises_code, run_cli_json, unchanged
 from kitward import customer_groups as groups
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -89,13 +88,11 @@ def seed_world(store: Store) -> dict[str, dict[str, Any]]:
                              "amount_cents, note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                              (entry["id"], entry["rental_id"], kind, amount, note, CREATED))
         if group is not None:
-            marker(store, entry["id"], json.dumps({"group": group}),
-                   created=entry["assigned_at"])
+            marker(store, entry["id"], json.dumps({"group": group}), created=entry["assigned_at"])
         world[code] = entry
     return world
 def members_of(world: dict[str, dict[str, Any]], group: str) -> list[dict[str, Any]]:
-    return sorted((e for e in world.values() if e["group"] == group),
-                  key=lambda e: e["code"])
+    return sorted((e for e in world.values() if e["group"] == group), key=lambda e: e["code"])
 def expected_members(world: dict[str, dict[str, Any]], group: str,
                      unreadable: int = 0) -> dict[str, Any]:
     rows = [{"customer_id": e["id"], "customer_code": e["code"], "name": e["name"],
@@ -152,39 +149,38 @@ def expected_exposure(world: dict[str, dict[str, Any]], group: str,
 
 def test_seeded_world_exact_models(store: Store) -> None:
     world = seed_world(store)
-    before = audit_count(store)
-    assert groups.list_groups(store) == [
-        {"group_code": "BETA", "member_count": 3},
-        {"group_code": "HOLDCO", "member_count": 3},
-        {"group_code": "SOLO", "member_count": 1}]
-    for group in ("HOLDCO", "BETA", "SOLO", "GHOST"):
-        assert groups.group_members(store, group) == expected_members(world, group)
-        assert groups.group_balances(store, group) == expected_balances(world, group)
-        for limit in (None, 0, 1, 2, 3, 6, 7, 9, 11, 1_000, 10**14):
-            assert groups.group_credit_exposure(store, group, limit) == \
-                expected_exposure(world, group, limit)
-    holdco = groups.group_balances(store, "HOLDCO")
-    assert (holdco["total_balance_cents"], holdco["total_owed_cents"],
-            holdco["total_in_credit_cents"], holdco["total_charges_cents"],
-            holdco["total_payments_cents"], holdco["total_deposit_held_cents"]) == \
-        (92_001, 107_001, -15_000, 156_235, 64_234, 18_099)
-    exposure = groups.group_credit_exposure(store, "HOLDCO")
-    assert exposure["members_over_limit"] == ["ALPHA-2"]  # over by one cent
-    assert exposure["over_member_limits"] is False  # the summed limit still covers
-    beta = groups.group_credit_exposure(store, "BETA", 3)
-    assert beta["members_over_limit"] == []  # BETA-1 sits exactly at its limit
-    assert beta["utilisation_percent"] == 33.33
-    assert groups.group_credit_exposure(store, "SOLO", 3)["utilisation_percent"] == 66.67
-    # Exact ties round half-up, not half-even: 1/800 and 2/1600 are 0.125%.
-    assert groups.group_credit_exposure(store, "BETA", 800)["utilisation_percent"] == 0.13
-    assert groups.group_credit_exposure(store, "SOLO", 1_600)["utilisation_percent"] == 0.13
-    for code, entry in world.items():
-        lookup = groups.customer_group(store, f"  {code}  ")
-        assert lookup == {"customer_code": code, "group_code": entry["group"],
-                          "assigned_at": entry["assigned_at"] if entry["group"] else None,
-                          "assigned_by": entry["assigned_by"] if entry["group"] else None,
-                          "unreadable_records": 0}
-    assert audit_count(store) == before  # every read above wrote nothing
+    with unchanged(store, audit_count):  # every read above wrote nothing
+        assert groups.list_groups(store) == [
+            {"group_code": "BETA", "member_count": 3},
+            {"group_code": "HOLDCO", "member_count": 3},
+            {"group_code": "SOLO", "member_count": 1}]
+        for group in ("HOLDCO", "BETA", "SOLO", "GHOST"):
+            assert groups.group_members(store, group) == expected_members(world, group)
+            assert groups.group_balances(store, group) == expected_balances(world, group)
+            for limit in (None, 0, 1, 2, 3, 6, 7, 9, 11, 1_000, 10**14):
+                assert groups.group_credit_exposure(store, group, limit) == \
+                    expected_exposure(world, group, limit)
+        holdco = groups.group_balances(store, "HOLDCO")
+        assert (holdco["total_balance_cents"], holdco["total_owed_cents"],
+                holdco["total_in_credit_cents"], holdco["total_charges_cents"],
+                holdco["total_payments_cents"], holdco["total_deposit_held_cents"]) == \
+            (92_001, 107_001, -15_000, 156_235, 64_234, 18_099)
+        exposure = groups.group_credit_exposure(store, "HOLDCO")
+        assert exposure["members_over_limit"] == ["ALPHA-2"]  # over by one cent
+        assert exposure["over_member_limits"] is False  # the summed limit still covers
+        beta = groups.group_credit_exposure(store, "BETA", 3)
+        assert beta["members_over_limit"] == []  # BETA-1 sits exactly at its limit
+        assert beta["utilisation_percent"] == 33.33
+        assert groups.group_credit_exposure(store, "SOLO", 3)["utilisation_percent"] == 66.67
+        # Exact ties round half-up, not half-even: 1/800 and 2/1600 are 0.125%.
+        assert groups.group_credit_exposure(store, "BETA", 800)["utilisation_percent"] == 0.13
+        assert groups.group_credit_exposure(store, "SOLO", 1_600)["utilisation_percent"] == 0.13
+        for code, entry in world.items():
+            lookup = groups.customer_group(store, f"  {code}  ")
+            assert lookup == {"customer_code": code, "group_code": entry["group"],
+                              "assigned_at": entry["assigned_at"] if entry["group"] else None,
+                              "assigned_by": entry["assigned_by"] if entry["group"] else None,
+                              "unreadable_records": 0}
 
 def test_seeded_walk_exact_model(store: Store) -> None:
     rng = random.Random(20261227)  # noqa: S311 - seeded test data
@@ -192,8 +188,7 @@ def test_seeded_walk_exact_model(store: Store) -> None:
     ids = {code: insert_customer(store, code) for code in codes}
     membership: dict[str, tuple[str, str] | None] = dict.fromkeys(codes)
     audit: list[tuple[str, str, int, str]] = []
-    counts = {"assign": 0, "move": 0, "noop_assign": 0, "remove": 0,
-              "noop_remove": 0, "fault": 0}
+    counts = {"assign": 0, "move": 0, "noop_assign": 0, "remove": 0, "noop_remove": 0, "fault": 0}
     for step in range(160):
         code, group = rng.choice(codes), rng.choice(("G-A", "G-B", "G-C"))
         actor = rng.choice(("alice", " bob ", "carol"))
@@ -216,8 +211,7 @@ def test_seeded_walk_exact_model(store: Store) -> None:
             changed = previous != group
             assert result == {"customer_code": code, "group_code": group,
                               "previous_group_code": previous, "changed": changed}
-            counts["noop_assign" if not changed else
-                   "move" if previous else "assign"] += 1
+            counts["noop_assign" if not changed else "move" if previous else "assign"] += 1
             if changed:
                 membership[code] = (group, actor.strip())
                 audit.append((actor.strip(), "customer_group.assigned", ids[code],
@@ -300,21 +294,19 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
     for limit in (-1, True, 1.5, "100", 10**14 + 1, 10**5000, -10**5000):
         cases.append((lambda limit=limit: groups.group_credit_exposure(
             store, "HOLDCO", limit), "bad_money", ValidationError))  # type: ignore[arg-type]
-    before = audit_count(store)
-    for call, code, error in cases:
-        with pytest.raises(error) as caught:
-            call()
-        assert caught.value.code == code  # type: ignore[attr-defined]
-        assert len(str(caught.value)) < 300
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for call, code, error in cases:
+            with pytest.raises(error) as caught:
+                call()
+            assert caught.value.code == code  # type: ignore[attr-defined]
+            assert len(str(caught.value)) < 300
     assert groups.list_groups(store) == []
     # Exact boundaries are admitted and stored stripped.
     actor = "a" * 120
     assert groups.assign_group(store, f" {actor} ", " VAL-1 ", "G" * 64)["changed"] is True
     assert groups.customer_group(store, "VAL-1")["assigned_by"] == actor
     assert groups.assign_group(store, "tester", "VAL-2", "a.b-c_d9")["changed"] is True
-    assert groups.assign_group(store, "tester", "VAL-2", "Z")["previous_group_code"] == \
-        "a.b-c_d9"
+    assert groups.assign_group(store, "tester", "VAL-2", "Z")["previous_group_code"] == "a.b-c_d9"
     exposure = groups.group_credit_exposure(store, "Z", 10**14)
     assert exposure["group_limit_cents"] == 10**14
     assert exposure["headroom_cents"] == 10**14
@@ -332,8 +324,7 @@ def test_marker_matrix_and_latest_wins(store: Store) -> None:
     for index, (detail, _group) in enumerate(readable):
         code = f"R-{index + 1}"
         ids[code] = insert_customer(store, code)
-        marker(store, ids[code], detail, actor="hand",
-               created=f"2026-03-0{index + 1}T09:00:00Z")
+        marker(store, ids[code], detail, actor="hand", created=f'2026-03-0{index + 1}T09:00:00Z')
     for index, detail in enumerate(unreadable):
         code = f"U-{index + 1:02d}"
         ids[code] = insert_customer(store, code)
@@ -353,15 +344,13 @@ def test_marker_matrix_and_latest_wins(store: Store) -> None:
         {"group_code": "READ-2", "member_count": 1},
         {"group_code": "READ-4", "member_count": 1}]
     assert groups.group_balances(store, "READ-1")["unreadable_records"] == total_unreadable
-    assert groups.group_credit_exposure(store, "READ-1")["unreadable_records"] == \
-        total_unreadable
+    assert groups.group_credit_exposure(store, "READ-1")["unreadable_records"] == total_unreadable
     # Latest marker by audit order wins, even backdated; other entities and
     # actions are invisible; a removal's detail is never read.
     seq = insert_customer(store, "SEQ-1")
     marker(store, seq, '{"group": "OLDGRP"}', created="2026-03-01T09:00:00Z")
     marker(store, seq, "garbage", action="customer_group.removed")
-    marker(store, seq, '{"group": "NEWGRP"}', actor="late",
-           created="2025-01-01T09:00:00Z")
+    marker(store, seq, '{"group": "NEWGRP"}', actor="late", created="2025-01-01T09:00:00Z")
     marker(store, seq, '{"group": "OTHER"}', entity="asset")
     marker(store, seq, '{"group": "OTHER"}', action="customer.note")
     lookup = groups.customer_group(store, "SEQ-1")
@@ -372,18 +361,16 @@ def test_marker_matrix_and_latest_wins(store: Store) -> None:
     assert groups.customer_group(store, "REM-1")["unreadable_records"] == total_unreadable
     # Assigning the readable group again is a no-op keeping the hand marker;
     # an unreadable customer recovers by assignment, removal stays a no-op.
-    before = audit_count(store)
-    assert groups.assign_group(store, "tester", "R-1", "READ-1")["changed"] is False
-    assert groups.customer_group(store, "R-1")["assigned_by"] == "hand"
-    assert groups.remove_group(store, "tester", "U-02") == {
-        "customer_code": "U-02", "group_code": None, "previous_group_code": None,
-        "changed": False}
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        assert groups.assign_group(store, "tester", "R-1", "READ-1")["changed"] is False
+        assert groups.customer_group(store, "R-1")["assigned_by"] == "hand"
+        assert groups.remove_group(store, "tester", "U-02") == {
+            "customer_code": "U-02", "group_code": None, "previous_group_code": None,
+            "changed": False}
     recovered = groups.assign_group(store, "tester", "U-01", "READ-1")
     assert recovered == {"customer_code": "U-01", "group_code": "READ-1",
                          "previous_group_code": None, "changed": True}
-    assert groups.customer_group(store, "U-01")["unreadable_records"] == \
-        total_unreadable - 1
+    assert groups.customer_group(store, "U-01")["unreadable_records"] == total_unreadable - 1
     assert groups.group_members(store, "READ-1")["member_count"] == 2
 
 def test_current_register_and_ordering(store: Store) -> None:
@@ -392,8 +379,7 @@ def test_current_register_and_ordering(store: Store) -> None:
         conn.execute("UPDATE customers SET code = 'ALPHA-9', name = 'Renamed Co' "
                      "WHERE code = 'ALPHA-1'")
         conn.execute("UPDATE customers SET blocked = 1 WHERE code = 'ALPHA-3'")
-        conn.execute("UPDATE customers SET credit_limit_cents = 60001 "
-                     "WHERE code = 'ALPHA-2'")
+        conn.execute("UPDATE customers SET credit_limit_cents = 60001 WHERE code = 'ALPHA-2'")
     entry = world.pop("ALPHA-1")
     entry.update(code="ALPHA-9", name="Renamed Co")
     world["ALPHA-9"] = entry
@@ -403,8 +389,7 @@ def test_current_register_and_ordering(store: Store) -> None:
         groups.customer_group(store, "ALPHA-1")
     assert groups.group_members(store, "HOLDCO") == expected_members(world, "HOLDCO")
     assert groups.group_balances(store, "HOLDCO") == expected_balances(world, "HOLDCO")
-    assert groups.group_credit_exposure(store, "HOLDCO") == \
-        expected_exposure(world, "HOLDCO", None)
+    assert groups.group_credit_exposure(store, "HOLDCO") == expected_exposure(world, "HOLDCO", None)
     assert groups.group_credit_exposure(store, "HOLDCO")["members_over_limit"] == []
     # New money lands in the group figures at once.
     with store.transaction() as conn:
@@ -439,9 +424,8 @@ def test_current_register_and_ordering(store: Store) -> None:
     assert listed.index("CaseGrp") < listed.index("casegrp")
     assert groups.group_members(store, "CASEGRP")["member_count"] == 0
 
-def test_cli_customer_group_law(tmp_path: Path,
+def test_cli_customer_group_law(db: str,
                                 capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
     opened = Store.open(db)
     world = seed_world(opened)
     opened.close()
@@ -464,8 +448,7 @@ def test_cli_customer_group_law(tmp_path: Path,
     code, exposure = run_cli_json(db, capsys, "customer-group", "exposure", "SOLO",
                                   "--group-limit", "0.01")
     assert code == 1 and exposure == expected_exposure(world, "SOLO", 1)
-    code, assigned = run_cli_json(db, capsys, "customer-group", "assign", "OUT-1",
-                                  "HOLDCO")
+    code, assigned = run_cli_json(db, capsys, "customer-group", "assign", "OUT-1", "HOLDCO")
     assert code == 0 and assigned == {"customer_code": "OUT-1", "group_code": "HOLDCO",
                                       "previous_group_code": None, "changed": True}
     code, show = run_cli_json(db, capsys, "customer-group", "show", "OUT-1")
@@ -474,14 +457,11 @@ def test_cli_customer_group_law(tmp_path: Path,
     code, removed = run_cli_json(db, capsys, "customer-group", "remove", "OUT-1")
     assert code == 0 and removed == {"customer_code": "OUT-1", "group_code": None,
                                      "previous_group_code": "HOLDCO", "changed": True}
-    code, error = run_cli_json(db, capsys, "customer-group", "assign", "GHOST-1",
-                               "HOLDCO")
+    code, error = run_cli_json(db, capsys, "customer-group", "assign", "GHOST-1", "HOLDCO")
     assert code == 1 and error["error"] == "customer_not_found"
-    code, error = run_cli_json(db, capsys, "customer-group", "assign", "OUT-1",
-                               "not a code!")
+    code, error = run_cli_json(db, capsys, "customer-group", "assign", "OUT-1", "not a code!")
     assert code == 2 and error["error"] == "bad_code"
     with pytest.raises(SystemExit) as exited:
-        run_cli_json(db, capsys, "customer-group", "exposure", "HOLDCO",
-                     "--group-limit", "abc")
+        run_cli_json(db, capsys, "customer-group", "exposure", "HOLDCO", "--group-limit", "abc")
     assert exited.value.code == 2
 # fmt: on

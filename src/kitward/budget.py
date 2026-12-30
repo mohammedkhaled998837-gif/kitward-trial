@@ -54,19 +54,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from kitward.budget_spend import (
-    COMMITTED_MAINTENANCE_STATUSES,
-    COMMITTED_ORDER_STATUSES,
-)
-from kitward.budget_spend import (
-    maintenance_spend as _maintenance_spend,
-)
-from kitward.budget_spend import (
-    procurement_spend as _procurement_spend,
-)
+from kitward.budget_spend import COMMITTED_MAINTENANCE_STATUSES
+from kitward.budget_spend import maintenance_spend as _maintenance_spend
+from kitward.budget_spend import procurement_spend as _procurement_spend
 from kitward.errors import NotFoundError, ValidationError
 from kitward.ledger import require_storable_cents
 from kitward.money import require_cents
+from kitward.procurement_queries import COMMITTED as COMMITTED_ORDER_STATUSES
 from kitward.store import Store
 from kitward.trend_support import percent as _percent
 from kitward.validation import require_code, require_int
@@ -100,8 +94,7 @@ def validate_budgets(store: Store, budgets: Mapping[str, Any]) -> dict[str, dict
     """
     if not isinstance(budgets, Mapping):
         raise ValidationError(
-            f"budgets must map depot codes to budgets, got {budgets!r}",
-            code="bad_budgets",
+            f"budgets must map depot codes to budgets, got {budgets!r}", code="bad_budgets"
         )
     normalised: dict[str, dict[str, int | None]] = {}
     for depot_code, raw in budgets.items():

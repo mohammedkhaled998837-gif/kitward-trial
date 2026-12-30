@@ -12,7 +12,15 @@ from datetime import datetime
 from typing import Any
 
 from kitward.errors import ValidationError
-from kitward.markers import Instant, checked_cents, parse_detail, stored_moment
+from kitward.insurance_records import policy_fields
+from kitward.markers import (
+    Instant,
+    asset_marker_head,
+    asset_marker_rows,
+    checked_cents,
+    parse_detail,
+    stored_moment,
+)
 from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
 from kitward.validation import optional_text, require_int, require_text
@@ -52,12 +60,7 @@ def _parse_policy_snapshot(value: Any) -> dict[str, Any] | None:
         return None
     return {
         "audit_id": audit_id,
-        "insurer": insurer,
-        "policy_number": policy_number,
-        "premium_cents": premium,
-        "excess_cents": excess,
-        "starts_at": format_instant(starts),
-        "ends_at": format_instant(ends),
+        **policy_fields(insurer, policy_number, premium, excess, starts, ends),
         "_starts": starts,
         "_ends": ends,
     }
@@ -129,17 +132,7 @@ def _claims(
     asset with a corrupt claim record can refuse rather than risk a
     duplicate filing or a second settlement.
     """
-    rows = store.fetch_all(
-        "SELECT al.id, al.actor, al.action, al.detail, al.created_at, "
-        "al.entity_id AS asset_id, a.code AS asset_code, a.name AS asset_name, "
-        "a.status AS asset_status, c.code AS category_code, d.code AS depot_code "
-        "FROM audit_log al JOIN assets a ON a.id = al.entity_id "
-        "JOIN categories c ON c.id = a.category_id "
-        "JOIN depots d ON d.id = a.depot_id "
-        "WHERE al.entity = 'asset' AND al.action IN (?, ?) "
-        "AND (? IS NULL OR al.entity_id = ?) ORDER BY al.id",
-        (FILED_ACTION, SETTLED_ACTION, asset_id, asset_id),
-    )
+    rows = asset_marker_rows(store, (FILED_ACTION, SETTLED_ACTION), asset_id)
     claims: dict[int, dict[str, Any]] = {}
     unreadable = 0
     unreadable_by_asset: dict[int, int] = {}
@@ -157,13 +150,7 @@ def _claims(
                 mark_unreadable(row)
                 continue
             claims[int(row["id"])] = {
-                "id": int(row["id"]),
-                "asset_id": int(row["asset_id"]),
-                "asset_code": row["asset_code"],
-                "asset_name": row["asset_name"],
-                "asset_status": row["asset_status"],
-                "category_code": row["category_code"],
-                "depot_code": row["depot_code"],
+                **asset_marker_head(row),
                 "description": parsed["description"],
                 "claimed_cents": parsed["claimed_cents"],
                 "incident_at": parsed["incident_at"],

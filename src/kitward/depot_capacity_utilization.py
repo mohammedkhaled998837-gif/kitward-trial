@@ -22,8 +22,8 @@ from datetime import datetime, time, timedelta, timezone
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _DAY
 from kitward.depot_capacity_utilization_pools import BANDS as _BANDS
-from kitward.depot_capacity_utilization_pools import DAY as _DAY
 from kitward.depot_capacity_utilization_pools import RENTABLE as _RENTABLE
 from kitward.depot_capacity_utilization_pools import Instant
 from kitward.depot_capacity_utilization_pools import absences as _absences
@@ -33,7 +33,6 @@ from kitward.depot_capacity_utilization_pools import clipped as _clipped
 from kitward.depot_capacity_utilization_pools import days as _days
 from kitward.depot_capacity_utilization_pools import moment as _moment
 from kitward.depot_capacity_utilization_pools import pool as _pool
-from kitward.depot_capacity_utilization_pools import require_registered as _require_registered
 from kitward.depot_capacity_utilization_pools import rounded as _rounded
 from kitward.depot_capacity_utilization_pools import subtract as _subtract
 from kitward.depot_capacity_utilization_pools import sweep as _sweep
@@ -41,6 +40,7 @@ from kitward.errors import ValidationError
 from kitward.scoped_trend_support import interval_seconds as _seconds
 from kitward.scoped_trend_support import merged_intervals as _merged
 from kitward.store import Store
+from kitward.store import registered_code as _require_registered
 from kitward.timeparse import format_instant, parse_instant
 
 __all__ = [

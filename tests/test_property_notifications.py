@@ -4,20 +4,28 @@ from __future__ import annotations
 
 import random
 import re
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from conftest import CREATED, audit_count, raises_code, run_cli, run_cli_json, seed_fleet, stamp
+from conftest import (
+    CREATED,
+    UTC,
+    audit_count,
+    raises_code,
+    run_cli,
+    run_cli_json,
+    seed_fleet,
+    stamp,
+    unchanged,
+)
 from kitward import notification_digest as digest_mod
 from kitward import notifications as inbox
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 # fmt: off
-UTC = timezone.utc
 BASE = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
 CUST = {1: ("CUST-1", "Alpha Builders"), 2: ("CUST-2", "Beta Sites"),
         3: ("CUST-BAD", "Blocked Co"), 4: ("CUST-3", "Ünïcode\nCo"), 5: ("CUST-4", "")}
@@ -131,23 +139,22 @@ def test_seeded_world_exact_models(store: Store) -> None:
     assert len({r["kind"] for r in rows if r["read_at"] is None}) >= 4
     stamps = [r["created_at"] for r in rows]
     assert len(stamps) - len(set(stamps)) >= 20  # ordering ties are everywhere
-    before = audit_count(store)
-    for code in ("CUST-1", "CUST-2", "CUST-BAD", "CUST-3", "CUST-4"):
-        for unread in (False, True):
-            assert inbox.list_notifications(store, code, unread_only=unread) == \
-                expected_list(rows, code, unread)
-        assert inbox.list_notifications(store, f"  {code}  ") == expected_list(rows, code)
-    for customer in (None, "CUST-1", "CUST-2", "CUST-BAD", "CUST-3", "CUST-4"):
-        # The empty kind is stored and grouped, but cannot be filtered on:
-        # a blank kind filter refuses typed instead of matching it.
-        for kind in (None, *[k for k in kinds if k], "never_written", "WAITLIST_PROMOTED"):
-            digest = digest_mod.unread_digest(store, customer_code=customer, kind=kind)
-            assert digest == expected_digest(rows, customer, kind)
-            assert digest_mod.render_digest_text(digest) == expected_render(digest)
-    padded = digest_mod.unread_digest(store, customer_code=" CUST-1 ",
-                                      kind=" waitlist_promoted ")
-    assert padded == expected_digest(rows, "CUST-1", "waitlist_promoted")
-    assert audit_count(store) == before  # every read above wrote nothing
+    with unchanged(store, audit_count):  # every read above wrote nothing
+        for code in ("CUST-1", "CUST-2", "CUST-BAD", "CUST-3", "CUST-4"):
+            for unread in (False, True):
+                assert inbox.list_notifications(store, code, unread_only=unread) == \
+                    expected_list(rows, code, unread)
+            assert inbox.list_notifications(store, f"  {code}  ") == expected_list(rows, code)
+        for customer in (None, "CUST-1", "CUST-2", "CUST-BAD", "CUST-3", "CUST-4"):
+            # The empty kind is stored and grouped, but cannot be filtered on:
+            # a blank kind filter refuses typed instead of matching it.
+            for kind in (None, *[k for k in kinds if k], "never_written", "WAITLIST_PROMOTED"):
+                digest = digest_mod.unread_digest(store, customer_code=customer, kind=kind)
+                assert digest == expected_digest(rows, customer, kind)
+                assert digest_mod.render_digest_text(digest) == expected_render(digest)
+        padded = digest_mod.unread_digest(store, customer_code=" CUST-1 ",
+                                          kind=" waitlist_promoted ")
+        assert padded == expected_digest(rows, "CUST-1", "waitlist_promoted")
 
 def test_seeded_walk_mark_read_exact(store: Store) -> None:
     rng = random.Random(777)  # noqa: S311 - seeded test data
@@ -319,14 +326,13 @@ def test_ordering_current_register_and_notify(store: Store) -> None:
     assert empty == expected_digest(rows, "CUST-4")
     assert digest_mod.render_digest_text(empty).endswith("No unread notifications.\n")
     # notify writes verbatim inside the caller's transaction, unaudited itself.
-    before = audit_count(store)
-    with store.transaction() as conn:
-        new_id = inbox.notify(conn, 2, " padded kind ", " padded message ")
-    assert new_id == 10
-    mine = inbox.list_notifications(store, "CUST-2")
-    assert mine[-1]["kind"] == " padded kind " and mine[-1]["message"] == " padded message "
-    assert mine[-1]["read_at"] is None and STAMP_RE.match(mine[-1]["created_at"])
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        with store.transaction() as conn:
+            new_id = inbox.notify(conn, 2, " padded kind ", " padded message ")
+        assert new_id == 10
+        mine = inbox.list_notifications(store, "CUST-2")
+        assert mine[-1]["kind"] == " padded kind " and mine[-1]["message"] == " padded message "
+        assert mine[-1]["read_at"] is None and STAMP_RE.match(mine[-1]["created_at"])
     with pytest.raises(RuntimeError), store.transaction() as conn:
         inbox.notify(conn, 2, "rolled_back", "gone")
         raise RuntimeError("caller aborts")
@@ -358,8 +364,7 @@ def test_read_state_edges_exact(store: Store) -> None:
     assert digest_mod.render_digest_text(cleared) == \
         "Unread notifications: 0\nNo unread notifications.\n"
 
-def test_cli_notification_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_notification_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     opened = Store.open(db)
     rows = [row(1, 1, "waitlist_promoted", "GEN-1 ready\nConfirm soon", ts()),
             row(2, 2, "waitlist_expired", "window gone", ts(1)),

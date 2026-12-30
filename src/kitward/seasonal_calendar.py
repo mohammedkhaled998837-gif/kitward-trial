@@ -97,8 +97,7 @@ def checked_season(raw: Any, *, position: int) -> Season:
     unknown = unknown_names(raw, SEASON_FIELDS)
     if unknown:
         raise ValidationError(
-            f"season {position} has unknown fields: {', '.join(unknown)}",
-            code="unknown_field",
+            f"season {position} has unknown fields: {', '.join(unknown)}", code="unknown_field"
         )
     missing = sorted(SEASON_FIELDS - set(raw))
     if missing:
@@ -117,14 +116,12 @@ def checked_season(raw: Any, *, position: int) -> Season:
         )
     if (ends_on - starts_on).days > MAX_SEASON_DAYS:
         raise ValidationError(
-            f"season {name!r} runs longer than {MAX_SEASON_DAYS} days",
-            code="bad_seasonal_calendar",
+            f"season {name!r} runs longer than {MAX_SEASON_DAYS} days", code="bad_seasonal_calendar"
         )
     percent = require_int(raw["percent"], field="percent", minimum=-90, maximum=200)
     if percent == 0:
         raise ValidationError(
-            f"season {name!r} has percent 0, which adjusts nothing",
-            code="bad_seasonal_calendar",
+            f"season {name!r} has percent 0, which adjusts nothing", code="bad_seasonal_calendar"
         )
     return Season(name=name, starts_on=starts_on, ends_on=ends_on, percent=percent)
 
@@ -139,8 +136,7 @@ def validated(calendar: Mapping[str, Any]) -> tuple[Season, ...]:
     unknown = unknown_names(calendar, {"seasons"})
     if unknown:
         raise ValidationError(
-            f"seasonal calendar has unknown fields: {', '.join(unknown)}",
-            code="unknown_field",
+            f"seasonal calendar has unknown fields: {', '.join(unknown)}", code="unknown_field"
         )
     raw_seasons = calendar.get("seasons", [])
     if isinstance(raw_seasons, (str, bytes)) or not isinstance(raw_seasons, Sequence):

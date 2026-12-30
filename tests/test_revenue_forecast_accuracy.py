@@ -9,27 +9,23 @@ computed by hand in the seed comments.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from conftest import audit_count, insert_charge, seed_fleet
+from conftest import UTC, audit_count, insert_charge, raises_code, seed_fleet, unchanged
+from conftest import stamp as _stamp
 from kitward import quote_followup, revenue_forecast_accuracy
 from kitward.errors import ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 AS_OF = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
 
 
 def _at(month: int, day: int, hour: int = 9) -> datetime:
     return datetime(2026, month, day, hour, tzinfo=UTC)
-
-
-def _stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _reservation(
@@ -109,14 +105,7 @@ def _quote(
     sent_at: datetime,
 ) -> int:
     quote = quote_followup.record_quote_sent(
-        store,
-        ACTOR,
-        customer,
-        assets,
-        (starts, ends),
-        total,
-        sent_at=sent_at,
-        validity_hours=48,
+        store, ACTOR, customer, assets, (starts, ends), total, sent_at=sent_at, validity_hours=48
     )
     return int(quote["id"])
 
@@ -135,44 +124,20 @@ def _seed(store: Store) -> None:
     _quote(store, "CUST-1", ["GEN-1"], _at(2, 18), _at(2, 20), 20000, _at(2, 8))
     # Baseline week (Feb 2): actual 10,000.
     _reservation(
-        store,
-        2,
-        1,
-        1,
-        _at(2, 3),
-        _at(2, 4),
-        10000,
-        confirmed_at=_at(1, 30),
-        rental="returned",
+        store, 2, 1, 1, _at(2, 3), _at(2, 4), 10000, confirmed_at=_at(1, 30), rental="returned"
     )
     insert_charge(store, 2, "rental", 10000, _stamp(_at(2, 3)))
     # Week of Feb 9: committed 20,000 before the origin, actual
     # 18,000 after a 2,000 credit (the 9,999 late charge is not
     # forecast revenue), plus a 5,000 walk-in confirmed Feb 10.
     _reservation(
-        store,
-        3,
-        1,
-        1,
-        _at(2, 10),
-        _at(2, 12),
-        20000,
-        confirmed_at=_at(2, 6),
-        rental="returned",
+        store, 3, 1, 1, _at(2, 10), _at(2, 12), 20000, confirmed_at=_at(2, 6), rental="returned"
     )
     insert_charge(store, 3, "rental", 20000, _stamp(_at(2, 10)))
     insert_charge(store, 3, "rental", -2000, _stamp(_at(2, 12)))
     insert_charge(store, 3, "late", 9999, _stamp(_at(2, 12)))
     _reservation(
-        store,
-        4,
-        2,
-        3,
-        _at(2, 11),
-        _at(2, 12),
-        5000,
-        confirmed_at=_at(2, 10),
-        rental="returned",
+        store, 4, 2, 3, _at(2, 11), _at(2, 12), 5000, confirmed_at=_at(2, 10), rental="returned"
     )
     insert_charge(store, 4, "rental", 5000, _stamp(_at(2, 11)))
     # Week of Feb 16: 30,000 committed before Feb 9 but cancelled
@@ -190,15 +155,7 @@ def _seed(store: Store) -> None:
         cancelled_at=_at(2, 12),
     )
     _reservation(
-        store,
-        6,
-        2,
-        3,
-        _at(2, 18),
-        _at(2, 19),
-        10000,
-        confirmed_at=_at(2, 15),
-        rental="returned",
+        store, 6, 2, 3, _at(2, 18), _at(2, 19), 10000, confirmed_at=_at(2, 15), rental="returned"
     )
     insert_charge(store, 6, "rental", 10000, _stamp(_at(2, 18)))
     # Week of Feb 23: nothing known at either origin; a 15,000 hire
@@ -337,9 +294,8 @@ def test_offset_as_of_matches_utc(store: Store) -> None:
 
 def test_report_is_read_only(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    _report(store)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        _report(store)
 
 
 @pytest.mark.parametrize(
@@ -359,30 +315,21 @@ def test_report_is_read_only(store: Store) -> None:
     ],
 )
 def test_counts_are_validated(store: Store, kwargs: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_int"):
         _report(store, **kwargs)
-    assert raised.value.code == "bad_int"
 
 
 @pytest.mark.parametrize(
     "as_of",
-    [
-        "2026-03-04T12:00:00.500Z",
-        "2026-03-04T12:00:00",
-        datetime(2026, 3, 4, 12, 0),
-        20260304,
-    ],
+    ["2026-03-04T12:00:00.500Z", "2026-03-04T12:00:00", datetime(2026, 3, 4, 12, 0), 20260304],
 )
 def test_as_of_must_be_a_whole_second_instant(store: Store, as_of: Any) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         _report(store, as_of=as_of)
-    assert raised.value.code == "bad_time"
 
 
 def test_rows_refuse_foreign_report(store: Store) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_report"):
         revenue_forecast_accuracy.forecast_accuracy_rows({"entries": [{"origin": "x"}]})
-    assert raised.value.code == "bad_report"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_report"):
         revenue_forecast_accuracy.forecast_accuracy_rows({})
-    assert raised.value.code == "bad_report"

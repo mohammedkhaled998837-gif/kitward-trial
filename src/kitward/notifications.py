@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any
 
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store, utc_now
+from kitward.store import Store, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import require_actor, require_code
 
@@ -36,10 +36,12 @@ def notify(conn: sqlite3.Connection, customer_id: int, kind: str, message: str) 
 
 
 def _notification_dict(store: Store, notification_id: int) -> dict[str, Any]:
-    row = store.fetch_one(_NOTIFICATION_SELECT + "WHERE n.id = ?", (notification_id,))
-    if row is None:
-        raise NotFoundError(f"notification {notification_id} does not exist")
-    return row
+    return row_or_refuse(
+        store,
+        _NOTIFICATION_SELECT + "WHERE n.id = ?",
+        (notification_id,),
+        f"notification {notification_id} does not exist",
+    )
 
 
 def list_notifications(
@@ -88,15 +90,8 @@ def mark_notification_read(store: Store, actor: str, notification_id: int) -> di
             raise NotFoundError(f"notification {checked_id} does not exist")
         if row["read_at"] is None:
             read_at = format_instant(utc_now())
-            conn.execute(
-                "UPDATE notifications SET read_at = ? WHERE id = ?",
-                (read_at, checked_id),
-            )
+            conn.execute("UPDATE notifications SET read_at = ? WHERE id = ?", (read_at, checked_id))
             store.audit(
-                checked_actor,
-                "notification.read",
-                "notification",
-                checked_id,
-                f"read at {read_at}",
+                checked_actor, "notification.read", "notification", checked_id, f"read at {read_at}"
             )
         return _notification_dict(store, checked_id)

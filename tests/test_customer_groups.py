@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import CREATED, audit_actions, insert_customer, raises_code
+from conftest import (
+    CREATED,
+    assert_validation_refusals,
+    audit_actions,
+    audit_count,
+    insert_customer,
+    raises_code,
+    unchanged,
+)
 from kitward import customer_groups, ledger
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -255,12 +263,11 @@ def test_unknown_group_is_empty_not_an_error(store: Store, actor: str) -> None:
 
 
 def test_bad_group_limit_refused(store: Store, actor: str, holdco: dict[str, int]) -> None:
-    with raises_code(ValidationError, "bad_money"):
-        customer_groups.group_credit_exposure(store, "HOLDCO", -1)
-    with raises_code(ValidationError, "bad_money"):
-        customer_groups.group_credit_exposure(store, "HOLDCO", True)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_money"):
-        customer_groups.group_credit_exposure(store, "HOLDCO", 10**30)
+    assert_validation_refusals(
+        ("bad_money", lambda: customer_groups.group_credit_exposure(store, "HOLDCO", -1)),
+        ("bad_money", lambda: customer_groups.group_credit_exposure(store, "HOLDCO", True)),
+        ("bad_money", lambda: customer_groups.group_credit_exposure(store, "HOLDCO", 10**30)),
+    )
 
 
 def test_corrupt_marker_leaves_customer_groupless_and_counted(
@@ -280,13 +287,9 @@ def test_corrupt_marker_leaves_customer_groupless_and_counted(
 
 
 def test_reads_write_nothing(store: Store, actor: str, holdco: dict[str, int]) -> None:
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None
-    customer_groups.group_members(store, "HOLDCO")
-    customer_groups.group_balances(store, "HOLDCO")
-    customer_groups.group_credit_exposure(store, "HOLDCO", 100_000)
-    customer_groups.list_groups(store)
-    customer_groups.customer_group(store, "ALPHA-1")
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        customer_groups.group_members(store, "HOLDCO")
+        customer_groups.group_balances(store, "HOLDCO")
+        customer_groups.group_credit_exposure(store, "HOLDCO", 100_000)
+        customer_groups.list_groups(store)
+        customer_groups.customer_group(store, "ALPHA-1")

@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
+from conftest import OffsetlessTz as _Offsetless
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_returned_rental,
+    order_row,
     raises_code,
+    service_plan_row,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.maintenance_roi import (
@@ -28,29 +36,20 @@ START = "2026-02-01T00:00:00Z"
 END = "2026-03-01T00:00:00Z"  # 28 days
 
 
-def _order(
-    store: Store, asset_id: int, kind: str, starts: str, ends: str, status: str, cost: int
-) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-        (asset_id, kind, starts, ends, status, cost),
-    )
+_order = partial(order_row, created_at="2026-01-01T00:00:00Z")
 
 
-def _plan(store: Store, asset_id: int, name: str, *, active: int = 1) -> None:
-    store.connection.execute(
-        "INSERT INTO service_plans(asset_id, name, interval_days, last_done_at, active, "
-        "created_at) VALUES (?, ?, 90, '2026-01-01T00:00:00Z', ?, '2026-01-01T00:00:00Z')",
-        (asset_id, name, active),
-    )
+_plan = partial(
+    service_plan_row,
+    interval_days=90,
+    last_done_at="2026-01-01T00:00:00Z",
+    created_at="2026-01-01T00:00:00Z",
+)
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     customer = insert_customer(store, "ACME")
     gen = insert_asset(store, "GEN-1", north, power, daily_rate_cents=10_000)
     saw = insert_asset(store, "SAW-1", south, tool, daily_rate_cents=5_000)
@@ -69,12 +68,8 @@ def _seed(store: Store) -> None:
     _order(
         store, gen, "hydraulic leak", "2026-02-10T00:00:00Z", "2026-02-12T00:00:00Z", "done", 30_000
     )
-    _order(
-        store, gen, "service", "2026-02-25T00:00:00Z", "2026-02-26T00:00:00Z", "scheduled", 9_999
-    )
-    _order(
-        store, gen, "service", "2026-02-15T00:00:00Z", "2026-02-16T00:00:00Z", "cancelled", 5_555
-    )
+    _order(store, gen, "service", "2026-02-25T00:00:00Z", "2026-02-26T00:00:00Z", "scheduled", 9999)
+    _order(store, gen, "service", "2026-02-15T00:00:00Z", "2026-02-16T00:00:00Z", "cancelled", 5555)
     _order(
         store, saw, "hydraulic leak", "2026-02-05T00:00:00Z", "2026-02-06T00:00:00Z", "done", 50_000
     )
@@ -133,9 +128,8 @@ def _by_code(report: dict) -> dict:
 
 def test_exact_roi_ranking_and_bands(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = maintenance_roi_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = maintenance_roi_report(store, START, END)
     assert report["asset_count"] == 4
     assert report["excluded_not_in_service"] == 1
     assert [e["asset_code"] for e in report["assets"]] == ["SAW-1", "GEN-1", "DRILL-1", "IDLE-1"]
@@ -432,33 +426,28 @@ def test_empty_store(store: Store) -> None:
     assert report["by_month"][0]["maintenance_roi_percent"] is None
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str:
-        return "offsetless"
-
-    def dst(self, dt: datetime | None) -> None:
-        return None
-
-
 def test_validation_matrix(store: Store) -> None:
     _seed(store)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_roi_report(store, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_roi_report(store, datetime(2026, 2, 1), END)  # naive
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_roi_report(store, datetime(2026, 2, 1, tzinfo=_Offsetless()), END)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_roi_report(store, datetime(2026, 2, 1, microsecond=1, tzinfo=timezone.utc), END)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_roi_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_roi_report(store, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_roi_report(store, "2026-01-01T00:00:00Z", "2037-01-01T00:00:00Z")
+    assert_validation_refusals(
+        ("bad_time", lambda: maintenance_roi_report(store, "2026-02-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: maintenance_roi_report(store, datetime(2026, 2, 1), END)),
+        (
+            "bad_time",
+            lambda: maintenance_roi_report(store, datetime(2026, 2, 1, tzinfo=_Offsetless()), END),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_roi_report(
+                store, datetime(2026, 2, 1, microsecond=1, tzinfo=timezone.utc), END
+            ),
+        ),
+        ("bad_window", lambda: maintenance_roi_report(store, END, START)),
+        ("bad_window", lambda: maintenance_roi_report(store, START, START)),
+        (
+            "bad_window",
+            lambda: maintenance_roi_report(store, "2026-01-01T00:00:00Z", "2037-01-01T00:00:00Z"),
+        ),
+    )
     for bad_limit in (0, 1001, True, "3", 10**5000):
         with raises_code(ValidationError, "bad_int"):
             maintenance_roi_report(store, START, END, limit=bad_limit)  # type: ignore[arg-type]

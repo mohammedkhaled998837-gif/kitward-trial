@@ -4,12 +4,21 @@ from __future__ import annotations  # noqa: I001
 
 import random
 from datetime import datetime, time, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import CREATED, BrokenTz, OffsetlessTz, WideTz, audit_count, raises_code
+from conftest import (
+    CREATED,
+    BrokenTz,
+    OffsetlessTz,
+    WideTz,
+    audit_count,
+    raises_code,
+    UTC,
+    unchanged,
+    assert_validation_refusals,
+)
 from conftest import run_cli_json
 from conftest import seed_fleet, stamp
 from kitward import shift_handover
@@ -17,10 +26,8 @@ from kitward.errors import ValidationError
 from kitward.store import Store
 
 # fmt: off
-UTC = timezone.utc
 BASE = datetime(2026, 2, 4, 12, 0, tzinfo=UTC)
-CUST = {1: ("CUST-1", "Alpha Builders"), 2: ("CUST-2", "Beta Sites"),
-        3: ("CUST-BAD", "Blocked Co")}
+CUST = {1: ("CUST-1", "Alpha Builders"), 2: ("CUST-2", "Beta Sites"), 3: ("CUST-BAD", "Blocked Co")}
 ASSET = {1: ("GEN-1", "Generator 5kW", "NORTH"), 2: ("GEN-2", "Generator 9kW", "NORTH"),
          3: ("DRILL-1", "Rotary drill", "SOUTH"), 4: ("SAW-1", "Cut-off saw", "SOUTH")}
 OPEN_CLAIMS = ("open", "assessed", "approved")
@@ -188,31 +195,31 @@ def add_rental(store: Store, rid: int, customer: int, assets: list[int], due: st
 
 def test_seeded_world_exact_model(store: Store) -> None:
     world = seed_world(store)
-    before = audit_count(store)
-    rng = random.Random(99)  # noqa: S311 - seeded test data
-    instants = [BASE + timedelta(hours=h) for h in (-100, -72, -25, -1, 0, 1, 11, 12, 13, 36, 100)]
-    instants += [datetime(2026, 2, 4, tzinfo=UTC), datetime(2026, 2, 5, tzinfo=UTC),
-                 datetime(2026, 2, 5, tzinfo=UTC) - timedelta(seconds=1)]
-    instants += [BASE + timedelta(seconds=rng.randint(-5 * 86400, 5 * 86400))
-                 for _ in range(40)]
-    for as_of in instants:
-        assert shift_handover.handover_report(store, as_of) == expected(world, as_of)
-    # as_of=None classifies against the real clock, consistently.
-    live = shift_handover.handover_report(store)
-    parsed = datetime.strptime(live["as_of"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    assert live == expected(world, parsed)
-    at_base = expected(world, BASE)
-    assert at_base["summary"]["overdue_rentals"] >= 1
-    assert at_base["summary"]["due_today"] >= 2
-    assert at_base["summary"]["maintenance_in_progress"] >= 3
-    assert at_base["summary"]["pending_deliveries"] >= 2
-    assert at_base["summary"]["overdue_deliveries"] >= 1
-    assert at_base["summary"]["unread_notifications"] >= 3
-    assert at_base["summary"]["open_claims"] >= 3
-    # Returned rentals, finished work and settled claims never appear.
-    out_ids = set(at_base["out_rentals"]["ids"])
-    assert out_ids == {r["id"] for r in world["rentals"] if r["_status"] == "out"}
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        rng = random.Random(99)  # noqa: S311 - seeded test data
+        instants = [BASE + timedelta(hours=h)
+                    for h in (-100, -72, -25, -1, 0, 1, 11, 12, 13, 36, 100)]
+        instants += [datetime(2026, 2, 4, tzinfo=UTC), datetime(2026, 2, 5, tzinfo=UTC),
+                     datetime(2026, 2, 5, tzinfo=UTC) - timedelta(seconds=1)]
+        instants += [BASE + timedelta(seconds=rng.randint(-5 * 86400, 5 * 86400))
+                     for _ in range(40)]
+        for as_of in instants:
+            assert shift_handover.handover_report(store, as_of) == expected(world, as_of)
+        # as_of=None classifies against the real clock, consistently.
+        live = shift_handover.handover_report(store)
+        parsed = datetime.strptime(live["as_of"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        assert live == expected(world, parsed)
+        at_base = expected(world, BASE)
+        assert at_base["summary"]["overdue_rentals"] >= 1
+        assert at_base["summary"]["due_today"] >= 2
+        assert at_base["summary"]["maintenance_in_progress"] >= 3
+        assert at_base["summary"]["pending_deliveries"] >= 2
+        assert at_base["summary"]["overdue_deliveries"] >= 1
+        assert at_base["summary"]["unread_notifications"] >= 3
+        assert at_base["summary"]["open_claims"] >= 3
+        # Returned rentals, finished work and settled claims never appear.
+        out_ids = set(at_base["out_rentals"]["ids"])
+        assert out_ids == {r["id"] for r in world["rentals"] if r["_status"] == "out"}
 
 def test_classification_boundaries_and_spellings(store: Store) -> None:
     seed_fleet(store)
@@ -261,33 +268,32 @@ def test_classification_boundaries_and_spellings(store: Store) -> None:
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
     world = seed_world(store)
-    before = audit_count(store)
-    snapshot = shift_handover.handover_report(store, BASE)
-    bad_as_of: list[Any] = [
-        datetime(2026, 2, 4, 12, 0), datetime(2026, 2, 4, 12, tzinfo=OffsetlessTz()),
-        BASE + timedelta(microseconds=1), "not-a-time", "", "2026-02-04",
-        "2026-02-04T12:00:00", "2026-13-04T12:00:00Z", 20260204, 12.5, True, b"2026",
-        # Fractional text is refused, never truncated to a whole second.
-        "2026-02-04T12:00:00.500Z",
-        # Broken/wide tzinfo refuse typed instead of crashing raw.
-        datetime(2026, 2, 4, 12, tzinfo=BrokenTz()),
-        datetime(2026, 2, 4, 12, tzinfo=WideTz()),
-        # The last representable day has no representable day end.
-        datetime(9999, 12, 31, 12, tzinfo=UTC), "9999-12-31T12:00:00Z"]
-    for bad in bad_as_of:
-        with raises_code(ValidationError, "bad_time"):
-            shift_handover.handover_report(store, bad)
-        with raises_code(ValidationError, "bad_time"):
-            shift_handover.record_handover(store, "ada", bad)
-    # Record precedence: actor, then note, then as_of.
-    cases = [(("  ", 123, "junk"), "blank"), ((123, "", "junk"), "blank"),
-             (("a" * 121, "", "junk"), "too_long"), (("ada", 123, "junk"), "bad_text"),
-             (("ada", None, "junk"), "bad_text"),
-             (("ada", "x" * 501, "junk"), "too_long"), (("ada", "", "junk"), "bad_time")]
-    for (actor, note, as_of), code in cases:
-        with raises_code(ValidationError, code):
-            shift_handover.record_handover(store, actor, as_of, note=note)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        snapshot = shift_handover.handover_report(store, BASE)
+        bad_as_of: list[Any] = [
+            datetime(2026, 2, 4, 12, 0), datetime(2026, 2, 4, 12, tzinfo=OffsetlessTz()),
+            BASE + timedelta(microseconds=1), "not-a-time", "", "2026-02-04",
+            "2026-02-04T12:00:00", "2026-13-04T12:00:00Z", 20260204, 12.5, True, b"2026",
+            # Fractional text is refused, never truncated to a whole second.
+            "2026-02-04T12:00:00.500Z",
+            # Broken/wide tzinfo refuse typed instead of crashing raw.
+            datetime(2026, 2, 4, 12, tzinfo=BrokenTz()),
+            datetime(2026, 2, 4, 12, tzinfo=WideTz()),
+            # The last representable day has no representable day end.
+            datetime(9999, 12, 31, 12, tzinfo=UTC), "9999-12-31T12:00:00Z"]
+        for bad in bad_as_of:
+            assert_validation_refusals(
+                ('bad_time', lambda bad=bad: shift_handover.handover_report(store, bad)),
+                ('bad_time', lambda bad=bad: shift_handover.record_handover(store, "ada", bad)),
+            )
+        # Record precedence: actor, then note, then as_of.
+        cases = [(("  ", 123, "junk"), "blank"), ((123, "", "junk"), "blank"),
+                 (("a" * 121, "", "junk"), "too_long"), (("ada", 123, "junk"), "bad_text"),
+                 (("ada", None, "junk"), "bad_text"),
+                 (("ada", "x" * 501, "junk"), "too_long"), (("ada", "", "junk"), "bad_time")]
+        for (actor, note, as_of), code in cases:
+            with raises_code(ValidationError, code):
+                shift_handover.record_handover(store, actor, as_of, note=note)
     assert shift_handover.handover_report(store, BASE) == snapshot == expected(world, BASE)
     # Exact boundaries admitted, padding stripped before storage.
     result = shift_handover.record_handover(
@@ -295,8 +301,7 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
     assert result["actor"] == "a" * 120 and result["note"] == "n" * 500
     blank_note = shift_handover.record_handover(store, "ada", BASE, note="   ")
     assert blank_note["note"] == ""
-    row = store.fetch_one("SELECT detail FROM audit_log WHERE id = ?",
-                          (blank_note["audit_id"],))
+    row = store.fetch_one("SELECT detail FROM audit_log WHERE id = ?", (blank_note["audit_id"],))
     assert row is not None and "; note:" not in row["detail"]
 
 def test_record_model_and_frozen_snapshot(store: Store) -> None:
@@ -326,8 +331,7 @@ def test_record_model_and_frozen_snapshot(store: Store) -> None:
         conn.execute("UPDATE rentals SET status = 'returned', returned_at = ? WHERE id = 1",
                      (ts(1),))
         conn.execute("UPDATE notifications SET read_at = ? WHERE read_at IS NULL", (ts(1),))
-    row_again = store.fetch_one("SELECT detail FROM audit_log WHERE id = ?",
-                                (result["audit_id"],))
+    row_again = store.fetch_one("SELECT detail FROM audit_log WHERE id = ?", (result["audit_id"],))
     assert row_again is not None and row_again["detail"] == row["detail"]
     moved = shift_handover.handover_report(store, BASE)
     assert 1 not in moved["out_rentals"]["ids"]
@@ -384,8 +388,7 @@ def test_current_register_attribution(store: Store) -> None:
         assert cleared[name] == {"count": 0, "ids": [], "items": []}
     assert cleared["summary"]["deposits_held_cents"] == 0
 
-def test_cli_handover_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_handover_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     opened = Store.open(db)
     seed_fleet(opened)
     add_rental(opened, 1, 1, [1], ts(-2), deposit=5000)  # overdue at BASE

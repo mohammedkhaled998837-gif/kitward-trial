@@ -38,14 +38,10 @@ that list only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_payment_trend import _SUM_KEYS, _decorate, _trend
-from kitward.asset_revenue_trend import (
-    _percent,
-    _require_filter,
-)
+from kitward.asset_revenue_trend import _percent, _require_filter
 from kitward.customer_payment_trend_cohort import aggregates as _aggregates
 from kitward.customer_payment_trend_cohort import blank_month as _blank_month
 from kitward.scoped_trend_support import customer_entry_head as _customer_entry_head
@@ -63,10 +59,9 @@ from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
-
-Instant = datetime | str
-
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 _fleet_months = _scoped_fleet_months_fn(_blank_month, _SUM_KEYS, "customer", ("settlement_count",))
 
@@ -82,19 +77,14 @@ _reasons = _reasons_fn(
 )
 
 
-def customer_payment_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def customer_payment_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly cash-collected trend per customer; read-only. Bad
     instants, reversed/empty or >10-year windows and unknown filters
     refused; ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, depot_code = call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     win = _report_window(starts_at, ends_at, limit, customer_code, field="customer_code")
     _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
     depot = _require_filter(store, depot_code, field="depot")
@@ -106,12 +96,9 @@ def customer_payment_trend_report(
         """
     )
     _require_known_code(
-        customers,
-        wanted,
-        message=f"customer {wanted!r} does not exist",
-        code="customer_not_found",
+        customers, wanted, message=f"customer {wanted!r} does not exist", code="customer_not_found"
     )
-    data = _aggregates(store, start_text, end_text, segments, depot, category)
+    data = _aggregates(store, _CohortWindow(start_text, end_text, segments), depot, category)
     entries: list[dict[str, Any]] = []
     for customer, customer_id, months in _entity_month_rows(
         customers, data, segments, _blank_month

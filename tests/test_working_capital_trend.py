@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
     audit_count,
     insert_asset,
     insert_category,
@@ -20,10 +21,7 @@ from conftest import (
 from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.working_capital import working_capital_report
-from kitward.working_capital_trend import (
-    working_capital_trend_report,
-    working_capital_trend_rows,
-)
+from kitward.working_capital_trend import working_capital_trend_report, working_capital_trend_rows
 
 AS_OF = "2026-06-30T23:59:59Z"
 
@@ -72,27 +70,13 @@ def _seed(store: Store) -> None:
     insert_payment(store, cust2, 2, "payment", 45000, "2026-05-10T09:00:00Z")
     insert_payment(store, cust2, 2, "refund", 5000, "2026-05-12T09:00:00Z")
     insert_payment(
-        store,
-        cust1,
-        1,
-        "refund",
-        20000,
-        "2026-05-20T09:00:00Z",
-        note="Deposit refund partial",
+        store, cust1, 1, "refund", 20000, "2026-05-20T09:00:00Z", note="Deposit refund partial"
     )
     # June: bill and part-collect 20000; a 10000 deposit is
     # over-refunded by 3000.
     insert_charge(store, 1, "rental", 20000, "2026-06-03T09:00:00Z")
     insert_payment(store, cust1, 1, "payment", 10000, "2026-06-10T09:00:00Z")
-    insert_payment(
-        store,
-        cust2,
-        3,
-        "refund",
-        13000,
-        "2026-06-17T09:00:00Z",
-        note="deposit refund",
-    )
+    insert_payment(store, cust2, 3, "refund", 13000, "2026-06-17T09:00:00Z", note="deposit refund")
     # After as_of: invisible to every month.
     insert_charge(store, 1, "rental", 77777, "2026-07-02T09:00:00Z")
 
@@ -245,26 +229,8 @@ def test_empty_store(store: Store) -> None:
     assert all(point["collection_percent"] is None for point in report["points"])
 
 
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 @pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"months": 0},
-        {"months": 37},
-        {"months": True},
-        {"limit": 0},
-        {"limit": 1001},
-    ],
+    "kwargs", [{"months": 0}, {"months": 37}, {"months": True}, {"limit": 0}, {"limit": 1001}]
 )
 def test_validation_matrix(store: Store, kwargs: dict[str, object]) -> None:
     with raises_code(ValidationError, "bad_int"):
@@ -280,5 +246,5 @@ def test_absurd_and_fractional_inputs(store: Store) -> None:
         working_capital_trend_report(store, as_of="2026-06-30T23:59:59")
     with raises_code(ValidationError, "bad_time"):
         working_capital_trend_report(
-            store, as_of=datetime(2026, 6, 30, 23, 59, 59, tzinfo=_OffsetLess())
+            store, as_of=datetime(2026, 6, 30, 23, 59, 59, tzinfo=OffsetlessTz())
         )

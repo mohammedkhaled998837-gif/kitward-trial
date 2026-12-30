@@ -7,12 +7,15 @@ from pathlib import Path
 import pytest
 
 from conftest import (
+    Capsys,
     cli_ok,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
     insert_returned_rental,
+    payment_row,
+    raises_code,
     run_cli,
     run_cli_json,
 )
@@ -35,11 +38,7 @@ def _movement(
     note: str = "",
     rental_id: int | None = None,
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, "
-        "note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, rental_id, kind, amount_cents, method, note, at),
-    )
+    payment_row(store, customer_id, rental_id, kind, amount_cents, at, note, method=method)
 
 
 def _seed_day(store: Store) -> None:
@@ -133,19 +132,15 @@ def test_empty_day_is_zero_not_an_error(store: Store) -> None:
 
 
 def test_count_specs_merge_and_seventy_five_is_7500_cents() -> None:
-    assert cash_drawer.parse_count_specs(["75x1", "0.25x4", "75=1"]) == {
-        7_500: 2,
-        25: 4,
-    }
+    assert cash_drawer.parse_count_specs(["75x1", "0.25x4", "75=1"]) == {7500: 2, 25: 4}
     for bad in ("75", "75x", "x2", "0x1", "-5x1", "5x-1"):
         with pytest.raises(ValidationError):
             cash_drawer.parse_count_specs([bad])
 
 
 def test_bad_inputs_refuse_typed(store: Store) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_timezone"):
         cash_drawer.reconcile_cash_drawer(store, day=DAY, tz="Nowhere/Special")
-    assert caught.value.code == "bad_timezone"
     with pytest.raises(ValidationError):
         cash_drawer.reconcile_cash_drawer(store, day="2026-02-30", tz=CAIRO)
     with pytest.raises(ValidationError):
@@ -162,18 +157,15 @@ def test_unreadable_movement_is_a_read_failure_not_none(store: Store) -> None:
         "note, created_at) VALUES (?, NULL, 'payment', 10.5, 'cash', '', ?)",
         (customer, "2026-01-05T08:00:00Z"),
     )
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "cash_drawer_read_failed", exit_status=2) as caught:
         cash_drawer.reconcile_cash_drawer(store, day=DAY, tz=CAIRO, counts={})
-    assert caught.value.code == "cash_drawer_read_failed"
-    assert caught.value.exit_status == 2
     assert "not the same as no movements" in caught.value.message
 
 
 def test_missing_payments_table_is_a_read_failure_not_none(store: Store) -> None:
     store.connection.execute("ALTER TABLE payments RENAME TO payments_gone")
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "cash_drawer_read_failed"):
         cash_drawer.reconcile_cash_drawer(store, day=DAY, tz=CAIRO, counts={})
-    assert caught.value.code == "cash_drawer_read_failed"
 
 
 def test_correction_releasing_applied_deposit_is_not_cash_out(store: Store) -> None:
@@ -276,10 +268,8 @@ def test_unreadable_created_at_is_a_read_failure_not_none(store: Store, stamp: s
     _movement(store, customer, "payment", 100, "2026-01-05T08:00:00Z", method="cash")
     # A stamp that cannot be read cannot be proved to be another day's.
     _movement(store, customer, "payment", 200, stamp, method="cash")
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "cash_drawer_read_failed", exit_status=2) as caught:
         cash_drawer.reconcile_cash_drawer(store, day=DAY, tz=CAIRO, counts={})
-    assert caught.value.code == "cash_drawer_read_failed"
-    assert caught.value.exit_status == 2
     assert "created_at" in caught.value.message
 
 
@@ -310,9 +300,7 @@ def test_spring_forward_day_is_twenty_three_hours(store: Store) -> None:
     assert result["balanced"] is True
 
 
-def test_cli_reconcile_balanced_and_short(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_reconcile_balanced_and_short(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "cli.db")
     cli_ok(db, capsys, "init")
     code, document = run_cli_json(

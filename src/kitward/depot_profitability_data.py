@@ -15,41 +15,23 @@ from functools import partial
 from typing import Any
 
 from kitward import revenue_by_category
+from kitward.asset_report_support import DAY_SECONDS as DAY
+from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
+from kitward.depot_profit_trend_support import band as band
 from kitward.scoped_trend_support import scoped_moment
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import checked_int as checked_int
 from kitward.trend_support import percent as percent
-from kitward.trend_support import threshold_band
-
-Instant = datetime | str
-UNATTRIBUTED = "unattributed"
-RENTABLE = ("available", "maintenance")
-DAY = 86400
-
+from kitward.trend_support import rounded_cents as round_half_up
 
 moment = partial(scoped_moment, type_name="an aware datetime or ISO-8601 text")
 
 
-def round_half_up(value: Fraction) -> int:
-    """An exact fraction as whole units, halves away from zero."""
-    if value < 0:
-        return -round_half_up(-value)
-    return (value.numerator * 2 + value.denominator) // (2 * value.denominator)
-
-
 def margin(profit: int, net: int) -> Fraction | None:
     return None if net <= 0 else Fraction(profit, net)
-
-
-def band(net: int, economic: int) -> str:
-    exact = margin(economic, net)
-    if exact is None:
-        return "no_revenue"
-    floors = ((Fraction(1, 4), "strong"), (Fraction(1, 10), "healthy"))
-    if exact > 0:
-        return threshold_band(exact, floors, "thin")
-    return "break_even" if exact == 0 else "loss_making"
 
 
 def maintenance(store: Store, start_text: str, end_text: str) -> dict[str, dict[str, int]]:
@@ -102,7 +84,7 @@ def fleet(
         entry = by_depot.setdefault(code, {
             "asset_count": 0, "replacement_cents": 0, "excluded_count": 0,
             "excluded_cents": 0, "exposure_seconds": 0, "booked_seconds": 0,
-            "wear_numerator": 0,
+            "wear_numerator": 0
         })  # fmt: skip
         replacement = int(row["replacement_cents"])
         if str(row["status"]) not in RENTABLE:
@@ -150,15 +132,10 @@ def fleet(
     return by_depot
 
 
-EMPTY_MAINTENANCE = {
-    "done_cents": 0,
-    "done_orders": 0,
-    "committed_cents": 0,
-    "committed_orders": 0,
-}
+EMPTY_MAINTENANCE = {"done_cents": 0, "done_orders": 0, "committed_cents": 0, "committed_orders": 0}
 EMPTY_FLEET: dict[str, Any] = {
     "asset_count": 0, "replacement_cents": 0, "excluded_count": 0, "excluded_cents": 0,
-    "exposure_seconds": 0, "booked_seconds": 0, "depreciation_cents": 0,
+    "exposure_seconds": 0, "booked_seconds": 0, "depreciation_cents": 0
 }  # fmt: skip
 
 
@@ -182,7 +159,7 @@ def window_rows(
             "maintenance": upkeep.get(code, EMPTY_MAINTENANCE),
             "fleet": homed.get(code, EMPTY_FLEET),
             "writeoff_cents": writeoff_cents if code == UNATTRIBUTED else 0,
-            "writeoff_count": writeoff_count if code == UNATTRIBUTED else 0,
+            "writeoff_count": writeoff_count if code == UNATTRIBUTED else 0
         }  # fmt: skip
     if writeoff_cents > 0 and UNATTRIBUTED not in rows:
         rows[UNATTRIBUTED] = {
@@ -190,7 +167,7 @@ def window_rows(
             "gross_cents": 0, "credits_cents": 0, "net_cents": 0,
             "charge_count": 0, "rental_count": 0,
             "maintenance": EMPTY_MAINTENANCE, "fleet": EMPTY_FLEET,
-            "writeoff_cents": writeoff_cents, "writeoff_count": writeoff_count,
+            "writeoff_cents": writeoff_cents, "writeoff_count": writeoff_count
         }  # fmt: skip
     return rows
 

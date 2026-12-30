@@ -15,12 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.depot_load_balance_scoring import merged_seconds
 from kitward.scoped_trend_support import merged_intervals as merged
 from kitward.store import Store
 from kitward.timeparse import parse_instant
-
-RENTABLE = ("available", "maintenance")
 
 
 @dataclass(frozen=True)

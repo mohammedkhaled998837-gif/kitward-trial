@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import cohort_state as _cohort_state
 from kitward.trend_support import reservation_lines as _reservation_lines
@@ -22,11 +23,11 @@ from kitward.trend_support import stamp_seen_counts as _stamp_seen_counts
 SUM_KEYS = (
     "gross_revenue_cents", "credits_cents", "net_revenue_cents", "maintenance_cents",
     "writeoff_cents", "depreciation_cents", "operating_profit_cents", "profit_cents",
-    "charge_count", "maintenance_order_count", "writeoff_count",
+    "charge_count", "maintenance_order_count", "writeoff_count"
 )  # fmt: skip
 STRAY_KEYS = (
     "gross_revenue_cents", "credits_cents", "net_revenue_cents",
-    "writeoff_cents", "charge_count", "writeoff_count",
+    "writeoff_cents", "charge_count", "writeoff_count"
 )  # fmt: skip
 
 
@@ -34,9 +35,10 @@ blank_month = _blank_month_fn(SUM_KEYS, ("rental_count",))
 
 
 def aggregates(
-    store: Store, start_text: str, end_text: str, segments: list[dict[str, Any]]
+    store: Store, cohort: _CohortWindow
 ) -> tuple[dict[tuple[int, str], dict[str, Any]], dict[str, dict[str, Any]], dict[str, int]]:
     """Per-asset monthly shares and unattributed months (exact cents)."""
+    start_text, end_text, segments = cohort
     state = _cohort_state(segments, blank_month, SUM_KEYS)
 
     lines_by_reservation = _reservation_lines(

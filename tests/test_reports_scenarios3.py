@@ -14,14 +14,12 @@ sit just after the run; hire windows themselves are exact.
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
-from pathlib import Path
-
-import pytest
 
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
     WIDE_REPORT_WINDOW,
+    Capsys,
     add_customer_cli,
     confirm_reservation_cli,
     create_reservation_cli,
@@ -41,10 +39,7 @@ from conftest import cli_ok as ok
 FLEET = (GENERATOR_CLI_ASSET, DRILL_CLI_ASSET)
 
 
-def test_margin_quality_and_rental_profitability_agree(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_margin_quality_and_rental_profitability_agree(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
 
@@ -60,12 +55,7 @@ def test_margin_quality_and_rental_profitability_agree(
         deposit="500.00",
     )
     return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-02-04T09:00:00Z",
-        damage="20.00",
-        cleaning="5.00",
+        db, capsys, str(rental_one), at="2026-02-04T09:00:00Z", damage="20.00", cleaning="5.00"
     )
     pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "125.00", "card")
     refund_deposit_cli(db, capsys, str(rental_one), "200.00")
@@ -153,40 +143,16 @@ def test_margin_quality_and_rental_profitability_agree(
     assert totals["outstanding_cents"] == 10_000
 
 
-def test_acquisition_and_value_matrix_over_january_cohort(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_acquisition_and_value_matrix_over_january_cohort(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
 
     # Both customers first hire in January; only CUST-1 returns in
     # February. Every hire is paid and its deposit refunded in full.
     for customer, asset, begins, ends, deposit, charge in (
-        (
-            "CUST-1",
-            "GEN-1",
-            "2026-01-05T09:00:00Z",
-            "2026-01-06T09:00:00Z",
-            "500.00",
-            "100.00",
-        ),
-        (
-            "CUST-2",
-            "DRILL-1",
-            "2026-01-12T09:00:00Z",
-            "2026-01-13T09:00:00Z",
-            "200.00",
-            "40.00",
-        ),
-        (
-            "CUST-1",
-            "GEN-1",
-            "2026-02-05T09:00:00Z",
-            "2026-02-06T09:00:00Z",
-            "500.00",
-            "100.00",
-        ),
+        ("CUST-1", "GEN-1", "2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "500.00", "100.00"),
+        ("CUST-2", "DRILL-1", "2026-01-12T09:00:00Z", "2026-01-13T09:00:00Z", "200.00", "40.00"),
+        ("CUST-1", "GEN-1", "2026-02-05T09:00:00Z", "2026-02-06T09:00:00Z", "500.00", "100.00"),
     ):
         _, rental = hire_cli(db, capsys, customer, begins, ends, asset, deposit=deposit)
         return_rental_cli(db, capsys, str(rental), at=ends)
@@ -231,10 +197,7 @@ def test_acquisition_and_value_matrix_over_january_cohort(
     assert stars["value_cents"] == 24_000
 
 
-def test_ageing_utilisation_gap_and_load_balance(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_ageing_utilisation_gap_and_load_balance(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
 
     # February hires, settled in full; nothing since.

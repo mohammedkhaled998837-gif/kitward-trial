@@ -6,19 +6,22 @@ from __future__ import annotations  # noqa: I001
 
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import (CLI_ACTOR, BrokenTz, OffsetlessTz, WideTz, audit_count,
-                      raises_code, run_cli_json)
+                      raises_code, run_cli_json,
+    UTC,
+    stamp_utc as stamp,
+    unchanged,
+)
 from kitward import payment_reminders
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 BASE = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 CREATED = "2026-01-01T00:00:00Z"
 LEVELS = ((1, "gentle", 1), (2, "firm", 14), (3, "final", 30), (4, "collections", 60))
@@ -26,8 +29,6 @@ BUCKETS = ("current_cents", "days_1_30_cents", "days_31_60_cents",
            "days_61_90_cents", "days_over_90_cents")
 CHANNELS = ("email", "phone", "letter", "sms", "in_person")
 
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def new_customer(store: Store, world: list[dict[str, Any]], code: str, *,
                  blocked: bool = False, name: str | None = None) -> dict[str, Any]:
@@ -54,8 +55,7 @@ def add_rental(store: Store, customer: dict[str, Any], due: datetime, charge: in
         (reservation_id, stamp(due - timedelta(days=30)), stamp(due), deposit, CREATED))
     rental = {"id": int(cursor.lastrowid or 0), "due": due, "charge": charge,
               "tied": 0, "deposit": deposit}
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at)"
+    store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at)"
         " VALUES (?, 'rental', ?, ?)", (rental["id"], charge, CREATED))
     customer["rentals"].append(rental)
     return rental
@@ -128,8 +128,7 @@ def expected_row(customer: dict[str, Any], moment: datetime, repeat: int) -> dic
                 next_due = min(candidates)
     elif oldest is not None:
         next_due = oldest + timedelta(days=1)
-    return {
-        "customer_code": customer["code"], "name": customer["name"],
+    return {"customer_code": customer["code"], "name": customer["name"],
         "contact": customer["contact"], "blocked": customer["blocked"],
         "balance_cents": balance, "deposit_held_cents":
         sum(r["deposit"] for r in customer["rentals"]) - customer["deposit_refunds"],
@@ -139,10 +138,8 @@ def expected_row(customer: dict[str, Any], moment: datetime, repeat: int) -> dic
         "implied_level": implied, "implied_level_name": implied_name,
         "reminders_sent": len(sent), "last_reminder":
         ({key: last[key] for key in ("id", "level", "level_name", "channel", "sent_at")}
-         if last else None),
-        "due": due, "due_reason": reason, "level": implied if due else None,
-        "level_name": implied_name if due else None,
-        "due_at": stamp(due_at) if due_at else None,
+         if last else None), "due": due, "due_reason": reason, "level": implied if due else None,
+        "level_name": implied_name if due else None, "due_at": stamp(due_at) if due_at else None,
         "next_due_at": stamp(next_due) if next_due else None}
 
 def expected_schedule(world: list[dict[str, Any]], moment: datetime,
@@ -267,90 +264,86 @@ def test_schedule_list_summary_models(store: Store, actor: str) -> None:
             store, actor, code, at=BASE + timedelta(days=offset), channel=channel,
             repeat_days=7)
         customer["sent"].append(sent)
-    before = audit_count(store)
-    for offset in (-10, -1, 0, 1, 13, 14, 29, 30, 59, 60, 90, 200):
-        for repeat in (1, 7, 14, 365):
-            moment = BASE + timedelta(days=offset, seconds=1)
-            schedule = payment_reminders.reminder_schedule(store, moment, repeat_days=repeat)
-            assert schedule == expected_schedule(world, moment, repeat)
-            for row in schedule["customers"]:
-                assert sum(row[key] for key in BUCKETS) == row["balance_cents"]
-                assert (row["due_at"] is None) != (row["next_due_at"] is None) or \
-                    row["oldest_due_at"] is None
-    sent_all = sorted((item for c in world for item in c["sent"]),
-                      key=lambda item: (item["sent_at"], item["id"]))
-    for code in (None, "ALPHA", "DELTA", " ALPHA "):
-        for level in (None, 1, 2, 3, 4):
-            chosen = [item for item in sent_all
-                      if (code is None or item["customer_code"] == code.strip())
-                      and (level is None or item["level"] == level)]
-            assert payment_reminders.list_reminders(store, code, level=level) == {
-                "reminders": chosen, "count": len(chosen), "unreadable_records": 0}
-    bounds = [None, BASE - timedelta(days=1), BASE, BASE + timedelta(days=2),
-              BASE + timedelta(days=20), BASE + timedelta(days=21)]
-    for start in bounds:
-        for end in bounds:
-            if start and end and end <= start:
-                continue
-            chosen = [item for item in sent_all
-                      if (start is None or item["sent_at"] >= stamp(start))
-                      and (end is None or item["sent_at"] < stamp(end))]
-            assert payment_reminders.reminder_summary(store, starts_at=start, ends_at=end) == {
-                "starts_at": stamp(start) if start else None,
-                "ends_at": stamp(end) if end else None, "count": len(chosen),
-                "customer_count": len({i["customer_code"] for i in chosen}),
-                "by_level": {name: sum(1 for i in chosen if i["level"] == level)
-                              for level, name, _d in LEVELS},
-                "by_channel": {ch: sum(1 for i in chosen if i["channel"] == ch)
-                               for ch in CHANNELS},
-                "balance_cents": sum(i["balance_cents"] for i in chosen),
-                "overdue_cents": sum(i["overdue_cents"] for i in chosen), "unreadable_records": 0}
-    assert audit_count(store) == before  # every read above wrote nothing
+    with unchanged(store, audit_count):  # every read above wrote nothing
+        for offset in (-10, -1, 0, 1, 13, 14, 29, 30, 59, 60, 90, 200):
+            for repeat in (1, 7, 14, 365):
+                moment = BASE + timedelta(days=offset, seconds=1)
+                schedule = payment_reminders.reminder_schedule(store, moment, repeat_days=repeat)
+                assert schedule == expected_schedule(world, moment, repeat)
+                for row in schedule["customers"]:
+                    assert sum(row[key] for key in BUCKETS) == row["balance_cents"]
+                    assert (row["due_at"] is None) != (row["next_due_at"] is None) or \
+                        row["oldest_due_at"] is None
+        sent_all = sorted((item for c in world for item in c["sent"]),
+                          key=lambda item: (item["sent_at"], item["id"]))
+        for code in (None, "ALPHA", "DELTA", " ALPHA "):
+            for level in (None, 1, 2, 3, 4):
+                chosen = [item for item in sent_all
+                          if (code is None or item["customer_code"] == code.strip())
+                          and (level is None or item["level"] == level)]
+                assert payment_reminders.list_reminders(store, code, level=level) == {
+                    "reminders": chosen, "count": len(chosen), "unreadable_records": 0}
+        bounds = [None, BASE - timedelta(days=1), BASE, BASE + timedelta(days=2),
+                  BASE + timedelta(days=20), BASE + timedelta(days=21)]
+        for start in bounds:
+            for end in bounds:
+                if start and end and end <= start:
+                    continue
+                chosen = [item for item in sent_all
+                          if (start is None or item["sent_at"] >= stamp(start))
+                          and (end is None or item["sent_at"] < stamp(end))]
+                assert payment_reminders.reminder_summary(store, starts_at=start, ends_at=end) == {
+                    "starts_at": stamp(start) if start else None,
+                    "ends_at": stamp(end) if end else None, "count": len(chosen),
+                    "customer_count": len({i["customer_code"] for i in chosen}),
+                    "by_level": {name: sum(1 for i in chosen if i["level"] == level)
+                                  for level, name, _d in LEVELS},
+                    "by_channel": {ch: sum(1 for i in chosen if i["channel"] == ch)
+                                   for ch in CHANNELS},
+                    "balance_cents": sum(i["balance_cents"] for i in chosen),
+                    "overdue_cents": sum(i["overdue_cents"] for i in chosen),
+                    "unreadable_records": 0}
 
 def test_validation_precedence_and_boundaries(store: Store, actor: str) -> None:
     world = seed_world(store)
-    before = audit_count(store)
-    stacked = [
-        ((" ", "bad code!", {"channel": "pigeon"}), ValidationError, "blank"),
-        ((actor, "bad code!", {"channel": "pigeon"}), ValidationError, "bad_code"),
-        ((actor, "ALPHA", {"channel": "pigeon", "note": "x" * 501}), ValidationError, "bad_choice"),
-        ((actor, "ALPHA", {"note": "x" * 501, "repeat_days": 0}), ValidationError, "too_long"),
-        ((actor, "ALPHA", {"note": None, "repeat_days": 0}), ValidationError, "bad_text"),
-        ((actor, "ALPHA", {"repeat_days": 0, "at": "junk"}), ValidationError, "bad_int"),
-        ((actor, "ALPHA", {"at": "junk"}), ValidationError, "bad_time"),
-        ((actor, "GHOST-1", {"at": BASE}), NotFoundError, "customer_not_found"),
-        ((actor, "DELTA", {"at": BASE}), StateError, "nothing_overdue"),
-        ((actor, "FOXTROT", {"at": BASE}), StateError, "nothing_overdue"),
-    ]
-    for (who, code, kwargs), error, expected_code in stacked:
-        with raises_code(error, expected_code):
-            payment_reminders.record_reminder_sent(store, who, code, **kwargs)
-    for bad_repeat in (0, 366, -1, True, 1.5, "14", 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:
-            payment_reminders.reminder_schedule(store, BASE, repeat_days=bad_repeat)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    for bad_at in (datetime(2026, 3, 1, 9), "", 0, "2026-03-01"):
-        with raises_code(ValidationError, "bad_time"):
-            payment_reminders.reminder_schedule(store, bad_at)  # type: ignore[arg-type]
-    for bad_at in (BASE.replace(tzinfo=OffsetlessTz()), BASE.replace(microsecond=500000),
-                   "2026-03-01T09:00:00.500Z", BASE.replace(tzinfo=BrokenTz()),
-                   BASE.replace(tzinfo=WideTz())):
-        with raises_code(ValidationError, "bad_time"):
-            payment_reminders.reminder_schedule(store, bad_at)
-    for bad_level in (0, 5, True, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:
-            payment_reminders.list_reminders(store, level=bad_level)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    with raises_code(ValidationError, "bad_int"):  # level judged before customer
-        payment_reminders.list_reminders(store, "GHOST-1", level=9)
-    with raises_code(NotFoundError, "customer_not_found"):
-        payment_reminders.list_reminders(store, "GHOST-1")
-    for start, end, code in ((BASE, BASE, "bad_window"), (BASE, BASE - timedelta(days=1),
-                              "bad_window"), ("junk", BASE, "bad_time"),
-                             (BASE, "2026-03-02T09:00:00.500Z", "bad_time")):
-        with raises_code(ValidationError, code):
-            payment_reminders.reminder_summary(store, starts_at=start, ends_at=end)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        stacked = [((" ", "bad code!", {"channel": "pigeon"}), ValidationError, "blank"),
+            ((actor, "bad code!", {"channel": "pigeon"}), ValidationError, "bad_code"),
+            ((actor, "ALPHA", {"channel": "pigeon", "note": "x" * 501}),
+             ValidationError, "bad_choice"),
+            ((actor, "ALPHA", {"note": "x" * 501, "repeat_days": 0}), ValidationError, "too_long"),
+            ((actor, "ALPHA", {"note": None, "repeat_days": 0}), ValidationError, "bad_text"),
+            ((actor, "ALPHA", {"repeat_days": 0, "at": "junk"}), ValidationError, "bad_int"),
+            ((actor, "ALPHA", {"at": "junk"}), ValidationError, "bad_time"),
+            ((actor, "GHOST-1", {"at": BASE}), NotFoundError, "customer_not_found"),
+            ((actor, "DELTA", {"at": BASE}), StateError, "nothing_overdue"),
+            ((actor, "FOXTROT", {"at": BASE}), StateError, "nothing_overdue"),]
+        for (who, code, kwargs), error, expected_code in stacked:
+            with raises_code(error, expected_code):
+                payment_reminders.record_reminder_sent(store, who, code, **kwargs)
+        for bad_repeat in (0, 366, -1, True, 1.5, "14", 10**5000):
+            with raises_code(ValidationError, "bad_int", short=True):
+                payment_reminders.reminder_schedule(store, BASE, repeat_days=bad_repeat)  # type: ignore[arg-type]
+        for bad_at in (datetime(2026, 3, 1, 9), "", 0, "2026-03-01"):
+            with raises_code(ValidationError, "bad_time"):
+                payment_reminders.reminder_schedule(store, bad_at)  # type: ignore[arg-type]
+        for bad_at in (BASE.replace(tzinfo=OffsetlessTz()), BASE.replace(microsecond=500000),
+                       "2026-03-01T09:00:00.500Z", BASE.replace(tzinfo=BrokenTz()),
+                       BASE.replace(tzinfo=WideTz())):
+            with raises_code(ValidationError, "bad_time"):
+                payment_reminders.reminder_schedule(store, bad_at)
+        for bad_level in (0, 5, True, "2", 10**5000):
+            with raises_code(ValidationError, "bad_int", short=True):
+                payment_reminders.list_reminders(store, level=bad_level)  # type: ignore[arg-type]
+        with raises_code(ValidationError, "bad_int"):  # level judged before customer
+            payment_reminders.list_reminders(store, "GHOST-1", level=9)
+        with raises_code(NotFoundError, "customer_not_found"):
+            payment_reminders.list_reminders(store, "GHOST-1")
+        for start, end, code in ((BASE, BASE, "bad_window"), (BASE, BASE - timedelta(days=1),
+                                  "bad_window"), ("junk", BASE, "bad_time"),
+                                 (BASE, "2026-03-02T09:00:00.500Z", "bad_time")):
+            with raises_code(ValidationError, code):
+                payment_reminders.reminder_summary(store, starts_at=start, ends_at=end)
     # Exact boundaries admitted; offset text normalised; padding stripped.
     sent = payment_reminders.record_reminder_sent(
         store, " " + "a" * 120 + " ", " ALPHA ", at="2026-03-01T11:00:00+02:00",

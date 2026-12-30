@@ -9,18 +9,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
+from kitward.ledger_rows import CHARGE_KINDS as KINDS
 from kitward.scoped_trend_support import cohort_blank_fn
 from kitward.store import Store
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-UNATTRIBUTED = "unattributed"
 SUM_KEYS = (
     "gross_revenue_cents", "credits_cents", "net_revenue_cents",
     "maintenance_cents", "committed_maintenance_cents", "gross_profit_cents",
-    "writeoff_cents", "operating_profit_cents",
+    "writeoff_cents", "operating_profit_cents"
 )  # fmt: skip
 COUNT_KEYS = (
-    "maintenance_order_count", "committed_maintenance_order_count", "writeoff_count",
+    "maintenance_order_count", "committed_maintenance_order_count", "writeoff_count"
 )  # fmt: skip
 
 

@@ -7,13 +7,16 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
     insert_returned_rental,
+    payment_row,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.payment_behaviour import (
@@ -27,22 +30,7 @@ START = "2026-01-01T00:00:00Z"
 END = "2026-04-01T00:00:00Z"
 
 
-def _event(
-    store: Store,
-    customer_id: int,
-    rental_id: int | None,
-    kind: str,
-    amount_cents: int,
-    at: str,
-    *,
-    method: str = "",
-    note: str = "",
-) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "
-        "method, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, rental_id, kind, amount_cents, method, note, at),
-    )
+_event = payment_row
 
 
 def _seed(store: Store) -> None:
@@ -86,13 +74,7 @@ def _seed(store: Store) -> None:
     _event(store, payer1, 1, "deposit", 50000, "2026-01-02T09:00:00Z")
     _event(store, payer1, 1, "payment", 10000, "2026-01-05T09:00:00Z", method="Card")
     _event(
-        store,
-        payer1,
-        1,
-        "refund",
-        50000,
-        "2026-01-12T09:00:00Z",
-        note="Deposit refund on return",
+        store, payer1, 1, "refund", 50000, "2026-01-12T09:00:00Z", note="Deposit refund on return"
     )
     _event(store, payer1, 1, "payment", 20000, "2026-01-19T09:00:00Z", method="card")
     _event(store, payer1, None, "payment", 30000, "2026-02-02T09:00:00Z", method="Bank Transfer")
@@ -363,27 +345,26 @@ def test_rows_flatten_and_foreign_refusal(store: Store) -> None:
         "net_settlement_cents": 175000,
         "reasons": "uses_writeoffs",
     }
-    with raises_code(ValidationError, "bad_report"):
-        payment_behaviour_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        payment_behaviour_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: payment_behaviour_rows({"customers": "nope"})),
+        ("bad_report", lambda: payment_behaviour_rows({})),
+    )
 
 
 def test_offset_equivalence_and_read_only(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    plain = payment_behaviour_report(store, START, END)
-    offset = payment_behaviour_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00"
-    )
-    aware = payment_behaviour_report(
-        store,
-        datetime(2026, 1, 1, tzinfo=timezone.utc),
-        datetime(2026, 4, 1, tzinfo=timezone.utc),
-    )
-    assert offset == plain
-    assert aware == plain
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        plain = payment_behaviour_report(store, START, END)
+        offset = payment_behaviour_report(
+            store, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00"
+        )
+        aware = payment_behaviour_report(
+            store,
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+            datetime(2026, 4, 1, tzinfo=timezone.utc),
+        )
+        assert offset == plain
+        assert aware == plain
 
 
 def test_empty_store(store: Store) -> None:

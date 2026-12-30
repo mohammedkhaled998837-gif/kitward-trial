@@ -2,63 +2,45 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import (
-    BrokenTz,
-    WideTz,
+    TAX_TREND_MONEY_KEYS,
+    assert_direction_counts,
     assert_payment_totals_reconcile,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     by_code,
-    insert_asset,
-    insert_category,
+    entry_codes,
+    hire_span,
     insert_charge,
-    insert_customer,
-    insert_depot,
-    insert_kit,
-    insert_returned_rental,
     month_field,
+    offset_trend_report,
+    partial_trend_report,
     raises_code,
+    read_only,
+    seed_kit_trend_registry,
 )
-from kitward.errors import NotFoundError, ValidationError
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
+from kitward.errors import ValidationError
 from kitward.kit_tax_trend import kit_tax_trend, kit_tax_trend_report, kit_tax_trend_rows
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single, assert_trend_unknown
 
 
 def _hire(store: Store, rental_id: int, customer: int, asset_ids: list[int]) -> None:
-    insert_returned_rental(
-        store,
-        rental_id,
-        customer,
-        asset_ids,
-        checked_out_at="2026-01-02T09:00:00Z",
-        due_at="2026-01-10T09:00:00Z",
-        deposit_held_cents=0,
-    )
+    hire_span(store, rental_id, customer, asset_ids, "2026-01-02T09:00:00Z", "2026-01-10T09:00:00Z")
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", north, tool, status="retired")
-    lone = insert_asset(store, "LONE-1", north, tool)
     # GEN-1 is shared: it counts in POWER-KIT and in GEN-KIT alike.
-    insert_kit(store, "POWER-KIT", [gen, drill])
-    insert_kit(store, "GEN-KIT", [gen])
-    insert_kit(store, "SAW-KIT", [saw])
-    insert_kit(store, "EMPTY-KIT", [])
+    _power, customer, gen, drill, saw, lone = seed_kit_trend_registry(
+        store, loose_code="LONE-1", drill_category="POWER"
+    )
 
     # Whole POWER-KIT hire, split half and half; tax grows.
     _hire(store, 1, customer, [gen, drill])
@@ -93,11 +75,10 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = kit_tax_trend_report(world, START, END, tax_percent=10)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = kit_tax_trend_report(world, START, END, tax_percent=10)
     assert report["tax_percent"] == 10
-    assert month_field(report["kits"], "kit_code") == [
+    assert entry_codes(report, "kits", "kit_code") == [
         "POWER-KIT",
         "GEN-KIT",
         "SAW-KIT",
@@ -242,27 +223,9 @@ def test_fleet_months_and_reconciliation(world: Store) -> None:
     assert totals["cleaning_charge_count"] == 3
     assert totals["other_charge_count"] == 3
     assert_payment_totals_reconcile(
-        totals,
-        "distinct_",
-        "unkitted_",
-        "unattributed_",
-        keys=(
-            "gross_taxable_cents",
-            "taxable_adjustments_cents",
-            "net_taxable_cents",
-            "taxable_base_cents",
-            "non_taxable_cents",
-            "charges_total_cents",
-            "tax_cents",
-            "total_with_tax_cents",
-        ),
+        totals, "distinct_", "unkitted_", "unattributed_", keys=TAX_TREND_MONEY_KEYS
     )
-    assert totals["direction_counts"] == {
-        "growing": 2,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 1,
-    }
+    assert_direction_counts(totals, growing=2, stable=0, declining=1, insufficient_data=1)
     # Zero tax: totals with tax are the charges themselves.
     untaxed = kit_tax_trend_report(world, START, END)
     assert untaxed["totals"]["tax_cents"] == 0
@@ -276,19 +239,33 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     assert filtered["kits"][0]["rank"] == 2  # fleet rank kept
     assert filtered["totals"]["tax_cents"] == 41700  # totals cover all
 
-    limited = kit_tax_trend_report(world, START, END, tax_percent=10, limit=2)
-    assert month_field(limited["kits"], "kit_code") == ["POWER-KIT", "GEN-KIT"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["tax_cents"] == 41700
+    assert_trend_limited(
+        kit_tax_trend_report,
+        world,
+        START,
+        END,
+        "kits",
+        "kit_code",
+        ["POWER-KIT", "GEN-KIT"],
+        tax_percent=10,
+        limit=2,
+        totals={"tax_cents": 41700},
+    )
 
-    single = kit_tax_trend(world, "SAW-KIT", START, END, tax_percent=10)
-    assert single["kit"]["kit_code"] == "SAW-KIT"
-    assert single["kit"]["rank"] == 3
+    single = assert_trend_single(
+        kit_tax_trend, world, "SAW-KIT", START, END, "kit", "kit_code", 3, tax_percent=10
+    )
     assert single["tax_percent"] == 10
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_tax_trend(world, "NOPE-KIT", START, END)
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_tax_trend_report(world, START, END, kit_code="NOPE-KIT")
+    assert_trend_unknown(
+        world,
+        START,
+        END,
+        "NOPE-KIT",
+        single=kit_tax_trend,
+        entity="kit",
+        report=kit_tax_trend_report,
+        filters=("kit",),
+    )
     with raises_code(ValidationError, "blank"):
         kit_tax_trend_report(world, START, END, kit_code="  ")
 
@@ -299,25 +276,17 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["tax_cents"] == 3000
     assert sum(r["tax_cents"] for r in rows) == 41700
     assert sum(r["charges_total_cents"] for r in rows) == 418502
-    with raises_code(ValidationError, "bad_report"):
-        kit_tax_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_tax_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_tax_trend_rows, "kits", "kit_code", "X")
 
 
 def test_partial_months_offset_and_empty(tmp_path: Path, world: Store) -> None:
-    partial = kit_tax_trend_report(
-        world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z", tax_percent=10
-    )
-    assert month_field(partial["months"], "complete") == [False, False]
+    partial = partial_trend_report(kit_tax_trend_report, world, tax_percent=10)
     # January charges fall before the window; February's count.
     assert partial["totals"]["window_taxable_base_cents"] == 75777
     assert partial["totals"]["window_tax_cents"] == 7578
     assert partial["totals"]["window_charges_total_cents"] == 76000
     assert partial["totals"]["window_charge_count"] == 5
-    offset = kit_tax_trend_report(
-        world, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00", tax_percent=10
-    )
+    offset = offset_trend_report(kit_tax_trend_report, world, tax_percent=10)
     assert offset["totals"]["window_tax_cents"] == 31578
 
     fresh = Store.open(tmp_path / "empty.db")
@@ -332,11 +301,10 @@ def test_partial_months_offset_and_empty(tmp_path: Path, world: Store) -> None:
 
 def test_validation(world: Store) -> None:
     assert_trend_validation(
-        kit_tax_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
+        kit_tax_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+        option=("tax_percent", (-1, 101, True, 1.5, "10", 10**5000)),
+        broken_tz=True,
     )
-    for bad_tax in (-1, 101, True, 1.5, "10", 10**5000):
-        with raises_code(ValidationError, "bad_int"):
-            kit_tax_trend_report(world, START, END, tax_percent=bad_tax)  # type: ignore[arg-type]
-    for bad in (BrokenTz(), WideTz()):
-        with raises_code(ValidationError, "bad_time"):
-            kit_tax_trend_report(world, datetime(2026, 1, 1, tzinfo=bad), END)

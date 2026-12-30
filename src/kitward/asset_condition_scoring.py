@@ -81,8 +81,7 @@ def score_at(
         photo_deduction += 5
 
     score = max(
-        Fraction(0),
-        Fraction(100) - inspection_deduction - damage_deduction - photo_deduction,
+        Fraction(0), Fraction(100) - inspection_deduction - damage_deduction - photo_deduction
     )
     reasons: list[str] = []
     if latest is None:

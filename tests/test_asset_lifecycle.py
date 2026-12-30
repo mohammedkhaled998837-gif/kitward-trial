@@ -3,28 +3,21 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import UTC, assert_validation_refusals, audit_row, raises_code, seed_fleet
 from kitward import asset_lifecycle
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-UTC = timezone.utc
 
 
 def _audit(
     store: Store, action: str, detail: object, created_at: str, *, actor: str = "sam"
 ) -> int:
     text = detail if isinstance(detail, str) else json.dumps(detail, sort_keys=True)
-    cursor = store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES (?, ?, 'asset', 1, ?, ?)",
-        (actor, action, text, created_at),
-    )
-    return int(cursor.lastrowid or 0)
+    return audit_row(store, action, "asset", 1, text, created_at, actor=actor)
 
 
 @pytest.fixture()
@@ -269,11 +262,7 @@ def test_window_kinds_and_limit(life: Store) -> None:
     assert kinds["counts_by_kind"] == {"maintenance": 1, "transfer": 1}
 
     capped = asset_lifecycle.asset_timeline(life, "GEN-1", limit=3)
-    assert [e["kind"] for e in capped["events"]] == [
-        "registered",
-        "rate_change",
-        "status_change",
-    ]
+    assert [e["kind"] for e in capped["events"]] == ["registered", "rate_change", "status_change"]
     assert capped["total_events"] == 18
     assert capped["truncated"] is True
     assert sum(capped["counts_by_kind"].values()) == 18
@@ -327,24 +316,28 @@ def test_rows_and_read_only(life: Store) -> None:
 def test_refusals(life: Store) -> None:
     with raises_code(NotFoundError, "asset_not_found"):
         asset_lifecycle.asset_timeline(life, "NOPE-1")
-    with raises_code(ValidationError, "bad_code"):
-        asset_lifecycle.asset_timeline(life, "not a code!")
-    with raises_code(ValidationError, "bad_kinds"):
-        asset_lifecycle.asset_timeline(life, "GEN-1", kinds="maintenance")
-    with raises_code(ValidationError, "bad_kinds"):
-        asset_lifecycle.asset_timeline(life, "GEN-1", kinds=[])
-    with raises_code(ValidationError, "bad_choice"):
-        asset_lifecycle.asset_timeline(life, "GEN-1", kinds=["explosion"])
-    with raises_code(ValidationError, "bad_window"):
-        asset_lifecycle.asset_timeline(
-            life, "GEN-1", starts_at="2026-02-02T00:00:00Z", ends_at="2026-02-02T00:00:00Z"
-        )
-    with raises_code(ValidationError, "bad_time"):
-        asset_lifecycle.asset_timeline(life, "GEN-1", starts_at=datetime(2026, 2, 2))
-    with raises_code(ValidationError, "bad_time"):
-        asset_lifecycle.asset_timeline(
-            life, "GEN-1", starts_at=datetime(2026, 2, 2, 9, 0, 0, 500000, tzinfo=UTC)
-        )
+    assert_validation_refusals(
+        ("bad_code", lambda: asset_lifecycle.asset_timeline(life, "not a code!")),
+        ("bad_kinds", lambda: asset_lifecycle.asset_timeline(life, "GEN-1", kinds="maintenance")),
+        ("bad_kinds", lambda: asset_lifecycle.asset_timeline(life, "GEN-1", kinds=[])),
+        ("bad_choice", lambda: asset_lifecycle.asset_timeline(life, "GEN-1", kinds=["explosion"])),
+        (
+            "bad_window",
+            lambda: asset_lifecycle.asset_timeline(
+                life, "GEN-1", starts_at="2026-02-02T00:00:00Z", ends_at="2026-02-02T00:00:00Z"
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: asset_lifecycle.asset_timeline(life, "GEN-1", starts_at=datetime(2026, 2, 2)),
+        ),
+        (
+            "bad_time",
+            lambda: asset_lifecycle.asset_timeline(
+                life, "GEN-1", starts_at=datetime(2026, 2, 2, 9, 0, 0, 500000, tzinfo=UTC)
+            ),
+        ),
+    )
     for bad_limit in (0, -1, True, 10**30):
         with raises_code(ValidationError, "bad_int"):
             asset_lifecycle.asset_timeline(life, "GEN-1", limit=bad_limit)  # type: ignore[arg-type]

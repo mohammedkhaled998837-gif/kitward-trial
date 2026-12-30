@@ -12,19 +12,15 @@ from typing import Any
 from kitward.blocks import asset_by_code
 from kitward.errors import NotFoundError, ValidationError
 from kitward.markers import checked_cents
-from kitward.store import Store, utc_now
+from kitward.store import Store, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
-from kitward.validation import optional_text, require_actor, require_choice
+from kitward.validation import checked_id, optional_text, require_actor, require_choice
 
 INSPECTION_RESULTS = ("pass", "fail")
 
 
 def _checked_rental_id(rental_id: int) -> int:
-    if isinstance(rental_id, bool) or not isinstance(rental_id, int):
-        raise ValidationError("rental_id must be a whole number", code="bad_int")
-    if not 1 <= rental_id <= 2**63 - 1:
-        raise ValidationError("rental_id is out of range", code="bad_int")
-    return rental_id
+    return checked_id(rental_id, field="rental_id")
 
 
 def _checked_damage(damage_cents: int) -> int:
@@ -34,14 +30,17 @@ def _checked_damage(damage_cents: int) -> int:
 
 
 def _inspection_row(store: Store, inspection_id: int) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT i.*, a.code AS asset_code FROM inspections i "
-        "JOIN assets a ON a.id = i.asset_id WHERE i.id = ?",
+    # Only called for a row just inserted.
+    return row_or_refuse(
+        store,
+        (
+            "SELECT i.*, a.code AS asset_code FROM inspections i "
+            "JOIN assets a ON a.id = i.asset_id WHERE i.id = ?"
+        ),
         (inspection_id,),
+        f"no inspection with id {inspection_id}",
+        error_code="inspection_not_found",
     )
-    if row is None:  # pragma: no cover - only called for a row just inserted
-        raise NotFoundError(f"no inspection with id {inspection_id}", code="inspection_not_found")
-    return row
 
 
 def record_inspection(

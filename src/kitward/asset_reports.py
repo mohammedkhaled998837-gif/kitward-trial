@@ -11,6 +11,8 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_SHARE_SQL, LINE_POSITIONS_CTE
+from kitward.asset_report_support import asset_id as _asset_id
 from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.validation import require_code
@@ -25,11 +27,7 @@ def asset_history(store: Store, asset_code: str) -> list[dict[str, Any]]:
     instant it happened (``at``), a ``kind`` and a human ``detail`` line
     with the ids and amounts an operator needs to follow it up.
     """
-    code = require_code(asset_code, field="asset_code")
-    asset = store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,))
-    if asset is None:
-        raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
-    asset_id = int(asset["id"])
+    asset_id = _asset_id(store, asset_code)
     return store.fetch_all(
         """
         SELECT at, kind, detail FROM (
@@ -123,29 +121,16 @@ def asset_roi(store: Store, asset_code: str) -> dict[str, Any]:
         raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
     asset_id = int(asset["id"])
     revenue_rows = store.fetch_all(
-        """
-        WITH line_positions AS (
-            SELECT rl.reservation_id AS reservation_id,
-                   rl.asset_id AS asset_id,
-                   COUNT(*) OVER (PARTITION BY rl.reservation_id) AS line_count,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY rl.reservation_id ORDER BY a.code
-                   ) AS position
-            FROM reservation_lines rl
-            JOIN assets a ON a.id = rl.asset_id
-        )
+        f"""
+        {LINE_POSITIONS_CTE}
         SELECT c.kind AS kind,
-               SUM(c.amount_cents / lp.line_count
-                   + CASE WHEN lp.position = 1
-                          THEN c.amount_cents
-                               - (c.amount_cents / lp.line_count) * lp.line_count
-                          ELSE 0 END) AS total_cents
+               SUM({CHARGE_SHARE_SQL}) AS total_cents
         FROM charges c
         JOIN rentals rt ON rt.id = c.rental_id
         JOIN line_positions lp ON lp.reservation_id = rt.reservation_id
         WHERE lp.asset_id = ? AND c.kind IN ('rental', 'late', 'damage')
         GROUP BY c.kind
-        """,
+        """,  # noqa: S608 -- fixed CTE/share constants, values bound
         (asset_id,),
     )
     by_kind = {row["kind"]: int(row["total_cents"]) for row in revenue_rows}

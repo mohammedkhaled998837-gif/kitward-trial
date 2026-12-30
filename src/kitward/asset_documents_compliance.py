@@ -18,11 +18,11 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from kitward import markers
 from kitward.asset_documents_markers import DOCUMENT_KINDS
 from kitward.asset_documents_markers import documents as _documents
 from kitward.asset_documents_markers import with_expiry as _with_expiry
 from kitward.errors import NotFoundError, ValidationError
-from kitward.markers import stored_moment
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_choice, require_code, require_int
@@ -34,20 +34,13 @@ MAX_WITHIN_DAYS = 3650
 
 
 def moment(value: datetime | str | None, *, field: str) -> datetime | None:
-    """An optional whole-second instant, aware datetime or ISO text, in UTC.
-
-    Fractional seconds are refused rather than truncated, and an
-    offset-less or broken tzinfo is refused rather than read in the
-    host's local zone; the offending value is never rendered, so an
-    absurd non-datetime cannot crash the refusal itself.
-    """
-    if value is None:
-        return None
-    if isinstance(value, str) and len(value.strip()) > 64:
-        # No ISO instant is this long; refuse before the parser can
-        # embed the whole refused text in its message.
-        raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
-    return stored_moment(value, field=field)
+    """An optional whole-second instant, aware datetime or ISO text, in UTC."""
+    return markers.checked_moment(
+        value,
+        field=field,
+        optional=True,
+        long_text_message=f"{field} must be an ISO-8601 instant",
+    )
 
 
 def as_of_moment(value: datetime | str | None) -> datetime:
@@ -56,10 +49,7 @@ def as_of_moment(value: datetime | str | None) -> datetime:
 
 
 def expiring_documents(
-    store: Store,
-    *,
-    within_days: int = 30,
-    as_of: datetime | str | None = None,
+    store: Store, *, within_days: int = 30, as_of: datetime | str | None = None
 ) -> dict[str, Any]:
     """Current documents expiring within the window, soonest first.
 
@@ -76,8 +66,7 @@ def expiring_documents(
         # as_of near 9999-12-31 has no representable horizon; refuse
         # typed rather than crash on the date arithmetic.
         raise ValidationError(
-            "as_of plus within_days is beyond the last representable instant",
-            code="bad_time",
+            "as_of plus within_days is beyond the last representable instant", code="bad_time"
         ) from None
     due: list[dict[str, Any]] = []
     for document in _documents(store):
@@ -109,8 +98,7 @@ def checked_requirements(
     """
     if not isinstance(required_kinds, Mapping):
         raise ValidationError(
-            "required_kinds must map category codes to document kinds",
-            code="bad_requirements",
+            "required_kinds must map category codes to document kinds", code="bad_requirements"
         )
     known = {str(row["code"]) for row in store.fetch_all("SELECT code FROM categories")}
     checked: dict[str, tuple[str, ...]] = {}
@@ -124,16 +112,14 @@ def checked_requirements(
             raise NotFoundError(f"no category with code {category!r}", code="category_not_found")
         if isinstance(raw_kinds, (str, bytes)) or not isinstance(raw_kinds, Iterable):
             raise ValidationError(
-                f"required kinds for {category} must be a list of kinds",
-                code="bad_requirements",
+                f"required kinds for {category} must be a list of kinds", code="bad_requirements"
             )
         kinds: list[str] = []
         for raw_kind in raw_kinds:
             kind = require_choice(raw_kind, DOCUMENT_KINDS, field="kind")
             if kind in kinds:
                 raise ValidationError(
-                    f"kind {kind!r} is required twice for {category}",
-                    code="duplicate_kind",
+                    f"kind {kind!r} is required twice for {category}", code="duplicate_kind"
                 )
             kinds.append(kind)
         checked[category] = tuple(kinds)

@@ -12,27 +12,29 @@ then pins ordering, validation precedence, the marker matrix, current
 # fmt: off
 from __future__ import annotations
 
-import json
 import random
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
+    assert_validation_refusals,
     audit_count,
     raises_code,
     run_cli_json,
     seed_fleet,
+    stamp,
+    unchanged,
 )
+from conftest import insert_audit_row as audit
 from kitward import asset_lifecycle as life
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
 KINDS = list(life.EVENT_KINDS)
 RANK = {kind: rank for rank, kind in enumerate(KINDS)}
@@ -62,21 +64,9 @@ MARKERS = [("asset_document.registered", "document", None),
            ("asset_disposal.completed", "disposal_completed", "completed_at")]
 
 
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def event(at, kind, source, source_id, detail):
     return {"at": at, "kind": kind, "source": source, "source_id": source_id,
             "title": TITLES[kind], "detail": detail}
-
-
-def audit(store, action, detail, created_at, *, entity="asset", entity_id=1, actor="sam"):
-    text = detail if isinstance(detail, str) else json.dumps(detail, sort_keys=True)
-    cursor = store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)", (actor, action, entity, entity_id, text, created_at))
-    return int(cursor.lastrowid or 0)
 
 
 def expected(events, unreadable, *, kinds=None, start=None, end=None, limit=None):
@@ -118,8 +108,7 @@ def build_world(store: Store):
         start = rng.choice(pool[1:])
         end = start + timedelta(days=rng.randint(1, 5))
         customer = rng.choice([1, 2, 3])
-        status = rng.choice(
-            ["draft", "confirmed", "fulfilled", "cancelled"])
+        status = rng.choice(["draft", "confirmed", "fulfilled", "cancelled"])
         quoted, rate, deposit = rng.randint(0, 90000), rng.randint(0, 20000), rng.randint(0, 60000)
         lines = [(1, rate, deposit)] + ([(2, 15000, 70000)] if i % 3 == 0 else [])
         cursor = conn.execute(
@@ -233,31 +222,29 @@ def build_world(store: Store):
 
 def test_seeded_life_exact_model(store: Store) -> None:
     events, unreadable = build_world(store)
-    before = audit_count(store)
-    assert life.asset_timeline(store, "GEN-1") == expected(events, unreadable)
-    rng = random.Random(99)
-    for _ in range(120):
-        kinds = rng.choice([None, rng.sample(KINDS, rng.randint(1, 6)),
-                            [rng.choice(KINDS)] * 3, tuple(rng.sample(KINDS, 4))])
-        start = rng.choice([None, BASE - timedelta(days=1)] +
-                           [BASE + timedelta(days=d, hours=h)
-                            for d, h in [(3, 9), (10, 0), (31, 9), (90, 0)]])
-        end = rng.choice([None] + [BASE + timedelta(days=d, hours=h)
-                                   for d, h in [(3, 9), (20, 7), (45, 9), (365, 0)]])
-        if start and end and end <= start:
-            continue
-        limit = rng.choice([None, 1, 2, 5, 17, 10000])
-        got = life.asset_timeline(store, " GEN-1 ", kinds=kinds, starts_at=start,
-                                  ends_at=end, limit=limit)
-        assert got == expected(events, unreadable, kinds=kinds, start=start, end=end, limit=limit)
-    assert audit_count(store) == before  # reads write nothing
+    with unchanged(store, audit_count):  # reads write nothing
+        assert life.asset_timeline(store, "GEN-1") == expected(events, unreadable)
+        rng = random.Random(99)
+        for _ in range(120):
+            kinds = rng.choice([None, rng.sample(KINDS, rng.randint(1, 6)),
+                                [rng.choice(KINDS)] * 3, tuple(rng.sample(KINDS, 4))])
+            start = rng.choice([None, BASE - timedelta(days=1)] +
+                               [BASE + timedelta(days=d, hours=h)
+                                for d, h in [(3, 9), (10, 0), (31, 9), (90, 0)]])
+            end = rng.choice([None] + [BASE + timedelta(days=d, hours=h)
+                                       for d, h in [(3, 9), (20, 7), (45, 9), (365, 0)]])
+            if start and end and end <= start:
+                continue
+            limit = rng.choice([None, 1, 2, 5, 17, 10000])
+            got = life.asset_timeline(store, " GEN-1 ", kinds=kinds, starts_at=start,
+                                      ends_at=end, limit=limit)
+            assert got == expected(events, unreadable, kinds=kinds, start=start,
+                                  end=end, limit=limit)
     quiet = life.asset_timeline(store, "GEN-2")
     # GEN-2 shares the multi-asset hires and has its own status/maintenance.
     assert quiet["events"][0]["kind"] == "registered"
-    assert {"maintenance", "status_change", "reservation"} <= {
-        e["kind"] for e in quiet["events"]}
-    assert not {"document", "fuel_purchase", "transfer"} & {
-        e["kind"] for e in quiet["events"]}
+    assert {"maintenance", "status_change", "reservation"} <= {e["kind"] for e in quiet["events"]}
+    assert not {"document", "fuel_purchase", "transfer"} & {e["kind"] for e in quiet["events"]}
     assert quiet["unreadable_records"] == 0
 
 
@@ -325,12 +312,11 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
             life.asset_timeline(store, "GEN-1", **kwargs)  # type: ignore[arg-type]
         assert len(str(caught.value)) < 400  # bad_choice lists every kind
     # Every argument fault beats an unknown asset; asset shape beats existence.
-    with raises_code(ValidationError, "bad_kinds"):
-        life.asset_timeline(store, "NOPE-1", kinds=[])
-    with raises_code(ValidationError, "bad_int"):
-        life.asset_timeline(store, "NOPE-1", limit=0)
-    with raises_code(ValidationError, "bad_code"):
-        life.asset_timeline(store, "not a code!")
+    assert_validation_refusals(
+        ("bad_kinds", lambda: life.asset_timeline(store, "NOPE-1", kinds=[])),
+        ("bad_int", lambda: life.asset_timeline(store, "NOPE-1", limit=0)),
+        ("bad_code", lambda: life.asset_timeline(store, "not a code!")),
+    )
     with raises_code(NotFoundError, "asset_not_found"):
         life.asset_timeline(store, "gen-1")  # codes are case-sensitive
     # Exact boundaries admitted; duplicates collapse, counts stay canonical.
@@ -417,9 +403,8 @@ def test_current_register_reflection(store: Store) -> None:
     assert depots <= {("NORTH", "EAST"), ("EAST", "NORTH")} and depots
 
 
-def test_cli_law(store: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> None:
     events, unreadable = build_world(store)
-    db = str(tmp_path / "kitward.db")
     code, doc = run_cli_json(db, capsys, "asset", "timeline", "GEN-1")
     assert code == 0 and doc == expected(events, unreadable)
     code, rows = run_cli_json(db, capsys, "asset", "timeline-rows", "GEN-1",

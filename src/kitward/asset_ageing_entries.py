@@ -11,32 +11,21 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import asset_head
 from kitward.asset_report_support import evaluation_instant as evaluation_instant
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
-Instant = datetime | str
-
-DAY_SECONDS = 86_400
-MAX_LIMIT = 1000
 MAX_STALE_DAYS = 3650
-RENTABLE = ("available", "maintenance")
 # (bucket, upper idle bound in days); dead is open-ended.
-BUCKETS = (
-    ("fresh", 30),
-    ("ageing", 90),
-    ("stale", 180),
-    ("dormant", 365),
-    ("dead", None),
-)
+BUCKETS = (("fresh", 30), ("ageing", 90), ("stale", 180), ("dormant", 365), ("dead", None))
 BUCKET_NAMES = ("out_on_hire", "never_hired", *(name for name, _ in BUCKETS))
-NEXT_BUCKET = {
-    "fresh": "ageing",
-    "ageing": "stale",
-    "stale": "dormant",
-    "dormant": "dead",
-}
+NEXT_BUCKET = {"fresh": "ageing", "ageing": "stale", "stale": "dormant", "dormant": "dead"}
 
 
 def bucket_for(idle_seconds: int) -> str:
@@ -115,12 +104,7 @@ def entry(row: dict[str, Any], as_of: datetime, stale_seconds: int) -> dict[str,
         reasons.append("no_inspection_record")
     daily_rate = int(row["daily_rate_cents"])
     return {
-        "asset_code": row["code"],
-        "name": row["name"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
-        "in_service_at": format_instant(in_service),
+        **asset_head(row, in_service),
         "hire_count": hire_count,
         "completed_hire_count": int(row["completed_hire_count"]),
         "last_checkout_at": row["last_checkout_at"],

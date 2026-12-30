@@ -12,18 +12,12 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
-from kitward.category_booking_trend_cohort import STATUSES
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
 from kitward.category_demand_trend import _percent, _rounded
 from kitward.category_demand_trend_reading import bookings_trend as trend
 from kitward.trend_support import growth_reasons as _growth_reasons
 
-__all__ = [
-    "average",
-    "average_days",
-    "month_view",
-    "reasons",
-    "trend",
-]
+__all__ = ["average", "average_days", "month_view", "reasons", "trend"]
 
 
 def average(total: int, count: int) -> float | None:

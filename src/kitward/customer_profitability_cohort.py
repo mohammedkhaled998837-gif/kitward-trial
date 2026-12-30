@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from kitward.discount_codes import DISCOUNT_ACTION
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
 from kitward.store import Store
 
 # Stored money is capped well below this digit count. Bounding the
@@ -25,7 +26,6 @@ _PRICING_DETAIL = re.compile(
     rf"cents, weekend uplift {_AMOUNT} cents, discount {_AMOUNT} cents, "
     rf"quoted {_AMOUNT} cents$"
 )
-CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 
 
 def charge_rows(store: Store, start_text: str, end_text: str) -> list[dict[str, Any]]:

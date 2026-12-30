@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import StateError, ValidationError
 from kitward.ledger import require_storable_cents
-from kitward.store import Store
+from kitward.store import Store, row_or_refuse
+from kitward.validation import checked_id as _checked_id
 
 CLAIM_STATUSES = ("open", "assessed", "approved", "settled", "rejected")
 
@@ -24,11 +25,7 @@ MAX_ID = 2**63 - 1
 
 
 def checked_id(value: int, *, field: str) -> int:
-    # Hand-checked so an absurd digit count is refused without ever
-    # rendering the value (int-to-text limits crash error formatting).
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ID:
-        raise ValidationError(f"{field} must be a positive whole number", code="bad_int")
-    return value
+    return _checked_id(value, field=field)
 
 
 def checked_cents(value: int, *, field: str, minimum: int) -> int:
@@ -47,10 +44,9 @@ CLAIM_SELECT = (
 
 
 def claim_row(store: Store, claim_id: int) -> dict[str, Any]:
-    row = store.fetch_one(CLAIM_SELECT + "WHERE cl.id = ?", (claim_id,))
-    if row is None:
-        raise NotFoundError(f"claim {claim_id} does not exist", code="not_found")
-    return row
+    return row_or_refuse(
+        store, CLAIM_SELECT + "WHERE cl.id = ?", (claim_id,), f"claim {claim_id} does not exist"
+    )
 
 
 def transition(

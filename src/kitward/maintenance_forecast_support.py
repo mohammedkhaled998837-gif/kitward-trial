@@ -8,35 +8,31 @@ assembly.
 
 from __future__ import annotations
 
-import re
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import ValidationError
-from kitward.store import utc_now
+from kitward import markers
+from kitward.timeparse import _FRACTIONAL as _FRACTIONAL
+from kitward.timeparse import UTC as UTC
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import parse_instant
-
-UTC = timezone.utc
-Instant = datetime | str
-
-_FRACTIONAL = re.compile(r"\.\d")
 
 
 def checked_instant(value: Instant | None, *, field: str) -> datetime:
-    if value is None:
-        return utc_now()
-    if isinstance(value, str):
-        if _FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return parse_instant(value, field=field)
-    if not isinstance(value, datetime) or value.tzinfo is None:
-        raise ValidationError(f"{field} must be a timezone-aware datetime", code="bad_time")
-    if value.microsecond:
-        # Stored instants have second precision; never truncate silently.
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    return value.astimezone(UTC)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        fractional_message=f"{field} must be a whole second",
+        fractional_regex=True,
+        naive_message=f"{field} must be a timezone-aware datetime",
+        naive_mode="naive",
+        now_if_none=True,
+        micro_message=f"{field} must be a whole second",
+    )
+    assert result is not None  # None defaults to now
+    return result
 
 
 def mean_cents(costs: list[int]) -> int:

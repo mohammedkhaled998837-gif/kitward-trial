@@ -53,19 +53,14 @@ from kitward.customer_acquisition_support import month_label as _month_label
 from kitward.customer_acquisition_support import month_start as _month_start
 from kitward.customer_acquisition_support import percent as _percent
 from kitward.customer_acquisition_support import presented as _presented
-from kitward.customer_acquisition_support import two_decimals as _two_decimals
 from kitward.customer_acquisition_support import wait_stats as _wait_stats
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import require_code
 
-__all__ = [
-    "Instant",
-    "acquisition_report",
-    "acquisition_rows",
-    "customer_acquisition",
-]
+__all__ = ["Instant", "acquisition_report", "acquisition_rows", "customer_acquisition"]
 
 # Zero-filled months are honest only while the span stays readable;
 # beyond fifty years the caller is naming the wrong instant.
@@ -93,9 +88,7 @@ def _registration_cohorts(customers: list[_Customer], moment: datetime) -> list[
 
 
 def _acquisition_months(
-    customers: list[_Customer],
-    monthly: dict[int, dict[str, int]],
-    moment: datetime,
+    customers: list[_Customer], monthly: dict[int, dict[str, int]], moment: datetime
 ) -> list[dict[str, Any]]:
     acquired_in: dict[int, list[_Customer]] = {}
     for customer in customers:
@@ -135,12 +128,7 @@ def _acquisition_months(
 
 def _waiting_bands(customers: list[_Customer], moment: datetime) -> dict[str, int]:
     """Waiting customers by how long they have waited at ``as_of``."""
-    bands = {
-        "within_30_days": 0,
-        "31_to_90_days": 0,
-        "91_to_365_days": 0,
-        "over_365_days": 0,
-    }
+    bands = {"within_30_days": 0, "31_to_90_days": 0, "91_to_365_days": 0, "over_365_days": 0}
     for customer in customers:
         if customer.acquired:
             continue
@@ -185,10 +173,7 @@ def _growth(months: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def acquisition_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, limit: int | None = None
 ) -> dict[str, Any]:
     """Read-only customer acquisition analysis at ``as_of``.
 
@@ -206,8 +191,7 @@ def acquisition_report(
     months = _acquisition_months(customers, monthly, moment)
     if len(cohorts) > _MAX_MONTHS or len(months) > _MAX_MONTHS:
         raise ValidationError(
-            "acquisition span exceeds 600 months; name an earlier as_of",
-            code="bad_window",
+            "acquisition span exceeds 600 months; name an earlier as_of", code="bad_window"
         )
     acquired = [customer for customer in customers if customer.acquired]
     waits = [_days(customer.wait_seconds or 0) for customer in acquired]
@@ -239,10 +223,7 @@ def acquisition_report(
 
 
 def customer_acquisition(
-    store: Store,
-    customer_code: str,
-    *,
-    as_of: Instant | None = None,
+    store: Store, customer_code: str, *, as_of: Instant | None = None
 ) -> dict[str, Any]:
     """One customer's acquisition facts; unknown codes are refused.
 

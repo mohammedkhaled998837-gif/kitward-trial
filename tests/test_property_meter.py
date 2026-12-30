@@ -11,7 +11,18 @@ from typing import Any
 
 import pytest
 
-from conftest import START, BrokenTz, OffsetlessTz, WideTz, at, seed_fleet, stamp
+from conftest import (
+    START,
+    BrokenTz,
+    Capsys,
+    OffsetlessTz,
+    WideTz,
+    at,
+    raises_code,
+    seeded_fleet_store,
+    stamp,
+    tables_snapshot,
+)
 from kitward import meter_log
 from kitward.errors import KitwardError
 from kitward.meter_log import list_readings, record_reading, usage_report
@@ -20,18 +31,11 @@ from kitward.store import Store
 CODES = ["GEN-1", "GEN-2", "DRILL-1", "SAW-1"]
 
 
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+seeded = seeded_fleet_store
 
 
 def snapshot(store: Store) -> tuple[Any, ...]:
-    return (
-        store.fetch_all("SELECT * FROM meter_readings ORDER BY id"),
-        store.fetch_all("SELECT * FROM assets ORDER BY id"),
-        store.fetch_all("SELECT * FROM audit_log ORDER BY id"),
-    )
+    return tables_snapshot(store, "meter_readings", "assets", "audit_log")
 
 
 def insert_rental(store, rental_id, asset_ids, customer_id, out, returned) -> None:
@@ -70,7 +74,7 @@ def test_seeded_walk_matches_model_after_every_operation(seeded: Store) -> None:
     clocks = {code: START for code in CODES}
     counts = dict.fromkeys(["ok", "backwards", "order", "state", "external", "status"], 0)
     next_id = 1
-    for step in range(260):
+    for _step in range(260):
         code, roll = rng.choice(CODES), rng.random()
         state = model[code]
         if roll < 0.14:  # external advance or knock-down, unlogged
@@ -101,9 +105,8 @@ def test_seeded_walk_matches_model_after_every_operation(seeded: Store) -> None:
             call = dict(at=moment, note=note, fuel_millilitres=fuel, source=source)
             if expected is not None:
                 counts[key] += 1
-                with pytest.raises(KitwardError) as caught:
+                with raises_code(KitwardError, expected):
                     record_reading(seeded, " tester ", code, value, **call)
-                assert caught.value.code == expected, (step, code, value, moment)
             else:
                 row = record_reading(seeded, " tester ", code, value, **call)
                 assert row["id"] == next_id
@@ -399,9 +402,8 @@ def test_validation_precedence_and_boundaries(seeded: Store, actor: str) -> None
         meter = kwargs.pop("meter")
         if "fuel" in kwargs:
             kwargs["fuel_millilitres"] = kwargs.pop("fuel")
-        with pytest.raises(KitwardError) as caught:
+        with raises_code(KitwardError, expected) as caught:
             record_reading(seeded, who, code, meter, **kwargs)
-        assert caught.value.code == expected, (who, code, overrides)
         assert len(caught.value.message) < 250
     assert snapshot(seeded) == before  # every refusal wrote nothing
     row = record_reading(
@@ -422,24 +424,21 @@ def test_validation_precedence_and_boundaries(seeded: Store, actor: str) -> None
     shifted = record_reading(seeded, actor, "GEN-2", 5, at=at(days=3).astimezone(plus_two))
     assert shifted["recorded_at"] == stamp(at(days=3))
     for threshold in (-1, True, 1.5):  # threshold judged before the asset
-        with pytest.raises(KitwardError) as caught:
+        with raises_code(KitwardError, "bad_int"):
             usage_report(seeded, "NOPE-1", START, at(days=7), anomaly_threshold_hours=threshold)
-        assert caught.value.code == "bad_int"
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "bad_window"):
         usage_report(seeded, "NOPE-1", at(days=7), at(days=7))
-    assert caught.value.code == "bad_window"
     bad_moment = datetime(2026, 2, 5, 9, tzinfo=OffsetlessTz())
     calls = [
         lambda: list_readings(seeded, starts_at=bad_moment),
         lambda: usage_report(seeded, g, bad_moment, at(days=7)),
     ]
     for call in calls:
-        with pytest.raises(KitwardError) as caught:
+        with raises_code(KitwardError, "bad_time"):
             call()
-        assert caught.value.code == "bad_time"
 
 
-def test_cli_meter_record_and_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_meter_record_and_list(tmp_path: Path, capsys: Capsys) -> None:
     from conftest import run_cli_json, seed_cli
 
     db = str(tmp_path / "cli.db")

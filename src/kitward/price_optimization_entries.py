@@ -28,14 +28,6 @@ def number(value: Fraction) -> int | float:
     return value.numerator if value.denominator == 1 else _rounded(value)
 
 
-def median(values: list[Fraction]) -> Fraction:
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
-
-
 def suggested_rate(rate: int, percent: int) -> int:
     """The grid rate: exact percent, half-up, at least a cent move."""
     moved = (rate * (100 + percent) + 50) // 100

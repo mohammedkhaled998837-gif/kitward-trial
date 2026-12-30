@@ -120,10 +120,7 @@ def schedule_row(
 
 
 def reminder_schedule(
-    store: Store,
-    as_of: Instant | None = None,
-    *,
-    repeat_days: int = 14,
+    store: Store, as_of: Instant | None = None, *, repeat_days: int = 14
 ) -> dict[str, Any]:
     """Read-only reminder position for every customer who owes money.
 

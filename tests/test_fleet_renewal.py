@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
-from conftest import insert_asset, insert_category, insert_depot, raises_code
+from conftest import (
+    UTC,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_category,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    unchanged,
+)
 from kitward import fleet_renewal
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2026-01-01T00:00:00Z"
 
 
@@ -25,23 +34,14 @@ def _asset(
     replacement: int,
     status: str = "available",
 ) -> None:
-    insert_asset(
-        store,
-        code,
-        depot,
-        category,
-        replacement_cents=replacement,
-        status=status,
-    )
+    insert_asset(store, code, depot, category, replacement_cents=replacement, status=status)
     store.connection.execute("UPDATE assets SET created_at = ? WHERE code = ?", (created, code))
 
 
 def _world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     # Five 365-day years from 2021-01-01 ends 2025-12-31: one day overdue.
     _asset(store, "OLD-1", north, power, created="2021-01-01T00:00:00Z", replacement=1000000)
@@ -72,9 +72,8 @@ def _report(store: Store, **kwargs: object) -> dict:
 
 def test_schedule_partitions_fleet_exactly(store: Store) -> None:
     _world(store)
-    audit_before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = _report(store)
-    assert store.fetch_one("SELECT COUNT(*) AS n FROM audit_log") == audit_before
+    with unchanged(store, audit_count):
+        report = _report(store)
 
     assert [entry["asset_code"] for entry in report["assets"]] == [
         "OLD-1",

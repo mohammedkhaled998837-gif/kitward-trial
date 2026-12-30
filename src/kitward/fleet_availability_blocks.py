@@ -13,20 +13,19 @@ from fractions import Fraction
 from typing import Any
 
 from kitward import markers
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.asset_report_support import checked_int as checked_int
 from kitward.asset_report_support import require_registered as require_registered
 from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
 from kitward.trend_support import percent as _percent
 from kitward.trend_support import rounded as _rounded
 
-Instant = datetime | str
-
-DAY_SECONDS = 86_400
-MAX_LIMIT = 1000
 MAX_HORIZON_DAYS = 90
-RENTABLE = ("available", "maintenance")
 # Covering-block kinds in priority order at as_of, highest first.
 STATE_OF_KIND = {
     "rental": "out_on_hire",
@@ -58,8 +57,7 @@ def horizon_end(moment: datetime, horizon: int) -> datetime:
         return moment + timedelta(days=horizon)
     except OverflowError as exc:
         raise ValidationError(
-            "as_of plus horizon_days is beyond the last representable instant",
-            code="bad_time",
+            "as_of plus horizon_days is beyond the last representable instant", code="bad_time"
         ) from exc
 
 

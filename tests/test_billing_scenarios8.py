@@ -11,16 +11,16 @@ calendar; returns fall in December 2026, so that window is fixed.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
-
-import pytest
 
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
+    Capsys,
     add_customer_cli,
-    cli_ok,
+    cancel_reservation_cli,
+    charge_rental_cli,
     confirm_reservation_cli,
+    create_kit_cli,
     create_reservation_cli,
     customer_balance_cli,
     hire_cli,
@@ -29,13 +29,14 @@ from conftest import (
     report_cli,
     return_rental_cli,
     seed_cli,
+    turnaround_ready_cli,
 )
 
 FLEET = (GENERATOR_CLI_ASSET, DRILL_CLI_ASSET)
 RETURN_WINDOW = ("--from", "2026-12-01T00:00:00Z", "--to", "2027-03-01T00:00:00Z")
 
 
-def _shared_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+def _shared_ledger(db: str, capsys: Capsys) -> None:
     """Two hires, one cancelled booking and one draft.
 
     CUST-1 hires the whole kit (generator 100.00 and drill 40.00 a
@@ -56,20 +57,7 @@ def _shared_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     """
     seed_cli(db, capsys, assets=FLEET)
     add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
-    cli_ok(
-        db,
-        capsys,
-        "kit",
-        "create",
-        "--code",
-        "KIT-1",
-        "--name",
-        "Site kit",
-        "--asset",
-        "GEN-1",
-        "--asset",
-        "DRILL-1",
-    )
+    create_kit_cli(db, capsys, "KIT-1", "Site kit", "GEN-1", "DRILL-1")
 
     _, rental_one = hire_cli(
         db,
@@ -82,42 +70,17 @@ def _shared_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
         deposit="700.00",
     )
     returned = return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-12-05T12:00:00Z",
-        damage="20.00",
-        cleaning="10.00",
+        db, capsys, str(rental_one), at="2026-12-05T12:00:00Z", damage="20.00", cleaning="10.00"
     )
     assert returned["late_days"] == 2
     # Returns queue turnaround; ready before either asset is hired again.
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-12-05T12:00:00Z")
-    cli_ok(db, capsys, "turnaround", "ready", "GEN-1", "--at", "2026-12-05T12:00:00Z")
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        str(rental_one),
-        "--kind",
-        "other",
-        "--amount",
-        "-10.00",
-        "--note",
-        "Goodwill: late delivery by us",
+    turnaround_ready_cli(db, capsys, "DRILL-1", at="2026-12-05T12:00:00Z")
+    turnaround_ready_cli(db, capsys, "GEN-1", at="2026-12-05T12:00:00Z")
+    charge_rental_cli(
+        db, capsys, str(rental_one), "other", "-10.00", note="Goodwill: late delivery by us"
     )
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        str(rental_one),
-        "--kind",
-        "damage",
-        "--amount",
-        "-5.00",
-        "--note",
-        "Part of the damage was fair wear",
+    charge_rental_cli(
+        db, capsys, str(rental_one), "damage", "-5.00", note="Part of the damage was fair wear"
     )
     pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "500.00", "card")
     refund_deposit_cli(db, capsys, str(rental_one), "625.00")
@@ -139,23 +102,13 @@ def _shared_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert customer_balance_cli(db, capsys, "CUST-2")["balance_cents"] == 0
 
     dropped = create_reservation_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-12-10T09:00:00Z",
-        "2026-12-11T09:00:00Z",
-        "GEN-1",
+        db, capsys, "CUST-1", "2026-12-10T09:00:00Z", "2026-12-11T09:00:00Z", "GEN-1"
     )
     confirm_reservation_cli(db, capsys, str(dropped["id"]))
-    cancelled = cli_ok(db, capsys, "reservation", "cancel", str(dropped["id"]))
+    cancelled = cancel_reservation_cli(db, capsys, str(dropped["id"]))
     assert cancelled["status"] == "cancelled"
     draft = create_reservation_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-12-12T09:00:00Z",
-        "2026-12-13T09:00:00Z",
-        "DRILL-1",
+        db, capsys, "CUST-2", "2026-12-12T09:00:00Z", "2026-12-13T09:00:00Z", "DRILL-1"
     )
     assert draft["status"] == "draft"
 
@@ -171,10 +124,7 @@ def _creation_window() -> tuple[str, str, str, str]:
     return ("--from", month_start(month_index - 2), "--to", month_start(month_index + 1))
 
 
-def test_cancellation_trends_read_the_order_book(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cancellation_trends_read_the_order_book(db: str, capsys: Capsys) -> None:
     _shared_ledger(db, capsys)
     window = _creation_window()
 
@@ -227,10 +177,7 @@ def test_cancellation_trends_read_the_order_book(
     assert rows["DRILL-1"]["quoted_lost_cents"] == 0
 
 
-def test_late_trends_read_the_returned_cohort(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_late_trends_read_the_returned_cohort(db: str, capsys: Capsys) -> None:
     _shared_ledger(db, capsys)
 
     # Two rentals came back in December: the kit two billable
@@ -289,10 +236,7 @@ def test_late_trends_read_the_returned_cohort(
     assert rows["DRILL-1"]["variance_cents"] == 6_000
 
 
-def test_damage_trends_keep_gross_credits_and_net_apart(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_damage_trends_keep_gross_credits_and_net_apart(db: str, capsys: Capsys) -> None:
     _shared_ledger(db, capsys)
 
     # The kit return carries 20.00 of damage less the 5.00

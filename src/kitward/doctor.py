@@ -62,12 +62,7 @@ _SAMPLE_LIMIT = 5
 _SEVERITY = {"ok": 0, "warning": 1, "critical": 2}
 
 
-def _check(
-    name: str,
-    severity: str,
-    detail: str,
-    ids: list[int],
-) -> dict[str, Any]:
+def _check(name: str, severity: str, detail: str, ids: list[int]) -> dict[str, Any]:
     """One check result; ``severity`` applies only when there are findings."""
     return {
         "name": name,
@@ -275,8 +270,7 @@ def doctor(store: Store, now: datetime | None = None) -> dict[str, Any]:
     moment = utc_now() if now is None else now
     if not isinstance(moment, datetime) or moment.tzinfo is None:
         raise ValidationError(
-            "now needs an explicit offset, for example 2026-01-05T09:00:00Z",
-            code="bad_time",
+            "now needs an explicit offset, for example 2026-01-05T09:00:00Z", code="bad_time"
         )
     now_text = format_instant(moment)
     checks = [

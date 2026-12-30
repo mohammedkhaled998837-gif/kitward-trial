@@ -38,7 +38,7 @@ handed over, not a claim that everything was tidy.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from kitward.errors import ValidationError
@@ -49,12 +49,11 @@ from kitward.shift_handover_sections import maintenance_items as _maintenance_it
 from kitward.shift_handover_sections import notification_items as _notification_items
 from kitward.shift_handover_sections import rental_items as _rental_items
 from kitward.store import Store
+from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant
 from kitward.validation import checked_optional_text, require_actor
 
 __all__ = ["handover_report", "record_handover"]
-
-UTC = timezone.utc
 
 
 def _moment(as_of: Instant | None) -> tuple[datetime, str]:
@@ -67,18 +66,13 @@ def _moment(as_of: Instant | None) -> tuple[datetime, str]:
         # representable instant on the last day; refuse typed instead
         # of overflowing in the day-end arithmetic.
         raise ValidationError(
-            "as_of is beyond the last day with a representable day end",
-            code="bad_time",
+            "as_of is beyond the last day with a representable day end", code="bad_time"
         )
     return moment, format_instant(moment)
 
 
 def _section(items: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "count": len(items),
-        "ids": [int(item["id"]) for item in items],
-        "items": items,
-    }
+    return {"count": len(items), "ids": [int(item["id"]) for item in items], "items": items}
 
 
 def handover_report(store: Store, as_of: Instant | None = None) -> dict[str, Any]:
@@ -125,11 +119,7 @@ def handover_report(store: Store, as_of: Instant | None = None) -> dict[str, Any
 
 
 def record_handover(
-    store: Store,
-    actor: str,
-    as_of: Instant | None = None,
-    *,
-    note: str = "",
+    store: Store, actor: str, as_of: Instant | None = None, *, note: str = ""
 ) -> dict[str, Any]:
     """Take the snapshot and mark the handover in the audit trail.
 

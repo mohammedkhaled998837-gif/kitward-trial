@@ -31,11 +31,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.errors import ValidationError
 from kitward.money import percent_of, require_cents
-from kitward.timeparse import billable_days
+from kitward.timeparse import WEEKDAY_NAMES as WEEKDAY_NAMES
+from kitward.timeparse import billable_days, zone_or_refuse
 from kitward.validation import require_int
 
 GRACE = timedelta(hours=2)
@@ -91,16 +91,11 @@ class PricingRule:
 
     def __post_init__(self) -> None:
         _checked_int(
-            self.weekend_uplift_percent,
-            field="weekend_uplift_percent",
-            minimum=0,
-            maximum=200,
+            self.weekend_uplift_percent, field="weekend_uplift_percent", minimum=0, maximum=200
         )
         if self.long_rental_threshold_days is not None:
             _checked_int(
-                self.long_rental_threshold_days,
-                field="long_rental_threshold_days",
-                minimum=2,
+                self.long_rental_threshold_days, field="long_rental_threshold_days", minimum=2
             )
         _checked_int(
             self.long_rental_discount_percent,
@@ -109,10 +104,7 @@ class PricingRule:
             maximum=90,
         )
         _checked_int(
-            self.customer_discount_percent,
-            field="customer_discount_percent",
-            minimum=0,
-            maximum=90,
+            self.customer_discount_percent, field="customer_discount_percent", minimum=0, maximum=90
         )
         if (self.weekend_days is None) != (self.weekend_timezone is None):
             raise ValidationError(
@@ -138,30 +130,15 @@ class PricingRule:
             _checked_timezone(self.weekend_timezone)
 
 
-WEEKDAY_NAMES = (
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-)
-
-
 def _checked_timezone(name: str | None) -> tzinfo:
     if not isinstance(name, str) or not name.strip():
         raise ValidationError(
             "weekend_timezone must be an IANA timezone name such as Africa/Cairo",
             code="bad_pricing_rule",
         )
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
-        raise ValidationError(
-            f"weekend_timezone {name!r} is not a known IANA timezone name",
-            code="bad_pricing_rule",
-        ) from exc
+    return zone_or_refuse(
+        name, "weekend_timezone {name!r} is not a known IANA timezone name", code="bad_pricing_rule"
+    )
 
 
 def weekend_definition(rule: PricingRule) -> str:
@@ -200,8 +177,7 @@ class RateBands:
                 isinstance(value, bool) or not isinstance(value, int) or value <= 0
             ):
                 raise ValidationError(
-                    f"{field} must be a positive whole number of cents",
-                    code="bad_rate_band",
+                    f"{field} must be a positive whole number of cents", code="bad_rate_band"
                 )
         if self.minimum_hours is not None:
             if (
@@ -210,13 +186,11 @@ class RateBands:
                 or not 1 <= self.minimum_hours <= 24
             ):
                 raise ValidationError(
-                    "minimum_hours must be a whole number from 1 to 24",
-                    code="bad_rate_band",
+                    "minimum_hours must be a whole number from 1 to 24", code="bad_rate_band"
                 )
             if self.hourly_rate_cents is None and self.half_day_rate_cents is None:
                 raise ValidationError(
-                    "minimum_hours needs an hourly or half-day rate to floor",
-                    code="bad_rate_band",
+                    "minimum_hours needs an hourly or half-day rate to floor", code="bad_rate_band"
                 )
 
     @property
@@ -244,11 +218,7 @@ def bands_from_row(row: Any) -> RateBands | None:
     minimum = row["minimum_hours"]
     if hourly is None and half_day is None and minimum is None:
         return None
-    return RateBands(
-        hourly_rate_cents=hourly,
-        half_day_rate_cents=half_day,
-        minimum_hours=minimum,
-    )
+    return RateBands(hourly_rate_cents=hourly, half_day_rate_cents=half_day, minimum_hours=minimum)
 
 
 def _remainder_cents(hours: int, daily_rate: int, bands: RateBands) -> int:
@@ -305,10 +275,7 @@ def checked_pricing_rule(rule: object) -> PricingRule | None:
     """
     if rule is None or isinstance(rule, PricingRule):
         return rule
-    raise ValidationError(
-        "pricing rule must be a PricingRule",
-        code="bad_pricing_rule",
-    )
+    raise ValidationError("pricing rule must be a PricingRule", code="bad_pricing_rule")
 
 
 def _checked_amounts(values: Sequence[int], *, field: str) -> list[int]:
@@ -326,9 +293,7 @@ def _checked_amounts(values: Sequence[int], *, field: str) -> list[int]:
 
 
 def _checked_quote_inputs(
-    days: int,
-    daily_rates_cents: Sequence[int],
-    deposits_cents: Sequence[int],
+    days: int, daily_rates_cents: Sequence[int], deposits_cents: Sequence[int]
 ) -> tuple[int, list[int], list[int]]:
     """Validate a day count and the per-asset rates and deposits.
 
@@ -341,16 +306,13 @@ def _checked_quote_inputs(
     deposits = _checked_amounts(deposits_cents, field="deposit_cents")
     if len(rates) != len(deposits):
         raise ValidationError(
-            "daily_rates_cents and deposits_cents must align per asset",
-            code="bad_quote",
+            "daily_rates_cents and deposits_cents must align per asset", code="bad_quote"
         )
     return checked_days, rates, deposits
 
 
 def quote(
-    days: int,
-    daily_rates_cents: Sequence[int],
-    deposits_cents: Sequence[int],
+    days: int, daily_rates_cents: Sequence[int], deposits_cents: Sequence[int]
 ) -> dict[str, int]:
     """Price ``days`` of hire for a set of assets.
 
@@ -440,8 +402,7 @@ def quote_window(
         checked_bands = [checked_rate_bands(band) for band in bands]
         if len(checked_bands) != len(rates):
             raise ValidationError(
-                "rate bands must align per asset with daily_rates_cents",
-                code="bad_quote",
+                "rate bands must align per asset with daily_rates_cents", code="bad_quote"
             )
         if any(band is not None and band.active for band in checked_bands):
             if checked_rule is not None:
@@ -529,8 +490,7 @@ def priced_segment_cents(
     if long_discount_earned:
         after_long_cents -= percent_of(subtotal_cents, checked_rule.long_rental_discount_percent)
     return max(
-        0,
-        after_long_cents - percent_of(after_long_cents, checked_rule.customer_discount_percent),
+        0, after_long_cents - percent_of(after_long_cents, checked_rule.customer_discount_percent)
     )
 
 

@@ -7,16 +7,15 @@ the trend report is assembled from.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from fractions import Fraction
 
+from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import WEEK as WEEK
 from kitward.timeparse import aware_instant
+from kitward.trend_support import Instant as Instant
 
-Instant = datetime | str
-
-WEEK = timedelta(days=7)
 SECONDS_PER_WEEK = 7 * 24 * 60 * 60
-RENTABLE = ("available", "maintenance")
 
 
 def instant(value: Instant, *, field: str) -> datetime:

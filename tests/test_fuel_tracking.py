@@ -2,34 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import timezone
-
 import pytest
 
-from conftest import at, audit_actions, raises_code, seed_fleet
+from conftest import (
+    assert_validation_refusals,
+    at,
+    audit_actions,
+    audit_count,
+    raises_code,
+    seeded_fleet_store,
+)
 from kitward import fuel_tracking, meter_log
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
-
-
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+seeded = seeded_fleet_store
 
 
 def set_meter(store: Store, code: str, meter_hours: int) -> None:
     store.connection.execute(
         "UPDATE assets SET meter_hours = ? WHERE code = ?", (meter_hours, code)
     )
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 @pytest.fixture()
@@ -204,18 +197,34 @@ def test_corrupt_marker_counted_not_guessed(world: Store) -> None:
 
 def test_purchase_refusals_write_nothing(seeded: Store, actor: str) -> None:
     before = audit_count(seeded)
-    with raises_code(ValidationError, "bad_int"):
-        fuel_tracking.record_purchase(seeded, actor, "GEN-1", 0, 100, at=at(days=1))
-    with raises_code(ValidationError, "bad_int"):
-        fuel_tracking.record_purchase(seeded, actor, "GEN-1", 10**12, 100, at=at(days=1))
-    with raises_code(ValidationError, "bad_money"):
-        fuel_tracking.record_purchase(seeded, actor, "GEN-1", 1_000, -1, at=at(days=1))
-    with raises_code(ValidationError, "bad_money"):
-        fuel_tracking.record_purchase(seeded, actor, "GEN-1", 1_000, 10**30, at=at(days=1))
-    with raises_code(ValidationError, "bad_time"):
-        fuel_tracking.record_purchase(
-            seeded, actor, "GEN-1", 1_000, 100, at=at(days=1).replace(tzinfo=None)
-        )
+    assert_validation_refusals(
+        (
+            "bad_int",
+            lambda: fuel_tracking.record_purchase(seeded, actor, "GEN-1", 0, 100, at=at(days=1)),
+        ),
+        (
+            "bad_int",
+            lambda: fuel_tracking.record_purchase(
+                seeded, actor, "GEN-1", 10**12, 100, at=at(days=1)
+            ),
+        ),
+        (
+            "bad_money",
+            lambda: fuel_tracking.record_purchase(seeded, actor, "GEN-1", 1_000, -1, at=at(days=1)),
+        ),
+        (
+            "bad_money",
+            lambda: fuel_tracking.record_purchase(
+                seeded, actor, "GEN-1", 1_000, 10**30, at=at(days=1)
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: fuel_tracking.record_purchase(
+                seeded, actor, "GEN-1", 1_000, 100, at=at(days=1).replace(tzinfo=None)
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "asset_not_found"):
         fuel_tracking.record_purchase(seeded, actor, "NOPE-1", 1_000, 100, at=at(days=1))
     seeded.connection.execute("UPDATE assets SET status = 'retired' WHERE code = 'GEN-1'")

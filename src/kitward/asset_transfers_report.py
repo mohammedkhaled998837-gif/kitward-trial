@@ -36,10 +36,10 @@ from kitward.errors import ValidationError
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant, require_window
 from kitward.transfers import TRANSFER_STATUSES
+from kitward.trend_support import Instant as Instant
 
 __all__ = ["Instant", "transfer_pair_rows", "transfer_report"]
 
-Instant = datetime | str
 
 _FRACTION = re.compile(r"T\d{2}:\d{2}:\d{2}\.\d")
 
@@ -59,8 +59,7 @@ def _checked_instant(value: Instant, *, field: str) -> datetime:
         return parse_instant(value, field=field)
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValidationError(
-            f"{field} must be an aware datetime or ISO-8601 text, got {value!r}",
-            code="bad_time",
+            f"{field} must be an aware datetime or ISO-8601 text, got {value!r}", code="bad_time"
         )
     if value.microsecond:
         raise ValidationError(

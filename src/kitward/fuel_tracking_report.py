@@ -15,19 +15,14 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from kitward.trend_support import ratio as per_hour
+
 __all__ = ["code", "litres", "per_hour", "report_row", "totals"]
 
 
 def litres(millilitres: int) -> float:
     """Whole millilitres as litres, exact to three decimal places."""
     return float((Decimal(millilitres) / Decimal(1000)).quantize(Decimal("0.001")))
-
-
-def per_hour(numerator: int, hours: int, places: str) -> float | None:
-    if hours <= 0:
-        return None
-    value = (Decimal(numerator) / Decimal(hours)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
-    return float(value)
 
 
 def code(hours: dict[int, dict[str, Any]], codes: dict[int, str], asset_id: int) -> str:

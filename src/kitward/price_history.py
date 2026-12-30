@@ -48,9 +48,7 @@ from kitward.price_history_markers import chain_break as _chain_break
 from kitward.price_history_markers import changes as _changes
 from kitward.price_history_markers import instant as _instant
 from kitward.price_history_markers import parse_marker as _parse_marker
-from kitward.price_history_markers import (
-    require_sound_history as _require_sound_history,
-)
+from kitward.price_history_markers import require_sound_history as _require_sound_history
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_actor, require_text
@@ -94,8 +92,7 @@ def record_rate_change(
     actor = require_actor(actor)
     cleaned_reason = require_text(reason, field="reason", max_length=500)
     new_rate = ledger.require_storable_cents(
-        require_cents(new_daily_rate_cents, field="daily rate", minimum=0),
-        field="daily rate",
+        require_cents(new_daily_rate_cents, field="daily rate", minimum=0), field="daily rate"
     )
     effective = utc_now().replace(microsecond=0) if at is None else _instant(at, field="at")
     if effective > utc_now():
@@ -134,8 +131,7 @@ def record_rate_change(
             )
         if new_rate == current:
             raise StateError(
-                f"asset {code!r} already rents at {current} cents per day",
-                code="rate_unchanged",
+                f"asset {code!r} already rents at {current} cents per day", code="rate_unchanged"
             )
         conn.execute("UPDATE assets SET daily_rate_cents = ? WHERE id = ?", (new_rate, asset["id"]))
         detail = json.dumps(
@@ -264,6 +260,5 @@ def rate_at(store: Store, asset_code: str, at: datetime | str) -> dict[str, Any]
     # Registration and the periods tile every instant from registration
     # onward, so reaching here means the stored created_at is malformed.
     raise StateError(  # pragma: no cover
-        f"rate timeline for asset {code!r} does not cover {stamp}",
-        code="rate_history_corrupt",
+        f"rate timeline for asset {code!r} does not cover {stamp}", code="rate_history_corrupt"
     )

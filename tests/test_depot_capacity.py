@@ -6,16 +6,19 @@ from typing import Any
 
 import pytest
 
-from conftest import at, insert_asset, insert_category, insert_depot, seed_fleet
+from conftest import (
+    at,
+    insert_asset,
+    insert_category,
+    insert_depot,
+    raises_code,
+    seeded_fleet_store,
+)
 from kitward import depot_capacity, transfers
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+fleet = seeded_fleet_store
 
 
 def depot(report: dict[str, Any], code: str) -> dict[str, Any]:
@@ -25,6 +28,12 @@ def depot(report: dict[str, Any], code: str) -> dict[str, Any]:
 def category(report: dict[str, Any], depot_code: str, category_code: str) -> dict[str, Any]:
     rows = depot(report, depot_code)["categories"]
     return next(row for row in rows if row["category_code"] == category_code)
+
+
+def assert_projection_conserves_fleet(report: dict[str, Any], total: int = 4) -> None:
+    # The projection conserves the fleet.
+    assert report["totals"]["current"] == report["totals"]["projected"] == total
+    assert report["totals"]["transfers_in"] == report["totals"]["transfers_out"] == 1
 
 
 def test_current_against_limit_headroom_and_over_capacity(fleet: Store) -> None:
@@ -161,9 +170,7 @@ def test_planned_transfer_moves_the_projection_not_the_current(fleet: Store, act
     assert report["over_capacity"] is False
     assert report["projected_over_capacity"] is True
     assert report["projected_over_capacity_depots"] == ["SOUTH"]
-    # The projection conserves the fleet.
-    assert report["totals"]["current"] == report["totals"]["projected"] == 4
-    assert report["totals"]["transfers_in"] == report["totals"]["transfers_out"] == 1
+    assert_projection_conserves_fleet(report)
 
 
 def test_in_transit_counts_received_and_cancelled_do_not_double(fleet: Store, actor: str) -> None:
@@ -207,13 +214,10 @@ def test_chained_transfers_land_at_the_final_depot_once(fleet: Store, actor: str
     assert east["transfers_in_codes"] == ["GEN-1"]
     assert east["projected"] == 1
     assert east["projected_over_capacity"] is True
-    assert report["totals"]["current"] == report["totals"]["projected"] == 4
-    assert report["totals"]["transfers_in"] == report["totals"]["transfers_out"] == 1
+    assert_projection_conserves_fleet(report)
 
 
-def test_categories_are_separate_rows_and_totals_keep_limits_apart(
-    fleet: Store,
-) -> None:
+def test_categories_are_separate_rows_and_totals_keep_limits_apart(fleet: Store) -> None:
     lift_id = insert_category(fleet, "LIFT")
     insert_asset(fleet, "HOIST-1", 1, lift_id)
     insert_asset(fleet, "HOIST-2", 1, lift_id, status="maintenance")
@@ -307,10 +311,8 @@ def test_validate_limits_normalises_codes(fleet: Store) -> None:
     ],
 )
 def test_bad_limits_are_refused(fleet: Store, limits: Any, code: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, code, exit_status=2):
         depot_capacity.capacity_report(fleet, limits)
-    assert caught.value.code == code
-    assert caught.value.exit_status == 2
 
 
 @pytest.mark.parametrize(
@@ -324,10 +326,8 @@ def test_bad_limits_are_refused(fleet: Store, limits: Any, code: str) -> None:
 def test_unknown_depot_or_category_is_not_an_empty_yard(
     fleet: Store, limits: Any, code: str
 ) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, code, exit_status=1):
         depot_capacity.capacity_report(fleet, limits)
-    assert caught.value.code == code
-    assert caught.value.exit_status == 1
 
 
 def test_capacity_rows_flatten_the_report(fleet: Store, actor: str) -> None:
@@ -366,7 +366,5 @@ def test_capacity_rows_flatten_the_report(fleet: Store, actor: str) -> None:
 
 @pytest.mark.parametrize("report", [{}, {"depots": "NORTH"}, {"depots": [{"categories": {}}]}])
 def test_capacity_rows_refuses_a_foreign_mapping(report: Any) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_report", exit_status=2):
         depot_capacity.capacity_rows(report)
-    assert caught.value.code == "bad_report"
-    assert caught.value.exit_status == 2

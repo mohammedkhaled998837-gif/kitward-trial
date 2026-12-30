@@ -61,10 +61,7 @@ def _utilisation_percent(balance_cents: int, limit_cents: int) -> float | None:
 
 
 def credit_control_report(
-    store: Store,
-    as_of: Instant | None = None,
-    *,
-    threshold_days: int = 30,
+    store: Store, as_of: Instant | None = None, *, threshold_days: int = 30
 ) -> dict[str, Any]:
     """Read-only credit position per owing or blocked-with-balance customer.
 
@@ -175,11 +172,7 @@ def credit_control_report(
 
 
 def apply_holds(
-    store: Store,
-    actor: str,
-    threshold_days: int = 30,
-    *,
-    as_of: Instant | None = None,
+    store: Store, actor: str, threshold_days: int = 30, *, as_of: Instant | None = None
 ) -> dict[str, Any]:
     """Block every customer the report recommends holding, atomically.
 
@@ -205,8 +198,7 @@ def apply_holds(
         for recommendation in report["recommended_holds"]:
             code = str(recommendation["customer_code"])
             conn.execute(
-                "UPDATE customers SET blocked = 1 WHERE id = ? AND blocked = 0",
-                (register[code],),
+                "UPDATE customers SET blocked = 1 WHERE id = ? AND blocked = 0", (register[code],)
             )
             detail = json.dumps(
                 {

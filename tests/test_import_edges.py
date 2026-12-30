@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
+from conftest import raises_code
 from kitward.errors import ValidationError
 from kitward.importing import import_records, parse_import_text
 from kitward.store import Store
@@ -75,28 +74,23 @@ def test_parse_import_text_huge_digit_count_is_row_error(seeded: Store, actor: s
 
 def test_import_refuses_unbounded_row_counts(seeded: Store, actor: str) -> None:
     records = [{"code": f"C-{index}", "name": "Bulk"} for index in range(10_001)]
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "too_many_rows"):
         import_records(seeded, actor, "customers", records)
-    assert raised.value.code == "too_many_rows"
     assert len(export_records(seeded, "customers")) == 3
     text = "code,name\n" + "".join(f"C-{index},Bulk\n" for index in range(10_001))
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "too_many_rows"):
         parse_import_text(text, "csv")
-    assert raised.value.code == "too_many_rows"
 
 
 def test_absurd_table_and_format_inputs_are_typed(seeded: Store, actor: str) -> None:
     huge = 10**5000
     for bad_table in (huge, ["assets"], None):
-        with pytest.raises(ValidationError) as raised:
+        with raises_code(ValidationError, "unknown_table"):
             export_records(seeded, bad_table)  # type: ignore[arg-type]
-        assert raised.value.code == "unknown_table"
-        with pytest.raises(ValidationError) as raised:
+        with raises_code(ValidationError, "not_importable"):
             import_records(seeded, actor, bad_table, [])  # type: ignore[arg-type]
-        assert raised.value.code == "not_importable"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_import_format"):
         parse_import_text("[]", huge)  # type: ignore[arg-type]
-    assert raised.value.code == "bad_import_format"
 
 
 def test_import_absurd_row_values_are_row_errors_not_crashes(seeded: Store, actor: str) -> None:
@@ -106,12 +100,7 @@ def test_import_absurd_row_values_are_row_errors_not_crashes(seeded: Store, acto
         actor,
         "customers",
         [
-            {
-                "code": "BLOCKED-HUGE",
-                "name": "Huge",
-                "credit_limit_cents": 0,
-                "blocked": huge,
-            },
+            {"code": "BLOCKED-HUGE", "name": "Huge", "credit_limit_cents": 0, "blocked": huge},
             {"code": "CREDIT-NEG-HUGE", "name": "Huge", "credit_limit_cents": -huge},
             {"code": "CREDIT-LIST", "name": "List", "credit_limit_cents": [huge]},
             {"code": "UNKNOWN-KEY", "name": "Keys", 1: "x", "surprise": "y"},
@@ -162,9 +151,8 @@ def test_parse_import_text_bom_and_nonstandard_json() -> None:
         '[{"code": "INF", "name": "Inf", "credit_limit_cents": Infinity}]',
         "[" * 100_000 + "]" * 100_000,
     ):
-        with pytest.raises(ValidationError) as raised:
+        with raises_code(ValidationError, "bad_import"):
             parse_import_text(text, "json")
-        assert raised.value.code == "bad_import"
 
 
 def test_csv_apostrophe_formula_round_trip(seeded: Store, tmp_path: Path) -> None:
@@ -241,18 +229,16 @@ def test_import_csv_header_errors_are_typed() -> None:
     # a typed refusal like data-row CSV errors, not a raw csv.Error
     # escaping the parser.
     for text in ("x" * 200_000 + ",name\nA,B\n",):
-        with pytest.raises(ValidationError) as raised:
+        with raises_code(ValidationError, "bad_import"):
             parse_import_text(text, "csv")
-        assert raised.value.code == "bad_import"
 
 
 def test_import_json_duplicate_keys_are_refused() -> None:
     # Duplicate keys in one object are ambiguous input: silently
     # keeping the last value would import a different row than the
     # file appears to describe.
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_import"):
         parse_import_text('[{"code": "FIRST", "code": "SECOND", "name": "Dup"}]', "json")
-    assert raised.value.code == "bad_import"
 
 
 def test_import_asset_falsy_status_is_not_silently_available(seeded: Store, actor: str) -> None:

@@ -9,7 +9,7 @@ from conftest import (
     at,
     confirm_ok,
     raises_code,
-    seed_fleet,
+    seeded_kit_fleet_store,
     set_asset_status,
     set_reservation_status,
 )
@@ -17,11 +17,7 @@ from kitward import bookings, pricing
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store, kits=True)
-    return store
+seeded = seeded_kit_fleet_store
 
 
 def draft(
@@ -131,11 +127,7 @@ def test_create_quote_uses_grace_so_26_hours_is_one_day(seeded: Store, actor: st
     result = draft(seeded, actor, ends=at(days=1, hours=2), assets=["GEN-1"])
     assert result["quoted_cents"] == 10000
     past = draft(
-        seeded,
-        actor,
-        customer="CUST-2",
-        ends=at(days=1, hours=2, seconds=1),
-        assets=["GEN-1"],
+        seeded, actor, customer="CUST-2", ends=at(days=1, hours=2, seconds=1), assets=["GEN-1"]
     )
     assert past["quoted_cents"] == 20000
 
@@ -152,23 +144,28 @@ def test_create_snapshots_survive_later_price_changes(seeded: Store, actor: str)
     assert fetched["lines"][0]["daily_rate_cents"] == 10000
 
 
-def test_create_expands_kits_to_member_assets(seeded: Store, actor: str) -> None:
-    result = draft(seeded, actor, kits=["KIT-A"])
-    assert [line["asset_code"] for line in result["lines"]] == ["DRILL-1", "GEN-1"]
-    assert result["quoted_cents"] == 28000
-    assert result["deposit_cents"] == 70000
-
-
-def test_create_combines_assets_and_kits(seeded: Store, actor: str) -> None:
-    result = draft(seeded, actor, assets=["SAW-1"], kits=["KIT-A"])
-    assert [line["asset_code"] for line in result["lines"]] == [
-        "DRILL-1",
-        "GEN-1",
-        "SAW-1",
-    ]
-    # Two days at (10000 + 4000 + 2500); deposits 50000 + 20000 + 10000.
-    assert result["quoted_cents"] == 33000
-    assert result["deposit_cents"] == 80000
+@pytest.mark.parametrize(
+    ("assets", "kits", "lines", "quoted_cents", "deposit_cents"),
+    [
+        (None, ["KIT-A"], ["DRILL-1", "GEN-1"], 28000, 70000),
+        # Two days at (10000 + 4000 + 2500); deposits 50000 + 20000 + 10000.
+        (["SAW-1"], ["KIT-A"], ["DRILL-1", "GEN-1", "SAW-1"], 33000, 80000),
+    ],
+    ids=["kits-expand", "assets-and-kits"],
+)
+def test_create_expands_kits_to_member_assets(
+    seeded: Store,
+    actor: str,
+    assets: list[str] | None,
+    kits: list[str],
+    lines: list[str],
+    quoted_cents: int,
+    deposit_cents: int,
+) -> None:
+    result = draft(seeded, actor, assets=assets, kits=kits)
+    assert [line["asset_code"] for line in result["lines"]] == lines
+    assert result["quoted_cents"] == quoted_cents
+    assert result["deposit_cents"] == deposit_cents
 
 
 @pytest.mark.parametrize(
@@ -250,12 +247,7 @@ def test_create_refuses_backwards_and_zero_length_windows(seeded: Store, actor: 
 def test_create_refuses_naive_datetimes_and_blank_actor(seeded: Store, actor: str) -> None:
     with raises_code(ValidationError, "bad_time"):
         bookings.create_reservation(
-            seeded,
-            actor,
-            "CUST-1",
-            datetime(2026, 2, 2, 9, 0),
-            at(days=1),
-            asset_codes=["GEN-1"],
+            seeded, actor, "CUST-1", datetime(2026, 2, 2, 9, 0), at(days=1), asset_codes=["GEN-1"]
         )
     with raises_code(ValidationError, "blank"):
         draft(seeded, "  ", assets=["GEN-1"])
@@ -435,12 +427,7 @@ def test_create_with_long_rental_rule_discounts_at_the_threshold(seeded: Store, 
     assert week["discount_cents"] == 7000
     assert week["quoted_cents"] == 63000
     short = draft(
-        seeded,
-        actor,
-        customer="CUST-2",
-        ends=at(days=6),
-        assets=["GEN-1"],
-        pricing_rule=rule,
+        seeded, actor, customer="CUST-2", ends=at(days=6), assets=["GEN-1"], pricing_rule=rule
     )
     assert short["discount_cents"] == 0
     assert short["quoted_cents"] == 60000

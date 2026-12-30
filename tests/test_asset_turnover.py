@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from conftest import OffsetlessTz as _Offsetless
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward.asset_turnover import asset_turnover, asset_turnover_report, turnover_rows
 from kitward.errors import NotFoundError, ValidationError
@@ -27,10 +32,8 @@ END = "2026-01-11T00:00:00Z"  # ten days; assets register at START
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     first = insert_customer(store, "CUST-1")
     second = insert_customer(store, "CUST-2")
@@ -92,20 +95,10 @@ def _seed(store: Store) -> None:
     insert_charge(store, 4, "rental", 9_000, "2026-01-02T00:00:00Z")
     insert_charge(store, 3, "rental", 777, END)  # at the end: excluded
     insert_maintenance_order(
-        store,
-        saw,
-        "2026-01-05T00:00:00Z",
-        "done",
-        5_000,
-        ends_at="2026-01-06T00:00:00Z",
+        store, saw, "2026-01-05T00:00:00Z", "done", 5_000, ends_at="2026-01-06T00:00:00Z"
     )
     insert_maintenance_order(
-        store,
-        saw,
-        "2026-01-07T00:00:00Z",
-        "scheduled",
-        99_000,
-        ends_at="2026-01-08T00:00:00Z",
+        store, saw, "2026-01-07T00:00:00Z", "scheduled", 99_000, ends_at="2026-01-08T00:00:00Z"
     )
 
 
@@ -115,9 +108,8 @@ def _entry(report: dict, code: str) -> dict:
 
 def test_turnover_exact_and_ranked(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = asset_turnover_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = asset_turnover_report(store, START, END)
     assert report["window_seconds"] == 10 * 86_400
     assert [e["asset_code"] for e in report["assets"]] == [
         "SAW-1",
@@ -383,11 +375,6 @@ def test_negative_and_no_revenue_bands(store: Store) -> None:
     assert report["totals"]["idle_rentable_assets"] == ["IDLE-1"]
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-
 def test_empty_store_offset_and_validation(store: Store) -> None:
     report = asset_turnover_report(store, START, END)
     assert report["assets"] == []
@@ -403,16 +390,16 @@ def test_empty_store_offset_and_validation(store: Store) -> None:
         datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=10),
     )
     assert aware["starts_at"] == START
-    with raises_code(ValidationError, "bad_window"):
-        asset_turnover_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        asset_turnover_report(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        asset_turnover_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        asset_turnover_report(store, datetime(2026, 1, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        asset_turnover_report(store, datetime(2026, 1, 1, tzinfo=_Offsetless()), END)
+    assert_validation_refusals(
+        ("bad_window", lambda: asset_turnover_report(store, END, START)),
+        ("bad_window", lambda: asset_turnover_report(store, START, START)),
+        ("bad_time", lambda: asset_turnover_report(store, "2026-01-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: asset_turnover_report(store, datetime(2026, 1, 1), END)),
+        (
+            "bad_time",
+            lambda: asset_turnover_report(store, datetime(2026, 1, 1, tzinfo=_Offsetless()), END),
+        ),
+    )
     for limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             asset_turnover_report(store, START, END, limit=limit)  # type: ignore[arg-type]

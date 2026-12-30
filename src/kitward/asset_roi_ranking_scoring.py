@@ -12,16 +12,15 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
-from kitward.asset_report_support import score_band, two_decimals
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import asset_head, score_band, two_decimals
 from kitward.markers import stored_moment
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import rounded_cents as rounded_cents
 
-Instant = datetime | str
-
-SECONDS_PER_DAY = 86_400
 SECONDS_PER_YEAR = 365 * SECONDS_PER_DAY
-MAX_LIMIT = 1000
 BANDS = (
     "paid_back",
     "near_payback",
@@ -115,12 +114,7 @@ def entry(
         projected_at = format_instant(moment + timedelta(seconds=whole_seconds))
 
     return {
-        "asset_code": row["code"],
-        "name": row["name"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
-        "in_service_at": format_instant(in_service),
+        **asset_head(row, in_service),
         "age_days": age_seconds // SECONDS_PER_DAY,
         "age_seconds": age_seconds,
         "replacement_cents": replacement_cents,

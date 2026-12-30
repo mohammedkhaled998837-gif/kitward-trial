@@ -2,46 +2,40 @@
 
 from __future__ import annotations
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
+    assert_count_values,
+    assert_customer_rate_filter_limit_single_rows,
+    assert_customer_rate_partial,
+    assert_empty_trend,
+    assert_fields,
+    assert_month_fields,
+    assert_offset_same_totals,
     assert_trend_validation,
-    audit_count,
     by_code,
-    insert_asset,
-    insert_category,
+    hire_span,
     insert_charge,
-    insert_customer,
-    insert_depot,
-    insert_returned_rental,
     insert_still_out_hire,
     month_field,
-    raises_code,
+    read_only,
+    seed_customer_rate_registry,
     seed_monthly_damage_hires,
+    trend_world,
 )
 from kitward.customer_damage_trend import (
     customer_damage_trend,
     customer_damage_trend_report,
     customer_damage_trend_rows,
 )
-from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
 ALPHA_DAMAGED = (1, 2, 3, 4, 5, 6)
 BETA_DAMAGED = (6, 5, 4, 3, 2, 1)
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
-    gen = insert_asset(store, "GEN-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, lift)
-    alpha = insert_customer(store, "ALPHA")
-    beta = insert_customer(store, "BETA")
-    gamma = insert_customer(store, "GAMMA", blocked=1)
-    insert_customer(store, "EMPTY")
+    gen, saw, alpha, beta, gamma = seed_customer_rate_registry(store)
     # ALPHA damages 1..6 of 10 a month at 200.00 gross, the January
     # one credited back 50.00 and claimed/settled beside it. BETA
     # mirrors 6..1 at 100.00. Blocked GAMMA: two January returns,
@@ -60,14 +54,8 @@ def _seed(store: Store) -> None:
     )
     insert_charge(store, claimed_rental, "damage", -5000, "2026-01-10T00:00:00Z")
     for rental_id in (121, 122):
-        insert_returned_rental(
-            store,
-            rental_id,
-            gamma,
-            [gen],
-            checked_out_at="2026-01-08T00:00:00Z",
-            due_at="2026-01-10T00:00:00Z",
-            deposit_held_cents=50000,
+        hire_span(
+            store, rental_id, gamma, [gen], "2026-01-08T00:00:00Z", "2026-01-10T00:00:00Z", 50000
         )
         insert_charge(store, rental_id, "damage", 300000, "2026-01-10T00:00:00Z")
     with store.transaction() as conn:
@@ -81,38 +69,38 @@ def _seed(store: Store) -> None:
     insert_still_out_hire(store, alpha, [gen])
 
 
-def test_exact_trend(store: Store) -> None:
-    _seed(store)
-    before = audit_count(store)
-    report = customer_damage_trend_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+world = trend_world(_seed)
+
+
+def test_exact_trend(world: Store) -> None:
+    with read_only(world):
+        report = customer_damage_trend_report(world, START, END)
     entries = by_code(report["customers"], "customer_code")
     alpha, beta, gamma, empty = (entries[code] for code in ("ALPHA", "BETA", "GAMMA", "EMPTY"))
 
-    assert month_field(alpha["months"], "damage_rate_percent") == [
-        10.0,
-        20.0,
-        30.0,
-        40.0,
-        50.0,
-        60.0,
-    ]
+    assert_month_fields(alpha["months"], damage_rate_percent=[10.0, 20.0, 30.0, 40.0, 50.0, 60.0])
     assert alpha["returns"] == 60 and alpha["damaged"] == 21 and alpha["undamaged"] == 39
     assert alpha["damage_rate_percent"] == 35.0
     assert alpha["slope_points_per_month"] == 10.0
     assert alpha["intercept_percent"] == 10.0
-    assert alpha["direction"] == "strong_worsening"
-    assert alpha["first_half_rate_percent"] == 20.0
-    assert alpha["second_half_rate_percent"] == 50.0
-    assert alpha["half_rate_change_points"] == 30.0
-    assert alpha["first_half_share_percent"] == 26.09  # 6 of 23
-    assert alpha["second_half_share_percent"] == 71.43  # 15 of 21
-    assert alpha["share_shift_points"] == 45.34
-    assert alpha["recent_momentum_points"] == 30.0
-    assert alpha["volatility_points"] == 17.08
-    assert alpha["coefficient_of_variation_percent"] == 48.8
-    assert alpha["peak_month"] == "2026-06" and alpha["peak_rate_percent"] == 60.0
-    assert alpha["trough_month"] == "2026-01" and alpha["trough_rate_percent"] == 10.0
+    # Half shares: 6 of 23, then 15 of 21.
+    assert_fields(
+        alpha,
+        direction="strong_worsening",
+        first_half_rate_percent=20.0,
+        second_half_rate_percent=50.0,
+        half_rate_change_points=30.0,
+        first_half_share_percent=26.09,
+        second_half_share_percent=71.43,
+        share_shift_points=45.34,
+        recent_momentum_points=30.0,
+        volatility_points=17.08,
+        coefficient_of_variation_percent=48.8,
+        peak_month="2026-06",
+        peak_rate_percent=60.0,
+        trough_month="2026-01",
+        trough_rate_percent=10.0,
+    )
     assert alpha["damage_gross_cents"] == 420000
     assert alpha["damage_credits_cents"] == 5000
     assert alpha["damage_net_cents"] == 415000
@@ -126,14 +114,17 @@ def test_exact_trend(store: Store) -> None:
     assert alpha["recovery_cents"] == 15000 and alpha["recovery_percent"] == 75.0
     assert alpha["share_percent"] == 47.73  # 21 of 44
     assert alpha["rank"] == 1
-    assert alpha["reasons"] == [
-        "damage_rate_rising",
-        "high_damage_rate",
-        "repeat_damage",
-        "credits_present",
-        "share_gaining",
-        "recent_surge",
-    ]
+    assert_fields(
+        alpha,
+        reasons=[
+            "damage_rate_rising",
+            "high_damage_rate",
+            "repeat_damage",
+            "credits_present",
+            "share_gaining",
+            "recent_surge",
+        ],
+    )
 
     assert beta["slope_points_per_month"] == -10.0
     assert beta["direction"] == "strong_improving"
@@ -145,14 +136,17 @@ def test_exact_trend(store: Store) -> None:
     assert beta["severity"] == {"minor": 0, "moderate": 21, "major": 0, "severe": 0}
     assert beta["claims"] == 0 and beta["recovery_percent"] is None
     assert beta["rank"] == 2
-    assert beta["reasons"] == [
-        "damage_rate_falling",
-        "high_damage_rate",
-        "repeat_damage",
-        "no_claims",
-        "share_losing",
-        "recent_drop",
-    ]
+    assert_fields(
+        beta,
+        reasons=[
+            "damage_rate_falling",
+            "high_damage_rate",
+            "repeat_damage",
+            "no_claims",
+            "share_losing",
+            "recent_drop",
+        ],
+    )
 
     assert gamma["returns"] == 2 and gamma["damaged"] == 2
     assert gamma["damage_rate_percent"] == 100.0
@@ -164,14 +158,17 @@ def test_exact_trend(store: Store) -> None:
     assert gamma["max_gross_cents"] == 300000
     assert gamma["severity"] == {"minor": 0, "moderate": 0, "major": 0, "severe": 2}
     assert gamma["rank"] == 3
-    assert gamma["reasons"] == [
-        "blocked_customer",
-        "high_damage_rate",
-        "severe_damage",
-        "no_claims",
-        "share_losing",
-        "sparse",
-    ]
+    assert_fields(
+        gamma,
+        reasons=[
+            "blocked_customer",
+            "high_damage_rate",
+            "severe_damage",
+            "no_claims",
+            "share_losing",
+            "sparse",
+        ],
+    )
 
     assert empty["direction"] == "no_returns" and empty["rank"] == 4
     assert empty["damage_rate_percent"] is None
@@ -201,76 +198,66 @@ def test_exact_trend(store: Store) -> None:
     assert totals["top_damage_customer"] == "ALPHA"
     assert totals["top_damage_share_percent"] == 47.73
     assert totals["damage_concentration_hhi"] == 4576.45
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["strong_improving"] == 1
-    assert totals["direction_counts"]["insufficient_data"] == 1
-    assert totals["direction_counts"]["no_returns"] == 1
+    assert_count_values(
+        totals,
+        "direction_counts",
+        strong_worsening=1,
+        strong_improving=1,
+        insufficient_data=1,
+        no_returns=1,
+    )
 
 
-def test_filters_limit_single_rows(store: Store) -> None:
-    _seed(store)
-    north = customer_damage_trend_report(store, START, END, depot_code="NORTH")
-    assert north["totals"]["returns"] == 62 and north["totals"]["damaged"] == 23
-    assert by_code(north["customers"], "customer_code")["BETA"]["direction"] == "no_returns"
-    lift = customer_damage_trend_report(store, START, END, category_code="LIFT")
-    assert lift["totals"]["returns"] == 60 and lift["totals"]["damaged"] == 21
-
-    limited = customer_damage_trend_report(store, START, END, limit=2)
-    assert [e["customer_code"] for e in limited["customers"]] == ["ALPHA", "BETA"]
-    assert limited["totals"]["damaged"] == 44
-
-    single = customer_damage_trend(store, "BETA", START, END)
-    assert single["rank"] == 2 and single["fleet_damaged"] == 44
-    assert single["direction"] == "strong_improving"
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_damage_trend(store, "NOPE", START, END)
-
-    rows = customer_damage_trend_rows(customer_damage_trend_report(store, START, END))
-    assert len(rows) == 24
-    assert sum(row["returns"] for row in rows) == 122
-    assert sum(row["damaged"] for row in rows) == 44
-    assert sum(row["damage_net_cents"] for row in rows) == 1225000
-    with raises_code(ValidationError, "bad_report"):
-        customer_damage_trend_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        customer_damage_trend_rows({"customers": [{"customer_code": "X"}]})
+def test_filters_limit_single_rows(world: Store) -> None:
+    assert_customer_rate_filter_limit_single_rows(
+        customer_damage_trend_report,
+        customer_damage_trend,
+        customer_damage_trend_rows,
+        world,
+        START,
+        END,
+        count_field="returns",
+        bad_field="damaged",
+        no_direction="no_returns",
+        money_field="damage_net_cents",
+        money_total=1225000,
+    )
 
 
-def test_partial_months(store: Store) -> None:
-    _seed(store)
-    report = customer_damage_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
-    assert month_field(report["months"], "complete") == [False, True, False]
-    # January returns landed on the 10th, before the window.
-    assert month_field(report["months"], "returns") == [0, 20, 20]
-    assert report["months"][0]["damage_rate_percent"] is None
+def test_partial_months(world: Store) -> None:
+    assert_customer_rate_partial(customer_damage_trend_report, world, "damage_rate_percent")
 
 
 def test_empty_store(store: Store) -> None:
-    report = customer_damage_trend_report(store, START, END)
-    assert report["customers"] == []
-    assert report["totals"]["returns"] == 0
-    assert report["totals"]["damage_rate_percent"] is None
-    assert report["totals"]["top_damage_customer"] is None
-    assert report["totals"]["damage_concentration_hhi"] is None
-
-
-def test_offset_equivalence(store: Store) -> None:
-    _seed(store)
-    utc = customer_damage_trend_report(store, START, END)
-    offset = customer_damage_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+    assert_empty_trend(
+        customer_damage_trend_report,
+        store,
+        START,
+        END,
+        "customers",
+        returns=0,
+        damage_rate_percent=None,
+        top_damage_customer=None,
+        damage_concentration_hhi=None,
     )
-    assert offset["totals"] == utc["totals"]
-    assert offset["starts_at"] == utc["starts_at"]
 
 
-def test_validation(store: Store) -> None:
-    _seed(store)
-    assert_trend_validation(customer_damage_trend_report, store, START, END)
-    for kwargs, code in (
-        ({"depot_code": "NOPE"}, "depot_not_found"),
-        ({"category_code": "NOPE"}, "category_not_found"),
-        ({"customer_code": "NOPE"}, "customer_not_found"),
-    ):
-        with raises_code(NotFoundError, code):
-            customer_damage_trend_report(store, START, END, **kwargs)
+def test_offset_equivalence(world: Store) -> None:
+    assert_offset_same_totals(
+        customer_damage_trend_report,
+        world,
+        START,
+        END,
+        "2026-01-01T02:00:00+02:00",
+        "2026-07-01T02:00:00+02:00",
+    )
+
+
+def test_validation(world: Store) -> None:
+    assert_trend_validation(
+        customer_damage_trend_report,
+        world,
+        START,
+        END,
+        filters={"depot_code": "NOPE", "category_code": "NOPE", "customer_code": "NOPE"},
+    )

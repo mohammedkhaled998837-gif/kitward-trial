@@ -26,7 +26,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.asset_profitability_trend_cohort import KINDS as _KINDS
 from kitward.asset_profitability_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.asset_profitability_trend_cohort import aggregates as _aggregates
 from kitward.asset_profitability_trend_cohort import blank_month as _blank_month
@@ -35,9 +34,12 @@ from kitward.asset_profitability_trend_support import moment as _moment
 from kitward.asset_profitability_trend_support import month_segments as _month_segments
 from kitward.asset_profitability_trend_support import percent as _percent
 from kitward.asset_profitability_trend_support import trend as _trend
+from kitward.asset_report_support import CHARGE_KINDS as _KINDS
 from kitward.asset_report_support import scoped_assets as _scoped_assets
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import UTILIZATION_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
 from kitward.trend_support import checked_window as _checked_window
@@ -53,23 +55,18 @@ __all__ = [
     "asset_profitability_trend_rows",
 ]
 
-_DIRECTIONS = ("improving", "stable", "declining", "insufficient_data")
 
-
-def asset_profitability_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def asset_profitability_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly profitability trend per asset; read-only. Bad instants,
     reversed/empty or >10-year windows refused; ``limit`` caps the list."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    limit = call.limit
     start, end, checked_limit = _checked_window(starts_at, ends_at, limit, moment_fn=_moment)
     start_text, end_text = format_instant(start), format_instant(end)
     segments = _month_segments(start, end)
     monthly, unattributed, kinds, monthly_rentals, charge_count, rental_count = _aggregates(
-        store, start_text, end_text, segments
+        store, _CohortWindow(start_text, end_text, segments)
     )
 
     assets = _scoped_assets(
@@ -151,7 +148,7 @@ def asset_profitability_trend_report(
         value_key="profit_cents",
         cumulative_key="cumulative_profit_cents",
         tail=lambda index, fleet, profit: {
-            "margin_percent": _percent(profit, int(fleet["net_revenue_cents"])),
+            "margin_percent": _percent(profit, int(fleet["net_revenue_cents"]))
         },
     )
 

@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.errors import ValidationError
 
 UTC = timezone.utc
+
+Instant = datetime | str
+
+WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+MAX_MONTHS = 600
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -50,8 +57,7 @@ def parse_instant(text: str, *, field: str = "time") -> datetime:
         ) from exc
     if parsed.tzinfo is None:
         raise ValidationError(
-            f"{field} needs an explicit offset, for example 2026-01-05T09:00:00Z",
-            code="bad_time",
+            f"{field} needs an explicit offset, for example 2026-01-05T09:00:00Z", code="bad_time"
         )
     return _canonical(parsed)
 
@@ -85,11 +91,7 @@ def aware_instant(value: datetime | str, *, field: str, fractional: str) -> date
                 else (", for example 2026-01-05T09:00:00Z")
             )
             raise ValidationError(f"{field} needs an explicit offset{example}", code="bad_time")
-        if value.microsecond and fractional in (
-            "refuse",
-            "refuse_keep",
-            "refuse_short_offset",
-        ):
+        if value.microsecond and fractional in ("refuse", "refuse_keep", "refuse_short_offset"):
             raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
         if value.microsecond and fractional in ("whole", "whole_datetime"):
             raise ValidationError(f"{field} must be a whole second", code="bad_time")
@@ -112,6 +114,26 @@ def parse_date(text: str, *, field: str = "date") -> date:
         return date.fromisoformat(cleaned)
     except ValueError as exc:
         raise ValidationError(f"{field} is not a real date: {text!r}", code="bad_date") from exc
+
+
+def require_day(value: date | str, *, field: str = "date") -> date:
+    """A calendar day, as a ``date`` or ``YYYY-MM-DD`` text; never a datetime."""
+    if isinstance(value, str):
+        return parse_date(value, field=field)
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValidationError(f"{field} must be a date like 2026-01-05", code="bad_date")
+    return value
+
+
+def zone_or_refuse(name: str, message: str, *, code: str = "bad_timezone") -> ZoneInfo:
+    """An IANA zone by name, refused by name when unknown.
+
+    ``message`` may name ``{name}``.
+    """
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise ValidationError(message.format(name=name), code=code) from exc
 
 
 def require_window(start: datetime, end: datetime, *, field: str = "window") -> None:

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from conftest import (
     CREATED,
     START,
+    assert_validation_refusals,
+    audit_count,
     ensure_depot_category,
     insert_asset,
     insert_maintenance,
@@ -15,12 +17,12 @@ from conftest import (
     seed_fleet,
     set_asset_status,
     stamp,
+    unchanged,
 )
+from conftest import kit_reservation_row as _reservation
 from kitward import kit_pricing, pricing
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-UTC = timezone.utc
 
 
 def _kit(store: Store, code: str, asset_ids: list[int]) -> None:
@@ -34,27 +36,6 @@ def _kit(store: Store, code: str, asset_ids: list[int]) -> None:
                 "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)",
                 (cursor.lastrowid, asset_id),
             )
-
-
-def _reservation(
-    store: Store,
-    reservation_id: int,
-    asset_id: int,
-    starts: datetime,
-    ends: datetime,
-    status: str = "confirmed",
-) -> None:
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (reservation_id, stamp(starts), stamp(ends), status, CREATED),
-        )
-        conn.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
 
 
 def test_percent_bundle_exact_vs_components(store: Store) -> None:
@@ -99,11 +80,7 @@ def test_fixed_bundle_above_components_negative_saving_exact(store: Store) -> No
     result = kit_pricing.kit_price_preview(
         store, "KIT-A", START, START + timedelta(days=2), bundle_daily_rate_cents=15000
     )
-    assert result["bundle"] == {
-        "kind": "fixed_daily",
-        "percent": None,
-        "daily_rate_cents": 15000,
-    }
+    assert result["bundle"] == {"kind": "fixed_daily", "percent": None, "daily_rate_cents": 15000}
     assert result["components"]["rental_cents"] == 28000
     assert result["bundle_side"]["rental_cents"] == 30000
     assert result["saving_cents"] == -2000
@@ -150,12 +127,7 @@ def test_pricing_rule_and_grace_apply_to_both_sides(store: Store) -> None:
     friday = START + timedelta(days=4)
     rule = pricing.PricingRule(weekend_uplift_percent=25, customer_discount_percent=10)
     result = kit_pricing.kit_price_preview(
-        store,
-        "KIT-A",
-        friday,
-        friday + timedelta(days=3),
-        bundle_percent=15,
-        pricing_rule=rule,
+        store, "KIT-A", friday, friday + timedelta(days=3), bundle_percent=15, pricing_rule=rule
     )
     assert result["days"] == 3
     assert result["components"]["base_cents"] == 42000
@@ -347,10 +319,8 @@ def test_rows_flatten_and_foreign_refusal(store: Store) -> None:
 def test_refusals_and_read_only(store: Store) -> None:
     seed_fleet(store, kits=True)
     ends = START + timedelta(days=1)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    kit_pricing.kit_price_preview(store, "KIT-A", START, ends, bundle_percent=10)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    with unchanged(store, audit_count):
+        kit_pricing.kit_price_preview(store, "KIT-A", START, ends, bundle_percent=10)
 
     with raises_code(NotFoundError, "kit_not_found"):
         kit_pricing.kit_price_preview(store, "NOPE", START, ends, bundle_percent=10)
@@ -367,17 +337,27 @@ def test_refusals_and_read_only(store: Store) -> None:
     ):
         with raises_code(ValidationError, "bad_bundle_price"):
             kit_pricing.kit_price_preview(store, "KIT-A", START, ends, **kwargs)
-    with raises_code(ValidationError, "bad_time"):
-        kit_pricing.kit_price_preview(
-            store, "KIT-A", START.replace(microsecond=1), ends, bundle_percent=10
-        )
-    with raises_code(ValidationError, "bad_time"):
-        kit_pricing.kit_price_preview(
-            store, "KIT-A", START.replace(tzinfo=None), ends, bundle_percent=10
-        )
-    with raises_code(ValidationError, "bad_window"):
-        kit_pricing.kit_price_preview(store, "KIT-A", ends, START, bundle_percent=10)
-    with raises_code(ValidationError, "bad_pricing_rule"):
-        kit_pricing.kit_price_preview(
-            store, "KIT-A", START, ends, bundle_percent=10, pricing_rule="cheap"
-        )
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: kit_pricing.kit_price_preview(
+                store, "KIT-A", START.replace(microsecond=1), ends, bundle_percent=10
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: kit_pricing.kit_price_preview(
+                store, "KIT-A", START.replace(tzinfo=None), ends, bundle_percent=10
+            ),
+        ),
+        (
+            "bad_window",
+            lambda: kit_pricing.kit_price_preview(store, "KIT-A", ends, START, bundle_percent=10),
+        ),
+        (
+            "bad_pricing_rule",
+            lambda: kit_pricing.kit_price_preview(
+                store, "KIT-A", START, ends, bundle_percent=10, pricing_rule="cheap"
+            ),
+        ),
+    )

@@ -2,18 +2,15 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; import re; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
+import random; import re; from datetime import datetime, timedelta
+from typing import Any; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_customer, raises_code,
-    run_cli_json, seed_cli)
+    run_cli_json, seed_cli,
+    stamp,
+    unchanged, md_h as D, percent_2dp as pct,
+)
 from kitward import customer_profitability as cp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(m, d, h=9): return datetime(2026, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rc(fr):
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-def pct(part, total): return None if total <= 0 else rc(Fraction(part * 10000, total)) / 100
 CUSTOMERS = [("ALPHA-1", 0), ("BRAVO-1", 1), ("CHARLIE-1", 0), ("DELTA-1", 0),
     ("echo-1", 0), ("FOXTROT-1", 0)]
 # customer index, charges (kind, cents, at); one rental per entry
@@ -144,34 +141,35 @@ def model(start, end, customer_code=None, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "customers": selected,
         "customer_count": len(selected), "truncated": truncated, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    counters = dict.fromkeys(("truncated", "filtered", "unreadable", "negative", "share_none",
-        "rate_none", "quiet", "tie"), 0)
-    cases = [(D(1, 1), D(4, 1), None, None), (D(1, 1), D(1, 13), None, None),
-        (D(2, 1, 0), D(2, 2, 0), None, 2), (D(1, 15), D(3, 1, 0), "ALPHA-1", None),
-        (D(3, 1, 0), D(3, 2, 0), None, 1)]
-    for _ in range(160):
-        start = D(1, 1, 0) + timedelta(days=rng.randrange(0, 80), hours=rng.choice((0, 9, 23)))
-        end = start + timedelta(days=rng.randrange(1, 60), hours=rng.choice((0, 1, 9)))
-        cases.append((start, end, rng.choice((None, None, "ALPHA-1", "CHARLIE-1", "echo-1")),
-            rng.choice((None, 1, 2, 3, 6, 1000))))
-    for start, end, customer, limit in cases:
-        expected = model(start, end, customer, limit)
-        got = cp.customer_profitability(store, start, end, customer_code=customer, limit=limit)
-        assert got == expected, (start, end, customer, limit)
-        assert cp.profitability_rows(got) == expected["customers"]
-        totals = expected["totals"]
-        counters["truncated"] += expected["truncated"]; counters["filtered"] += customer is not None
-        counters["unreadable"] += totals["unreadable_discount_records"] > 0
-        counters["negative"] += any(r["net_cents"] < 0 for r in expected["customers"])
-        counters["share_none"] += any(r["net_share_percent"] is None for r in expected["customers"])
-        counters["rate_none"] += any(r["recorded_discount_rate_percent"] is None
-            for r in expected["customers"])
-        counters["quiet"] += any(r["charge_count"] == 0 for r in expected["customers"])
-        nets = [r["net_cents"] for r in model(start, end)["customers"]]
-        counters["tie"] += len(nets) != len(set(nets))
-    assert all(value >= 3 for value in counters.values()), counters
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        counters = dict.fromkeys(("truncated", "filtered", "unreadable", "negative", "share_none",
+            "rate_none", "quiet", "tie"), 0)
+        cases = [(D(1, 1), D(4, 1), None, None), (D(1, 1), D(1, 13), None, None),
+            (D(2, 1, 0), D(2, 2, 0), None, 2), (D(1, 15), D(3, 1, 0), "ALPHA-1", None),
+            (D(3, 1, 0), D(3, 2, 0), None, 1)]
+        for _ in range(160):
+            start = D(1, 1, 0) + timedelta(days=rng.randrange(0, 80), hours=rng.choice((0, 9, 23)))
+            end = start + timedelta(days=rng.randrange(1, 60), hours=rng.choice((0, 1, 9)))
+            cases.append((start, end, rng.choice((None, None, "ALPHA-1", "CHARLIE-1", "echo-1")),
+                rng.choice((None, 1, 2, 3, 6, 1000))))
+        for start, end, customer, limit in cases:
+            expected = model(start, end, customer, limit)
+            got = cp.customer_profitability(store, start, end, customer_code=customer, limit=limit)
+            assert got == expected, (start, end, customer, limit)
+            assert cp.profitability_rows(got) == expected["customers"]
+            totals = expected["totals"]
+            counters["truncated"] += expected["truncated"]; counters["filtered"] += customer is not None
+            counters["unreadable"] += totals["unreadable_discount_records"] > 0
+            counters["negative"] += any(r["net_cents"] < 0 for r in expected["customers"])
+            counters["share_none"] += any(r["net_share_percent"] is None for r in expected["customers"])
+            counters["rate_none"] += any(r["recorded_discount_rate_percent"] is None
+                for r in expected["customers"])
+            counters["quiet"] += any(r["charge_count"] == 0 for r in expected["customers"])
+            nets = [r["net_cents"] for r in model(start, end)["customers"]]
+            counters["tie"] += len(nets) != len(set(nets))
+        assert all(value >= 3 for value in counters.values()), counters
 def test_boundaries_validation_rows_single(store: Store) -> None:
     seed(store); start, end = D(1, 1, 0), D(4, 1, 0)
     assert cp.customer_profitability(store, "2026-01-01T02:00:00+02:00", "2026-04-01t00:00:00z") \
@@ -195,13 +193,12 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             datetime(2026, 2, 1, 9, tzinfo=BrokenTz()), datetime(2026, 2, 1, 9, tzinfo=WideTz())):
         for args in ((bad, end), (start, bad)):
             if bad is None: continue  # None bounds default to now; flagged, not pinned
-            with raises_code(ValidationError, "bad_time") as caught:
+            with raises_code(ValidationError, "bad_time", short=True):
                 cp.customer_profitability(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
     with raises_code(NotFoundError, "customer_not_found"):
         cp.customer_profitability(store, start, end, customer_code="alpha-1")
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     opened = Store.open(db)
     cust = opened.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")
     assert cust is not None

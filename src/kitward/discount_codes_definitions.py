@@ -23,13 +23,7 @@ from kitward.money import require_cents
 from kitward.timeparse import format_instant, parse_instant, require_window
 from kitward.validation import require_code, require_int
 
-__all__ = [
-    "Definition",
-    "definition",
-    "lookup",
-    "moment",
-    "validated",
-]
+__all__ = ["Definition", "definition", "lookup", "moment", "validated"]
 
 DEFINITION_FIELDS = frozenset(
     {"percent", "fixed_cents", "min_spend_cents", "valid_from", "expires_at", "max_uses"}
@@ -103,14 +97,12 @@ def definition(code: str, raw: Any) -> Definition:
     # Keys need not be text; sorting mixed types would crash raw, so
     # order by the rendered name and render non-text keys as reprs.
     unknown = sorted(
-        set(raw) - DEFINITION_FIELDS,
-        key=lambda key: key if isinstance(key, str) else repr(key),
+        set(raw) - DEFINITION_FIELDS, key=lambda key: key if isinstance(key, str) else repr(key)
     )
     if unknown:
         names = ", ".join(key if isinstance(key, str) else repr(key) for key in unknown)
         raise ValidationError(
-            f"discount code {code!r} has unknown fields: {names}",
-            code="unknown_field",
+            f"discount code {code!r} has unknown fields: {names}", code="unknown_field"
         )
     has_percent = raw.get("percent") is not None
     has_fixed = raw.get("fixed_cents") is not None
@@ -125,8 +117,7 @@ def definition(code: str, raw: Any) -> Definition:
         percent = require_int(raw["percent"], field="percent", minimum=1, maximum=90)
     else:
         fixed_cents = ledger.require_storable_cents(
-            require_cents(raw["fixed_cents"], field="fixed_cents", minimum=1),
-            field="fixed_cents",
+            require_cents(raw["fixed_cents"], field="fixed_cents", minimum=1), field="fixed_cents"
         )
     min_spend_cents = ledger.require_storable_cents(
         require_cents(raw.get("min_spend_cents", 0), field="min_spend_cents", minimum=0),

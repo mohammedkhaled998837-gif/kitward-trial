@@ -26,10 +26,16 @@ status, or a callable computing it from the result.
 from __future__ import annotations
 
 import argparse
+import json
 from collections.abc import Callable, Mapping
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+from kitward.errors import ValidationError
+
 Result = tuple[Any, int]
+Now = Callable[[], datetime]
 # One report pair: the report function, how to flatten its result
 # into rows, the argument spec for the report call, and optionally
 # the status field or callable.
@@ -150,10 +156,7 @@ Command = (
 
 
 def dispatch_commands(
-    store: Any,
-    actor: str,
-    args: argparse.Namespace,
-    commands: Mapping[str, Command],
+    store: Any, actor: str, args: argparse.Namespace, commands: Mapping[str, Command]
 ) -> Result:
     """Run the command for the action; ``"*"`` is the fallback entry."""
     command = commands.get(action_of(args), commands["*"])
@@ -164,3 +167,23 @@ def dispatch_commands(
         positional, keywords = _build(spec, store, args, actor)
         result = call(*positional, **keywords)
     return result, _status(result, command[2]) if len(command) == 3 else 0
+
+
+def json_file(path: str, kind: type[list[Any]] | type[dict[str, Any]]) -> Any:
+    """A JSON list/object file, refused typed when unreadable or wrong-shaped.
+
+    The list reader keeps its historical split wording: an unreadable
+    file is ``cannot read``, malformed JSON is ``is not valid JSON``.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValidationError(f"cannot read {path}: {exc}", code="bad_file") from exc
+    except json.JSONDecodeError as exc:
+        if kind is list:
+            raise ValidationError(f"{path} is not valid JSON: {exc}", code="bad_file") from exc
+        raise ValidationError(f"cannot read {path}: {exc}", code="bad_file") from exc
+    if not isinstance(data, kind):
+        shape = "list" if kind is list else "object"
+        raise ValidationError(f"{path} must contain a JSON {shape}", code="bad_file")
+    return data

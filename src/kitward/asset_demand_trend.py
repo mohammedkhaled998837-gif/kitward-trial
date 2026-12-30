@@ -48,20 +48,14 @@ only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_demand_trend_cohort import demand as _demand
-from kitward.category_demand_trend import (
-    DIRECTIONS,
-    _moment,
-    _month_segments,
-    _percent,
-    _reasons,
-    _trend,
-)
-from kitward.store import Store
+from kitward.category_demand_trend import DIRECTIONS, _month_segments, _percent, _reasons, _trend
 from kitward.timeparse import require_window
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import complete_month_count as _complete_months
 from kitward.trend_support import direction_counts as _direction_counts
 from kitward.trend_support import drop_exact as _drop_exact
@@ -76,23 +70,16 @@ from kitward.trend_support import seconds_days as _seconds_days
 from kitward.trend_support import slope_extreme as _slope_extreme
 from kitward.trend_support import union_count as _union_count
 
-Instant = datetime | str
 
-
-def asset_demand_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_demand_trend_report(call: TrendCall) -> dict[str, Any]:
     """Demand trend per asset over a window of calendar months.
 
     Read-only; every asset in scope zero-filled, ranked by demand then
     code. ``limit`` caps the ranked list only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
 
     def cohort(scope: Any) -> dict[str, list[dict[str, Any]]]:
         seconds, seen, _fleet_seen = _demand(

@@ -43,9 +43,7 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.category_demand_trend import _full_month_seconds
 from kitward.kit_demand_trend_cohort import load as _load
-from kitward.kit_demand_trend_cohort import month_segments as _month_segments
 from kitward.kit_demand_trend_reading import DIRECTIONS
 from kitward.kit_demand_trend_reading import change_percent as _change_percent
 from kitward.kit_demand_trend_reading import percent as _percent
@@ -53,19 +51,20 @@ from kitward.kit_demand_trend_reading import reasons as _reasons
 from kitward.kit_demand_trend_reading import rounded as _rounded
 from kitward.kit_demand_trend_reading import slope as _slope
 from kitward.kit_demand_trend_reading import trend as _trend
+from kitward.scoped_trend_support import _full_month_seconds
 from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import moment as _moment
+from kitward.trend_support import month_second_segments as _month_segments
 from kitward.validation import require_code
 
 Instant = datetime | str
@@ -91,20 +90,16 @@ __all__ = [
 _UNRENTABLE = ("retired", "lost")
 
 
-def kit_demand_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("kit_code", "limit")
+def kit_demand_trend_report(call: TrendCall) -> dict[str, Any]:
     """Demand trend per kit over a window of calendar months.
 
     Read-only; every kit zero-filled, ranked by demand then code.
     ``kit_code`` lists only that kit at its fleet rank; totals and
     fleet months always cover every kit.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    kit_code, limit = call.kit_code, call.limit
     starts, ends, segments, _month_index, exposure, labels = _rate_window(
         starts_at, ends_at, moment_fn=_moment
     )
@@ -172,13 +167,13 @@ def kit_demand_trend_report(
     entries = _rank_entries(
         entries, lambda entry: (-int(entry["demand_seconds"]), str(entry["kit_code"]))
     )
-    fastest, steepest = _finish_exact(
+    fastest, steepest, direction_counts = _finish_exact_counts(
         entries,
+        DIRECTIONS,
         slope_key="_exact_slope_share",
         eligible=lambda e: count >= 3,
         drop_keys=("_exact_share_shift",),
     )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
     fleet_trend = _trend(fleet_demand, exposure, fleet_demand, labels)
     shown, _truncated = _select_entries(entries, code_key="kit_code", wanted=wanted, limit=cap)
     return {

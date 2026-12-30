@@ -66,12 +66,14 @@ def _daily(rate: int, percent: int | None) -> int:
 def _calendar(rng: random.Random, seasons: list[Season]) -> dict[str, Any]:
     entries = []
     for name, starts, ends, percent in seasons:
-        entries.append({
-            "name": f" {name} " if rng.random() < 0.3 else name,
-            "starts_on": starts if rng.random() < 0.3 else f" {starts.isoformat()} ",
-            "ends_on": ends.isoformat(),
-            "percent": percent,
-        })  # fmt: skip
+        entries.append(
+            {
+                "name": f" {name} " if rng.random() < 0.3 else name,
+                "starts_on": starts if rng.random() < 0.3 else f" {starts.isoformat()} ",
+                "ends_on": ends.isoformat(),
+                "percent": percent,
+            }
+        )
     rng.shuffle(entries)
     return {"seasons": entries}
 
@@ -100,12 +102,17 @@ def _model(customer: str, codes: list[str], start: datetime, seconds: int,
     for code in sorted(codes):
         rate, held, _status = ASSETS[code]
         seasonal = sum(_daily(rate, season[3] if season else None) for _day, season in judged)
-        lines.append({
-            "asset_code": code, "standard_daily_rate_cents": rate,
-            "season_days": season_days, "standard_days": days - season_days,
-            "standard_cents": days * rate, "seasonal_cents": seasonal,
-            "difference_cents": seasonal - days * rate,
-        })  # fmt: skip
+        lines.append(
+            {
+                "asset_code": code,
+                "standard_daily_rate_cents": rate,
+                "season_days": season_days,
+                "standard_days": days - season_days,
+                "standard_cents": days * rate,
+                "seasonal_cents": seasonal,
+                "difference_cents": seasonal - days * rate,
+            }
+        )
         standard_rental += days * rate
         seasonal_rental += seasonal
         deposit += held
@@ -201,10 +208,12 @@ def test_validate_and_season_on_model() -> None:
                 assert found is None
             else:
                 assert found == {
-                    "name": covering[0], "starts_on": covering[1].isoformat(),
-                    "ends_on": covering[2].isoformat(), "percent": covering[3],
+                    "name": covering[0],
+                    "starts_on": covering[1].isoformat(),
+                    "ends_on": covering[2].isoformat(),
+                    "percent": covering[3],
                     "days": (covering[2] - covering[1]).days,
-                }  # fmt: skip
+                }
     empty = {"seasons": [], "season_count": 0}
     assert seasonal_pricing.validate_seasonal_calendar({}) == empty
     assert seasonal_pricing.validate_seasonal_calendar({"seasons": ()}) == empty
@@ -245,24 +254,29 @@ def test_validation_precedence_and_boundaries(world: Store) -> None:
     # Huge refused values are described, never echoed whole.
     huge = "x" * 5000
     for calendar, code in [
-        (huge, "bad_seasonal_calendar"), ({"seasons": huge}, "bad_seasonal_calendar"),
-        ({"seasons": [huge]}, "bad_seasonal_calendar"), (_season(starts_on=huge), "bad_date"),
+        (huge, "bad_seasonal_calendar"),
+        ({"seasons": huge}, "bad_seasonal_calendar"),
+        ({"seasons": [huge]}, "bad_seasonal_calendar"),
+        (_season(starts_on=huge), "bad_date"),
         ({huge: []}, "unknown_field"),
-    ]:  # fmt: skip
-        with raises_code(KitwardError, code) as caught:
+    ]:
+        with raises_code(KitwardError, code, short=True):
             validate(calendar)
-        assert len(str(caught.value)) < 300
     # Duplicate names (after stripping) are judged before overlap.
-    duplicate = {"seasons": [
-        {"name": " peak ", "starts_on": "2026-02-01", "ends_on": "2026-02-10", "percent": 10},
-        {"name": "peak", "starts_on": "2026-02-05", "ends_on": "2026-02-12", "percent": 10},
-    ]}  # fmt: skip
+    duplicate = {
+        "seasons": [
+            {"name": " peak ", "starts_on": "2026-02-01", "ends_on": "2026-02-10", "percent": 10},
+            {"name": "peak", "starts_on": "2026-02-05", "ends_on": "2026-02-12", "percent": 10},
+        ]
+    }
     with raises_code(KitwardError, "bad_seasonal_calendar"):
         validate(duplicate)
-    overlap = {"seasons": [
-        {"name": "a", "starts_on": "2026-02-01", "ends_on": "2026-02-10", "percent": 10},
-        {"name": "b", "starts_on": "2026-02-09", "ends_on": "2026-02-12", "percent": 10},
-    ]}  # fmt: skip
+    overlap = {
+        "seasons": [
+            {"name": "a", "starts_on": "2026-02-01", "ends_on": "2026-02-10", "percent": 10},
+            {"name": "b", "starts_on": "2026-02-09", "ends_on": "2026-02-12", "percent": 10},
+        ]
+    }
     with raises_code(KitwardError, "seasonal_overlap"):
         validate(overlap)
     # Exact boundaries admitted: 80-char name, -90/200, 3660-day season, 366 seasons.
@@ -455,10 +469,15 @@ def test_cli_seasonal_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
         db, capsys, "seasonal", "on", "2026-02-05", "--calendar-file", calendar_file
     )
     assert status == 1 and document is None  # end date is out of season
-    overlap_file = write_json_file(tmp_path / "overlap.json", {"seasons": [
-        {"name": "a", "starts_on": "2026-02-01", "ends_on": "2026-02-10", "percent": 10},
-        {"name": "b", "starts_on": "2026-02-09", "ends_on": "2026-02-12", "percent": 10},
-    ]})  # fmt: skip
+    overlap_file = write_json_file(
+        tmp_path / "overlap.json",
+        {
+            "seasons": [
+                {"name": "a", "starts_on": "2026-02-01", "ends_on": "2026-02-10", "percent": 10},
+                {"name": "b", "starts_on": "2026-02-09", "ends_on": "2026-02-12", "percent": 10},
+            ]
+        },
+    )
     status, document = run_cli_json(db, capsys, "seasonal", "validate",
                                     "--calendar-file", overlap_file)  # fmt: skip
     assert status == 2 and document["error"] == "seasonal_overlap"

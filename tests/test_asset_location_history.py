@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import UTC, assert_validation_refusals, raises_code, seed_fleet
 from kitward import asset_location_history
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2026-01-21T07:00:00Z"
 
 
@@ -81,25 +80,11 @@ def test_stays_movements_and_totals_exact(travelled: Store) -> None:
     ]
     assert stays == [
         ("at_depot", "NORTH", "2026-01-01T00:00:00Z", "2026-01-05T09:00:00Z", 378_000, False),
-        (
-            "with_customer",
-            "CUST-1",
-            "2026-01-05T09:00:00Z",
-            "2026-01-07T09:00:00Z",
-            172_800,
-            False,
-        ),
+        ("with_customer", "CUST-1", "2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", 172_800, False),
         ("at_depot", "NORTH", "2026-01-07T09:00:00Z", "2026-01-10T07:00:00Z", 252_000, False),
         ("in_transit", "SOUTH", "2026-01-10T07:00:00Z", "2026-01-10T15:00:00Z", 28_800, False),
         ("at_depot", "SOUTH", "2026-01-10T15:00:00Z", "2026-01-12T09:00:00Z", 151_200, False),
-        (
-            "with_customer",
-            "CUST-2",
-            "2026-01-12T09:00:00Z",
-            "2026-01-13T09:00:00Z",
-            86_400,
-            False,
-        ),
+        ("with_customer", "CUST-2", "2026-01-12T09:00:00Z", "2026-01-13T09:00:00Z", 86_400, False),
         ("at_depot", "SOUTH", "2026-01-13T09:00:00Z", "2026-01-20T07:00:00Z", 597_600, False),
         ("in_transit", "NORTH", "2026-01-20T07:00:00Z", None, 86_400, True),
     ]
@@ -281,13 +266,20 @@ def test_refusals(store: Store) -> None:
     seed_fleet(store)
     with raises_code(NotFoundError, "asset_not_found"):
         asset_location_history.asset_location_history(store, "NOPE-1")
-    with raises_code(ValidationError, "blank"):
-        asset_location_history.asset_location_history(store, "  ")
-    with raises_code(ValidationError, "bad_time"):
-        asset_location_history.asset_location_history(
-            store, "GEN-1", as_of=datetime(2026, 1, 21, 7, 0, 0, 500000, tzinfo=UTC)
-        )
-    with raises_code(ValidationError, "bad_time"):
-        asset_location_history.location_at(store, "GEN-1", datetime(2026, 1, 21, 7, 0))
-    with raises_code(ValidationError, "bad_time"):
-        asset_location_history.location_at(store, "GEN-1", "2026-01-21T07:00:00.5Z")
+    assert_validation_refusals(
+        ("blank", lambda: asset_location_history.asset_location_history(store, " ")),
+        (
+            "bad_time",
+            lambda: asset_location_history.asset_location_history(
+                store, "GEN-1", as_of=datetime(2026, 1, 21, 7, 0, 0, 500000, tzinfo=UTC)
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: asset_location_history.location_at(store, "GEN-1", datetime(2026, 1, 21, 7, 0)),
+        ),
+        (
+            "bad_time",
+            lambda: asset_location_history.location_at(store, "GEN-1", "2026-01-21T07:00:00.5Z"),
+        ),
+    )

@@ -215,11 +215,7 @@ def ageing_report(
 
 
 def asset_ageing(
-    store: Store,
-    asset_code: str,
-    *,
-    as_of: Instant | None = None,
-    stale_days: int = 90,
+    store: Store, asset_code: str, *, as_of: Instant | None = None, stale_days: int = 90
 ) -> dict[str, Any]:
     """One asset's ageing entry, with its rank in the rentable fleet.
 

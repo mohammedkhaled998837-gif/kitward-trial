@@ -10,9 +10,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant, format_instant, require_window
-
-Instant = datetime | str
 
 # Money columns of a depot-profit row, in report order; the totals row
 # sums exactly these, so a column can never be added to one and missed

@@ -67,12 +67,7 @@ def checked_invoice(invoice: dict[str, Any]) -> dict[str, Any]:
             or abs(invoice[key]) > 10**18
         ):
             raise bad_invoice(f"invoice {key} must be integer cents in range or not set")
-    for key in (
-        "subtotal_cents",
-        "total_cents",
-        "payments_applied_cents",
-        "balance_due_cents",
-    ):
+    for key in ("subtotal_cents", "total_cents", "payments_applied_cents", "balance_due_cents"):
         # Bounded as well as typed: formatting an integer with thousands
         # of digits raises ValueError inside the renderers.
         if (
@@ -229,13 +224,7 @@ def render_invoice_csv(invoice: dict[str, Any]) -> str:
     def row(section: str, kind: str, description: str, cents: int) -> None:
         write_csv_row(
             buffer,
-            [
-                csv_safe(section),
-                csv_safe(kind),
-                csv_safe(description),
-                cents,
-                format_money(cents),
-            ],
+            [csv_safe(section), csv_safe(kind), csv_safe(description), cents, format_money(cents)],
         )
 
     for line in invoice["lines"]:
@@ -246,29 +235,16 @@ def render_invoice_csv(invoice: dict[str, Any]) -> str:
     else:
         row("total", "tax", f"Tax ({invoice['tax_percent']}%)", int(invoice["tax_cents"]))
     row("total", "total", "Total", int(invoice["total_cents"]))
-    row(
-        "total",
-        "payments_applied",
-        "Payments applied",
-        -int(invoice["payments_applied_cents"]),
-    )
+    row("total", "payments_applied", "Payments applied", -int(invoice["payments_applied_cents"]))
     row("total", "balance_due", "Balance due", int(invoice["balance_due_cents"]))
     custody = invoice["custody"]
     row("custody", "deposit_held", "Deposit held", int(custody["deposit_held_cents"]))
-    row(
-        "custody",
-        "deposit_refunded",
-        "Deposit refunded",
-        -int(custody["deposit_refunded_cents"]),
-    )
+    row("custody", "deposit_refunded", "Deposit refunded", -int(custody["deposit_refunded_cents"]))
     applied = int(custody.get("deposit_applied_cents", 0))
     if applied:
         row("custody", "deposit_applied", "Deposit applied", -applied)
     row(
-        "custody",
-        "deposit_remaining",
-        "Deposit remaining",
-        int(custody["deposit_remaining_cents"]),
+        "custody", "deposit_remaining", "Deposit remaining", int(custody["deposit_remaining_cents"])
     )
     over_refunded = int(custody.get("deposit_over_refunded_cents", 0))
     if over_refunded:

@@ -2,15 +2,16 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905, B905, RUF007 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
 from conftest import (audit_count, cli_ok, insert_asset, insert_category, insert_customer,
-    insert_depot, insert_kit, insert_reservation, raises_code, run_cli_json, seed_cli)
+    insert_depot, insert_kit, insert_reservation, raises_code, run_cli_json, seed_cli,
+    UTC,
+    unchanged, stamp,
+)
 from kitward import kit_utilization as ku; from kitward.store import Store
 from kitward.errors import NotFoundError, ValidationError
-UTC = timezone.utc
 def M(d, h=9, mi=0, s=0, m=2): return datetime(2026, m, d, h, mi, s, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")  # stored spelling
 def rnd(fr):  # exact fraction to 2dp, half up (all values non-negative)
     scaled = fr * 100; return ((2 * scaled.numerator + scaled.denominator) // (2 * scaled.denominator)) / 100
 def pct(part, whole): return None if whole <= 0 else rnd(Fraction(part * 100, whole))
@@ -127,31 +128,32 @@ def model(start, end, kit_code=None, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": window,
             "kits": shown, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20260202)
-    cases = [(M(1), M(1, m=3), None, None), (M(3), M(5), None, None),  # KIT-C fully booked
-        (M(15), M(17), None, 2), (M(10), M(12), "KIT-D", None),  # idle kit
-        (M(2), M(10), "KIT-EMPTY", None), (M(6), M(8), None, 1)]
-    for _ in range(160):
-        start = M(1) + timedelta(hours=rng.randrange(0, 650), seconds=rng.choice([0, 1, 3599]))
-        end = start + timedelta(hours=rng.randrange(1, 520), seconds=rng.choice([0, 1]))
-        cases.append((start, end, rng.choice([None, None, *KITS]),
-                      rng.choice([None, None, 1, 2, 3, 1000])))
-    cnt = dict.fromkeys("truncated filtered empty idle fully unrentable peak3 whole".split(), 0)
-    for start, end, kit_code, limit in cases:
-        report = ku.kit_utilization_report(store, start, end, kit_code=kit_code, limit=limit)
-        assert report == model(start, end, kit_code, limit)
-        for entry in report["kits"]:  # whole + partial + idle partitions the window
-            assert (entry["whole_kit_seconds"] + entry["partial_seconds"] + entry["idle_seconds"]
-                    == report["window_seconds"])
-        cnt["truncated"] += limit is not None and len(report["kits"]) < report["totals"]["kit_count"]
-        cnt["filtered"] += kit_code is not None; cnt["empty"] += any(e["empty"] for e in report["kits"])
-        cnt["idle"] += report["totals"]["idle_kit_count"] > 0
-        cnt["fully"] += report["totals"]["fully_booked_kit_count"] > 0
-        cnt["unrentable"] += any(e["has_unrentable_component"] for e in report["kits"])
-        cnt["peak3"] += any(e["peak_concurrent_components"] >= 3 for e in report["kits"])
-        cnt["whole"] += report["totals"]["whole_kit_reservations"] > 0
-    assert all(v >= 3 for v in cnt.values()), cnt  # every state exercised
-    assert audit_count(store) == before  # reads write nothing
+    world(store)
+    with unchanged(store, audit_count):  # reads write nothing
+        rng = random.Random(20260202)
+        cases = [(M(1), M(1, m=3), None, None), (M(3), M(5), None, None),  # KIT-C fully booked
+            (M(15), M(17), None, 2), (M(10), M(12), "KIT-D", None),  # idle kit
+            (M(2), M(10), "KIT-EMPTY", None), (M(6), M(8), None, 1)]
+        for _ in range(160):
+            start = M(1) + timedelta(hours=rng.randrange(0, 650), seconds=rng.choice([0, 1, 3599]))
+            end = start + timedelta(hours=rng.randrange(1, 520), seconds=rng.choice([0, 1]))
+            cases.append((start, end, rng.choice([None, None, *KITS]),
+                          rng.choice([None, None, 1, 2, 3, 1000])))
+        cnt = dict.fromkeys("truncated filtered empty idle fully unrentable peak3 whole".split(), 0)
+        for start, end, kit_code, limit in cases:
+            report = ku.kit_utilization_report(store, start, end, kit_code=kit_code, limit=limit)
+            assert report == model(start, end, kit_code, limit)
+            for entry in report["kits"]:  # whole + partial + idle partitions the window
+                assert (entry["whole_kit_seconds"] + entry["partial_seconds"] + entry["idle_seconds"]
+                        == report["window_seconds"])
+            cnt["truncated"] += limit is not None and len(report["kits"]) < report["totals"]["kit_count"]
+            cnt["filtered"] += kit_code is not None; cnt["empty"] += any(e["empty"] for e in report["kits"])
+            cnt["idle"] += report["totals"]["idle_kit_count"] > 0
+            cnt["fully"] += report["totals"]["fully_booked_kit_count"] > 0
+            cnt["unrentable"] += any(e["has_unrentable_component"] for e in report["kits"])
+            cnt["peak3"] += any(e["peak_concurrent_components"] >= 3 for e in report["kits"])
+            cnt["whole"] += report["totals"]["whole_kit_reservations"] > 0
+        assert all(v >= 3 for v in cnt.values()), cnt  # every state exercised
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = ku.kit_utilization_report(store, M(2), M(12))  # empty store first
     assert empty["kits"] == [] and empty["totals"]["kit_count"] == 0
@@ -203,15 +205,14 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         datetime(2026, 2, 2, 9, 0, 0, 500000, tzinfo=UTC)]
     for bad in bad_instants:
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught:
+            with raises_code(ValidationError, "bad_time", short=True):
                 ku.kit_utilization_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300  # bounded refusal messages
     # Single view judges the code shape before the window, existence after it.
     with raises_code(ValidationError, "bad_code"): ku.kit_utilization(store, "not a kit!", end, start)
     with raises_code(ValidationError, "bad_window"): ku.kit_utilization(store, "NOPE", end, start)
     with raises_code(NotFoundError, "kit_not_found"): ku.kit_utilization(store, "NOPE", start, end)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys, assets=(
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys, assets=(
         ("GEN-1", "Generator", "100.00", "500.00", "9000.00"),
         ("DRILL-1", "Drill", "40.00", "200.00", "1200.00")))
     cli_ok(db, capsys, "kit", "create", "--code", "KIT-A", "--name", "Gen and drill",

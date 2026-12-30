@@ -37,6 +37,7 @@ from conftest import (
     insert_transfer,
     raises_code,
     stamp,
+    unchanged,
 )
 from kitward import ledger, rentals
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
@@ -126,10 +127,8 @@ def test_checkout_refusals_leave_no_trace(store: Store, actor: str) -> None:
         to_depot_id=other_depot,
     )
     target = reservation([(moving, 10_000)])
-    before = snapshot(store)
-    with raises_code(StateError, "asset_in_transit"):
+    with unchanged(store, snapshot), raises_code(StateError, "asset_in_transit"):
         rentals.checkout(store, actor, target, START)
-    assert snapshot(store) == before
     # The good reservation still checks out cleanly afterwards, and
     # a second checkout of it (or of a rival for the same asset
     # while it is out) refuses without a trace.
@@ -220,12 +219,7 @@ def test_return_charge_composition_is_exact(store: Store, actor: str) -> None:
         quoted = rng.randint(0, 300_000)
         deposit = rng.choice([0, 10_000])
         rental = make_rental(
-            store,
-            actor,
-            lines=lines,
-            ends=due,
-            quoted_cents=quoted,
-            deposit_held_cents=deposit,
+            store, actor, lines=lines, ends=due, quoted_cents=quoted, deposit_held_cents=deposit
         )
         damage = rng.choice([0, 0, 1, 999, 45_000])
         cleaning = rng.choice([0, 0, 1, 3_333])
@@ -276,10 +270,8 @@ def test_return_charge_composition_is_exact(store: Store, actor: str) -> None:
         with raises_code(error, code):
             rentals.return_rental(store, actor, rental_id, *args, **kwargs)
         assert snapshot(store) == before, code
-    before = snapshot(store)
-    with raises_code(NotFoundError, "not_found"):
+    with unchanged(store, snapshot), raises_code(NotFoundError, "not_found"):
         rentals.return_rental(store, actor, 999_999, START)
-    assert snapshot(store) == before
     # The meter may stay level or advance, never retreat; the asset
     # register carries exactly the accepted reading.
     rentals.return_rental(store, actor, rental_id, START + DAY, meter_hours=500)
@@ -296,10 +288,8 @@ def test_return_charge_composition_is_exact(store: Store, actor: str) -> None:
     rental = make_rental(
         store, actor, lines=[(first, 10_000), (second, 10_000)], quoted_cents=40_000
     )
-    before = snapshot(store)
-    with raises_code(ValidationError, "meter_needs_single_asset"):
+    with unchanged(store, snapshot), raises_code(ValidationError, "meter_needs_single_asset"):
         rentals.return_rental(store, actor, int(rental["id"]), START, meter_hours=1)
-    assert snapshot(store) == before
 
 
 # ---------------------------------------------------------------------------
@@ -315,11 +305,7 @@ def test_deposit_custody_never_moves_the_balance(store: Store, actor: str) -> No
         quoted = rng.randint(0, 100_000)
         asset = make_asset(store, f"CUSTODY-{case:02d}", 10_000)
         rental = make_rental(
-            store,
-            actor,
-            lines=[(asset, 10_000)],
-            quoted_cents=quoted,
-            deposit_held_cents=held,
+            store, actor, lines=[(asset, 10_000)], quoted_cents=quoted, deposit_held_cents=held
         )
         rental_id = int(rental["id"])
         # The deposit row exists exactly when money was held.
@@ -394,37 +380,38 @@ def test_listing_order_filters_and_overdue_are_exact(store: Store, actor: str) -
             status = "returned"
         model.append({"id": int(rental["id"]), "due": due, "status": status})
     ordered = [entry["id"] for entry in sorted(model, key=lambda e: (e["due"], e["id"]))]
-    before = snapshot(store)
-    assert [int(row["id"]) for row in rentals.list_rentals(store)] == ordered
-    for status in ("out", "returned"):
-        assert [int(row["id"]) for row in rentals.list_rentals(store, status=status)] == [
+    with unchanged(store, snapshot) as before:
+        assert [int(row["id"]) for row in rentals.list_rentals(store)] == ordered
+        for status in ("out", "returned"):
+            assert [int(row["id"]) for row in rentals.list_rentals(store, status=status)] == [
+                entry["id"]
+                for entry in sorted(model, key=lambda e: (e["due"], e["id"]))
+                if entry["status"] == status
+            ], status
+        # Overdue is strict: due exactly at the probe is not overdue,
+        # one second later it is, and returned rentals never appear.
+        for entry in model:
+            for probe, expected in (
+                (entry["due"], False),
+                (entry["due"] + timedelta(seconds=1), entry["status"] == "out"),
+            ):
+                found = {int(row["id"]) for row in rentals.list_rentals(store, overdue_as_of=probe)}
+                assert (entry["id"] in found) is expected, (entry, probe)
+                assert found == {
+                    other["id"]
+                    for other in model
+                    if other["status"] == "out" and other["due"] < probe
+                }, probe
+        # Combined filters intersect, and listing writes nothing.
+        probe = START + 10 * DAY
+        assert [
+            int(row["id"]) for row in rentals.list_rentals(store, status="out", overdue_as_of=probe)
+        ] == [
             entry["id"]
             for entry in sorted(model, key=lambda e: (e["due"], e["id"]))
-            if entry["status"] == status
-        ], status
-    # Overdue is strict: due exactly at the probe is not overdue,
-    # one second later it is, and returned rentals never appear.
-    for entry in model:
-        for probe, expected in (
-            (entry["due"], False),
-            (entry["due"] + timedelta(seconds=1), entry["status"] == "out"),
-        ):
-            found = {int(row["id"]) for row in rentals.list_rentals(store, overdue_as_of=probe)}
-            assert (entry["id"] in found) is expected, (entry, probe)
-            assert found == {
-                other["id"] for other in model if other["status"] == "out" and other["due"] < probe
-            }, probe
-    # Combined filters intersect, and listing writes nothing.
-    probe = START + 10 * DAY
-    assert [
-        int(row["id"]) for row in rentals.list_rentals(store, status="out", overdue_as_of=probe)
-    ] == [
-        entry["id"]
-        for entry in sorted(model, key=lambda e: (e["due"], e["id"]))
-        if entry["status"] == "out" and entry["due"] < probe
-    ]
-    assert rentals.list_rentals(store, status="returned", overdue_as_of=probe) == []
-    assert snapshot(store) == before
+            if entry["status"] == "out" and entry["due"] < probe
+        ]
+        assert rentals.list_rentals(store, status="returned", overdue_as_of=probe) == []
     for bad_status in ("overdue", "", "OUT", 10**5000):
         with raises_code(ValidationError, "bad_choice"):
             rentals.list_rentals(store, status=bad_status)  # type: ignore[arg-type]

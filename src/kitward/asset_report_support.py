@@ -14,25 +14,81 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
 from kitward import markers
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
+from kitward.store import Store, coded_row, registered_code
+from kitward.timeparse import format_instant
+from kitward.trend_support import grouped_rows
 from kitward.trend_support import merged_seconds as merged_seconds
-from kitward.validation import require_code
+from kitward.validation import bounded_check, require_code
+
+DAY_SECONDS = 86_400
+WEEK = timedelta(days=7)
+UNATTRIBUTED = "unattributed"
+MAX_LIFE_YEARS = 50
+RENTABLE = ("available", "maintenance")
+
+# A charge split across its reservation lines, remainder to the
+# first asset code: the CTE naming each line's position and the
+# per-line share expression over it, shared by the revenue reads.
+LINE_POSITIONS_CTE = """
+        WITH line_positions AS (
+            SELECT rl.reservation_id AS reservation_id,
+                   rl.asset_id AS asset_id,
+                   COUNT(*) OVER (PARTITION BY rl.reservation_id) AS line_count,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY rl.reservation_id ORDER BY a.code
+                   ) AS position
+            FROM reservation_lines rl
+            JOIN assets a ON a.id = rl.asset_id
+        )
+        """
+
+CHARGE_SHARE_SQL = """c.amount_cents / lp.line_count
+                   + CASE WHEN lp.position = 1
+                          THEN c.amount_cents
+                               - (c.amount_cents / lp.line_count) * lp.line_count
+                          ELSE 0 END"""
+BOOKING_STATUSES = ("draft", "confirmed", "fulfilled", "cancelled", "expired")
+
+
+def age_bucket(age_days: int | None) -> str:
+    """Age in days as a fixed bucket label; unknown age stays named."""
+    if age_days is None:
+        return "unknown"
+    if age_days <= 7:
+        return "days_0_7"
+    if age_days <= 30:
+        return "days_8_30"
+    if age_days <= 60:
+        return "days_31_60"
+    if age_days <= 90:
+        return "days_61_90"
+    return "days_over_90"
+
+
+def selected_rows(
+    rows: list[dict[str, Any]], code: str | None, label: str, field: str | None = None
+) -> list[dict[str, Any]]:
+    """Rows for one code, or all rows; an unknown code refuses by name."""
+    if code is None:
+        return rows
+    wanted = require_code(code, field=field or f"{label}_code")
+    chosen = [row for row in rows if row["code"] == wanted]
+    if not chosen:
+        raise NotFoundError(f"no {label} with code {wanted!r}", code=f"{label}_not_found")
+    return chosen
 
 
 def asset_row(store: Store, code: str, select: str, *, field: str = "asset_code") -> dict[str, Any]:
     """One asset row by code, refused by name when not registered."""
-    cleaned = require_code(code, field=field)
-    row = store.fetch_one(select, (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no asset with code {cleaned!r}", code="asset_not_found")
-    return row
+    return coded_row(store, select, code, field=field, noun="asset")
 
 
 def registered_filter(store: Store, table: str, code: str | None, *, field: str) -> str | None:
@@ -41,14 +97,19 @@ def registered_filter(store: Store, table: str, code: str | None, *, field: str)
     ``None`` means no filter. ``table`` is a fixed name chosen by the
     calling report, never caller input; the code is bound.
     """
-    if code is None:
-        return None
-    cleaned = require_code(code, field=field)
-    found = store.fetch_one(f"SELECT code FROM {table} WHERE code = ?", (cleaned,))  # noqa: S608
-    if found is None:
-        noun = field.removesuffix("_code")
-        raise NotFoundError(f"no {noun} with code {cleaned!r}", code=f"{noun}_not_found")
-    return cleaned
+    return None if code is None else registered_code(store, table, code, field=field)
+
+
+def asset_head(row: dict[str, Any], in_service: datetime) -> dict[str, Any]:
+    """The identity head every per-asset entry starts with, in order."""
+    return {
+        "asset_code": row["code"],
+        "name": row["name"],
+        "depot_code": row["depot_code"],
+        "category_code": row["category_code"],
+        "status": row["status"],
+        "in_service_at": format_instant(in_service),
+    }
 
 
 def require_registered(store: Store, table: str, code: str, *, field: str) -> str:
@@ -65,11 +126,7 @@ def depot_filter(store: Store, depot_code: str | None) -> str | None:
 
 def asset_id(store: Store, asset_code: str) -> int:
     """The registered asset's id, refused by name when unknown."""
-    code = require_code(asset_code, field="asset_code")
-    row = store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
-    return int(row["id"])
+    return int(asset_row(store, asset_code, "SELECT id FROM assets WHERE code = ?")["id"])
 
 
 def category_codes(store: Store, selected: list[dict[str, Any]]) -> dict[int, str]:
@@ -107,24 +164,18 @@ def scoped_assets(
     )
 
 
-def checked_int(value: int, *, field: str, maximum: int, minimum: int = 1) -> int:
-    # Hand-checked so an absurd digit count is refused without ever
-    # rendering the offending value into the error message.
-    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-        raise ValidationError(
-            f"{field} must be a whole number from {minimum} to {maximum}", code="bad_int"
-        )
-    return value
+checked_int = bounded_check("{field} must be a whole number from {low} to {high}", default_low=1)
 
 
 def checked_moment(value: datetime | str, *, field: str) -> datetime:
-    if isinstance(value, str) and "." in value:
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    if isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is None:
-        # A tzinfo that yields no offset is naive in effect; letting
-        # it through would silently read it as local time.
-        raise ValidationError(f"{field} must carry a UTC offset", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        naive_message=f"{field} must carry a UTC offset",
+        naive_mode="tzinfo",
+    )
+    assert result is not None  # a required instant never defaults
+    return result
 
 
 evaluation_instant = markers.evaluation_instant_fn("as_of must carry a UTC offset")
@@ -150,10 +201,7 @@ def score_band(
 
 def grouped_by_asset(rows: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
     """Cohort rows grouped by their ``asset_id``, order preserved."""
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        grouped.setdefault(int(row["asset_id"]), []).append(row)
-    return grouped
+    return grouped_rows(rows, "asset_id")
 
 
 def report_asset_entry(
@@ -179,6 +227,33 @@ def report_asset_entry(
         if exists is None:
             raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
     raise ValidationError(missing_message, code="bad_time")
+
+
+def single_asset_entry(
+    store: Store,
+    asset_code: str,
+    report: Callable[[str], dict[str, Any]],
+    header_keys: tuple[str, ...],
+    *,
+    missing_template: str,
+    check_registered: bool = True,
+) -> dict[str, Any]:
+    """One asset's entry from its fleet report, code checked first.
+
+    ``report`` builds the fleet report for the cleaned code;
+    ``missing_template`` is the absent-entry refusal with ``{code}``
+    and ``{ends_at}`` filled from the report.
+    """
+    code = require_code(asset_code, field="asset_code")
+    built = report(code)
+    return report_asset_entry(
+        store,
+        built,
+        code,
+        header_keys,
+        missing_message=missing_template.format(code=repr(code), ends_at=built["ends_at"]),
+        check_registered=check_registered,
+    )
 
 
 def report_asset_entry_fn(
@@ -267,3 +342,78 @@ def projected_rows_fn(
         return projected_report_rows(report, report_name, keys, required_keys)
 
     return rows
+
+
+EXCLUDED_ASSET_STATUSES = ("retired", "lost")
+
+
+def window_asset_entries(
+    rows: list[dict[str, Any]],
+    end: datetime,
+    include_excluded_statuses: bool,
+    entry_fn: Callable[[dict[str, Any]], dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Entries for assets in service before ``end``, exclusions counted.
+
+    Assets registered at or after ``end`` are not in service for the
+    window; retired/lost assets leave the fleet report unless the
+    single-asset call asks to include them.
+    """
+    from kitward.timeparse import parse_instant
+
+    entries: list[dict[str, Any]] = []
+    excluded_assets = 0
+    excluded_not_in_service = 0
+    for row in rows:
+        if parse_instant(str(row["created_at"]), field="created_at") >= end:
+            excluded_not_in_service += 1
+            continue
+        if not include_excluded_statuses and row["status"] in EXCLUDED_ASSET_STATUSES:
+            excluded_assets += 1
+            continue
+        entries.append(entry_fn(row))
+    return entries, excluded_assets, excluded_not_in_service
+
+
+def band_counts(entries: list[dict[str, Any]], bands: tuple[str, ...]) -> dict[str, int]:
+    """Entry count per band, every band present in band order."""
+    counts = {band: 0 for band in bands}
+    for entry in entries:
+        counts[str(entry["band"])] += 1
+    return counts
+
+
+def window_report_envelope(
+    start: datetime,
+    end: datetime,
+    assets: list[dict[str, Any]],
+    totals: dict[str, Any],
+    extras: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The shared window-report envelope, extras after the totals."""
+    return {
+        "starts_at": format_instant(start),
+        "ends_at": format_instant(end),
+        "window_seconds": int((end - start).total_seconds()),
+        "assets": assets,
+        "totals": totals,
+        **(extras or {}),
+    }
+
+
+def single_window_asset(
+    store: Store,
+    asset_code: str,
+    report_fn: Callable[[str], dict[str, Any]],
+) -> dict[str, Any]:
+    """One asset's window entry; retired/lost still answer, unborn refuse."""
+    code = require_code(asset_code, field="asset_code")
+    report = report_fn(code)
+    return report_asset_entry(
+        store,
+        report,
+        code,
+        ("starts_at", "ends_at"),
+        missing_message=f"asset {code!r} entered service at or after {report['ends_at']}",
+        check_registered=False,
+    )

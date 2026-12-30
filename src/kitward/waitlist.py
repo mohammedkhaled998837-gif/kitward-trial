@@ -35,11 +35,7 @@ from datetime import datetime
 from typing import Any
 
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
-from kitward.notifications import (
-    NOTIFICATION_KINDS,
-    list_notifications,
-    mark_notification_read,
-)
+from kitward.notifications import NOTIFICATION_KINDS, list_notifications, mark_notification_read
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, require_window
 from kitward.validation import require_actor, require_code
@@ -110,8 +106,7 @@ def join_waitlist(
         # Stored instants have second precision; a sub-second window
         # would collapse to zero length and trip the schema check.
         raise ValidationError(
-            "waitlist window must span at least one whole second",
-            code="bad_window",
+            "waitlist window must span at least one whole second", code="bad_window"
         )
     checked_note = _checked_optional_text(note, field="note")
 
@@ -189,10 +184,7 @@ def leave_waitlist(store: Store, actor: str, entry_id: int) -> dict[str, Any]:
                 f"waitlist entry {checked_id} is {row['status']}; only a waiting entry can leave",
                 code="bad_transition",
             )
-        conn.execute(
-            "UPDATE waitlist_entries SET status = 'cancelled' WHERE id = ?",
-            (checked_id,),
-        )
+        conn.execute("UPDATE waitlist_entries SET status = 'cancelled' WHERE id = ?", (checked_id,))
         store.audit(
             checked_actor,
             "waitlist.cancelled",
@@ -204,9 +196,7 @@ def leave_waitlist(store: Store, actor: str, entry_id: int) -> dict[str, Any]:
 
 
 def list_waitlist(
-    store: Store,
-    asset_code: str | None = None,
-    status: str | None = None,
+    store: Store, asset_code: str | None = None, status: str | None = None
 ) -> list[dict[str, Any]]:
     """Waitlist entries in join order, optionally filtered.
 
@@ -276,10 +266,7 @@ def promote_waitlist(store: Store, actor: str, now: datetime | None = None) -> l
             elif str(entry["starts_at"]) < now_text or entry["customer_blocked"]:
                 continue
             elif _asset_free(
-                store,
-                int(entry["asset_id"]),
-                str(entry["starts_at"]),
-                str(entry["ends_at"]),
+                store, int(entry["asset_id"]), str(entry["starts_at"]), str(entry["ends_at"])
             ):
                 promoted.append(_promote_entry(store, conn, checked_actor, entry))
     return promoted

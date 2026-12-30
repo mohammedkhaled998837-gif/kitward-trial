@@ -25,7 +25,9 @@ from conftest import (
     insert_depot,
     raises_code,
     run_cli_json,
+    unchanged,
 )
+from conftest import stamp_utc as stamp
 from kitward import fleet_availability as fa
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -36,8 +38,6 @@ STATES = ("available", "out_on_hire", "in_maintenance", "in_transit",
 PRIORITY = {"rental": 0, "maintenance": 1, "transfer": 2, "transfer_planned": 3, "reservation": 4}
 STATE_OF = {"rental": "out_on_hire", "maintenance": "in_maintenance", "transfer": "in_transit",
             "transfer_planned": "transfer_planned", "reservation": "reserved"}
-def stamp(when: datetime) -> str:
-    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def at(days: float = 0, hours: float = 0, seconds: float = 0) -> datetime:
     return BASE + timedelta(days=days, hours=hours, seconds=seconds)
 def rounded(value: Fraction) -> float:  # half away from zero, two decimals
@@ -361,67 +361,67 @@ def test_boundaries_priority_and_rounding(store: Store) -> None:
             tie_entry["longest_free_days"]) == (6.01, 518_832, 6.0)
     assert by_code["EDGE-1"]["next_block_at"] is None  # horizon-end block ignored
 def test_validation_precedence_and_rows(store: Store) -> None:
-    seed(store); before = audit_count(store)
-    v_err, n_err = ValidationError, NotFoundError
-    # (as_of, horizon, limit, depot, category, error, code): precedence order.
-    stacked = [("junk", 0, 0, "NOPE", None, v_err, "bad_time"),
-               (BASE, 0, 0, "NOPE", None, v_err, "bad_int"),
-               (BASE, 7, 0, "NOPE", None, v_err, "bad_int"),
-               (BASE, 7, None, "NOPE", "NOPE", n_err, "depot_not_found"),
-               (BASE, 7, None, None, "NOPE", n_err, "category_not_found"),
-               (BASE, 7, None, "north", None, n_err, "depot_not_found"),
-               (BASE, 7, None, "bad code!", None, v_err, "bad_code"),
-               (BASE, 7, None, 7, None, v_err, "blank")]
-    for as_of, horizon, limit, depot, category, error, code in stacked:
-        with raises_code(error, code) as caught:
-            fa.fleet_availability_report(store, as_of=as_of, horizon_days=horizon,
-                                         limit=limit, depot_code=depot,
-                                         category_code=category)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    for field, values in (("horizon_days", (0, 91, -1, True, 1.5, "7", None, 10**5000)),
-                          ("limit", (0, 1001, -1, True, 2.0, "3", 10**5000))):
-        for bad in values:
-            with raises_code(ValidationError, "bad_int"):
-                fa.fleet_availability_report(store, as_of=BASE, **{field: bad})  # type: ignore
-    bad_instants: list[Any] = ["2026-07-01T09:00:00.500Z", "2026-07-01", "", "junk",
-                               "x" * 5000, 20260701, date(2026, 7, 1), datetime(2026, 7, 1, 9),
-                               BASE.replace(microsecond=1),
-                               datetime(2026, 7, 1, 9, tzinfo=OffsetlessTz()),
-                               datetime(2026, 7, 1, 9, tzinfo=BrokenTz()),
-                               datetime(2026, 7, 1, 9, tzinfo=WideTz()),
-                               "2026-07-01T09:00:00,500Z"]
-    for bad in bad_instants:
-        with raises_code(ValidationError, "bad_time") as caught:
-            fa.fleet_availability_report(store, as_of=bad)
-        assert len(str(caught.value)) < 300
-    report_fn = fa.fleet_availability_report
-    assert report_fn(store, as_of=BASE, horizon_days=1, limit=1000)["horizon_days"] == 1
-    assert report_fn(store, as_of=BASE, horizon_days=90,
-                     depot_code=" NORTH ")["depot_code"] == "NORTH"
-    for kwargs, code in (({"as_of": "junk", "horizon_days": 0}, "bad_time"),
-                         ({"as_of": BASE, "horizon_days": 0}, "bad_int")):
-        with raises_code(ValidationError, code):
-            fa.asset_availability(store, "bad code!", **kwargs)  # type: ignore[arg-type]
-    for code_arg, error, code in (("bad code!", ValidationError, "bad_code"),
-                                  ("free-1", NotFoundError, "asset_not_found"),
-                                  ("FUTURE-1", ValidationError, "bad_time")):
-        with raises_code(error, code):
-            fa.asset_availability(store, code_arg, as_of=BASE)
-    edge = "9999-12-31T00:00:00Z"  # horizon past the last representable instant
-    for call in (lambda: fa.fleet_availability_report(store, as_of=edge, horizon_days=90),
-                 lambda: fa.asset_availability(store, "FREE-1", as_of=edge, horizon_days=90)):
-        with raises_code(ValidationError, "bad_time"):
-            call()
-    report = fa.fleet_availability_report(store, as_of=BASE, horizon_days=7)
-    drop = {"name", "next_block_at", "blocked_seconds", "available_seconds", "reasons"}
-    assert fa.availability_rows(report) == [
-        {k: v for k, v in e.items() if k not in drop} for e in report["assets"]]
-    assert fa.availability_rows({"assets": []}) == []
-    for foreign in ({}, {"assets": {}}, {"assets": [{"asset_code": "X-1"}]},  # foreign shapes
-                    {"assets": [{"state": "available"}]}, {"assets": ["X-1"]}, [], "report", None):
-        with raises_code(ValidationError, "bad_report"):
-            fa.availability_rows(foreign)  # type: ignore[arg-type]
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        v_err, n_err = ValidationError, NotFoundError
+        # (as_of, horizon, limit, depot, category, error, code): precedence order.
+        stacked = [("junk", 0, 0, "NOPE", None, v_err, "bad_time"),
+                   (BASE, 0, 0, "NOPE", None, v_err, "bad_int"),
+                   (BASE, 7, 0, "NOPE", None, v_err, "bad_int"),
+                   (BASE, 7, None, "NOPE", "NOPE", n_err, "depot_not_found"),
+                   (BASE, 7, None, None, "NOPE", n_err, "category_not_found"),
+                   (BASE, 7, None, "north", None, n_err, "depot_not_found"),
+                   (BASE, 7, None, "bad code!", None, v_err, "bad_code"),
+                   (BASE, 7, None, 7, None, v_err, "blank")]
+        for as_of, horizon, limit, depot, category, error, code in stacked:
+            with raises_code(error, code, short=True):
+                fa.fleet_availability_report(store, as_of=as_of, horizon_days=horizon,
+                                             limit=limit, depot_code=depot,
+                                             category_code=category)  # type: ignore[arg-type]
+        for field, values in (("horizon_days", (0, 91, -1, True, 1.5, "7", None, 10**5000)),
+                              ("limit", (0, 1001, -1, True, 2.0, "3", 10**5000))):
+            for bad in values:
+                with raises_code(ValidationError, "bad_int"):
+                    fa.fleet_availability_report(store, as_of=BASE, **{field: bad})  # type: ignore
+        bad_instants: list[Any] = ["2026-07-01T09:00:00.500Z", "2026-07-01", "", "junk",
+                                   "x" * 5000, 20260701, date(2026, 7, 1), datetime(2026, 7, 1, 9),
+                                   BASE.replace(microsecond=1),
+                                   datetime(2026, 7, 1, 9, tzinfo=OffsetlessTz()),
+                                   datetime(2026, 7, 1, 9, tzinfo=BrokenTz()),
+                                   datetime(2026, 7, 1, 9, tzinfo=WideTz()),
+                                   "2026-07-01T09:00:00,500Z"]
+        for bad in bad_instants:
+            with raises_code(ValidationError, "bad_time", short=True):
+                fa.fleet_availability_report(store, as_of=bad)
+        report_fn = fa.fleet_availability_report
+        assert report_fn(store, as_of=BASE, horizon_days=1, limit=1000)["horizon_days"] == 1
+        assert report_fn(store, as_of=BASE, horizon_days=90,
+                         depot_code=" NORTH ")["depot_code"] == "NORTH"
+        for kwargs, code in (({"as_of": "junk", "horizon_days": 0}, "bad_time"),
+                             ({"as_of": BASE, "horizon_days": 0}, "bad_int")):
+            with raises_code(ValidationError, code):
+                fa.asset_availability(store, "bad code!", **kwargs)  # type: ignore[arg-type]
+        for code_arg, error, code in (("bad code!", ValidationError, "bad_code"),
+                                      ("free-1", NotFoundError, "asset_not_found"),
+                                      ("FUTURE-1", ValidationError, "bad_time")):
+            with raises_code(error, code):
+                fa.asset_availability(store, code_arg, as_of=BASE)
+        edge = "9999-12-31T00:00:00Z"  # horizon past the last representable instant
+        for call in (lambda: fa.fleet_availability_report(store, as_of=edge, horizon_days=90),
+                     lambda: fa.asset_availability(store, "FREE-1", as_of=edge, horizon_days=90)):
+            with raises_code(ValidationError, "bad_time"):
+                call()
+        report = fa.fleet_availability_report(store, as_of=BASE, horizon_days=7)
+        drop = {"name", "next_block_at", "blocked_seconds", "available_seconds", "reasons"}
+        assert fa.availability_rows(report) == [
+            {k: v for k, v in e.items() if k not in drop} for e in report["assets"]]
+        assert fa.availability_rows({"assets": []}) == []
+        for foreign in ({}, {"assets": {}},  # foreign shapes
+                        {"assets": [{"asset_code": "X-1"}]},
+                        {"assets": [{"state": "available"}]}, {"assets": ["X-1"]},
+                        [], "report", None):
+            with raises_code(ValidationError, "bad_report"):
+                fa.availability_rows(foreign)  # type: ignore[arg-type]
 def test_single_empty_and_default(store: Store) -> None:
     empty = fa.fleet_availability_report(store, as_of=BASE, horizon_days=7)
     bare = object.__new__(World); bare.assets, bare.depots, bare.categories = [], [], []

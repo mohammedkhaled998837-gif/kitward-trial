@@ -13,28 +13,16 @@ from datetime import datetime, timezone
 from fractions import Fraction
 from typing import Any
 
-from kitward import markers
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.customer_acquisition_cohort import Customer
-from kitward.errors import ValidationError
+from kitward.markers import evaluation_instant_fn
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
+from kitward.trend_support import median_fraction as median
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as two_decimals
 
-Instant = datetime | str
-
-DAY_SECONDS = 86400
-
-
-def evaluation_instant(as_of: Instant | None) -> datetime:
-    # parse_instant truncates fractional seconds in text; refuse them
-    # first so the truncation can never move a registration or a
-    # first checkout across a month boundary. A tzinfo whose offset
-    # is None is naive in effect and refused the same way.
-    if isinstance(as_of, str) and "." in as_of:
-        raise ValidationError("as_of must not carry fractional seconds", code="bad_time")
-    if isinstance(as_of, datetime) and as_of.utcoffset() is None:
-        raise ValidationError("as_of must carry an explicit offset", code="bad_time")
-    return markers.stored_moment(as_of, field="as_of")
+evaluation_instant = evaluation_instant_fn("as_of must carry an explicit offset")
 
 
 def month_label(index: int) -> str:
@@ -43,16 +31,6 @@ def month_label(index: int) -> str:
 
 def month_start(index: int) -> datetime:
     return datetime(index // 12, index % 12 + 1, 1, tzinfo=timezone.utc)
-
-
-def median(values: list[Fraction]) -> Fraction | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
 
 
 def days(seconds: int) -> Fraction:

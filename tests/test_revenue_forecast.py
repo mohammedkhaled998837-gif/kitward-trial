@@ -7,16 +7,23 @@ figure in the seeded world is computed by hand in the comments.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import confirm_ok, seed_fleet, set_reservation_status
+from conftest import (
+    UTC,
+    audit_count,
+    confirm_ok,
+    raises_code,
+    seed_fleet,
+    set_reservation_status,
+    unchanged,
+)
 from kitward import bookings, quote_followup, revenue_forecast
 from kitward.errors import ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 AS_OF = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
 
@@ -250,10 +257,8 @@ def test_empty_store_zero_filled_and_rows(store: Store) -> None:
     assert rows == report["weeks"]
     assert rows is not report["weeks"]
     for foreign in ({}, {"weeks": "no"}, {"weeks": [{"week_start": "x"}]}, []):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_report", exit_status=2):
             revenue_forecast.revenue_forecast_rows(foreign)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_report"
-        assert caught.value.exit_status == 2
 
 
 def test_unreadable_quote_marker_is_counted_not_guessed(store: Store) -> None:
@@ -282,27 +287,20 @@ def test_unreadable_quote_marker_is_counted_not_guessed(store: Store) -> None:
     ],
 )
 def test_week_counts_are_validated(store: Store, kwargs: dict[str, object]) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int", exit_status=2):
         revenue_forecast.revenue_forecast(store, as_of=AS_OF, **kwargs)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_int"
-    assert caught.value.exit_status == 2
 
 
 @pytest.mark.parametrize(
-    "as_of",
-    [datetime(2026, 3, 4, 12, 0), "2026-03-04 12:00", "not a time", 20260304],
+    "as_of", [datetime(2026, 3, 4, 12, 0), "2026-03-04 12:00", "not a time", 20260304]
 )
 def test_as_of_must_be_an_aware_instant(store: Store, as_of: object) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time", exit_status=2):
         revenue_forecast.revenue_forecast(store, as_of=as_of)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_time"
-    assert caught.value.exit_status == 2
 
 
 def test_forecast_is_read_only(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    revenue_forecast.revenue_forecast(store, as_of=AS_OF, horizon_weeks=3, history_weeks=4)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
-    assert before is not None and int(before["n"]) > 0
+    with unchanged(store, audit_count) as before:
+        revenue_forecast.revenue_forecast(store, as_of=AS_OF, horizon_weeks=3, history_weeks=4)
+    assert before > 0

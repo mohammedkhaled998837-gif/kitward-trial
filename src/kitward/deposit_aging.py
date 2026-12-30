@@ -65,9 +65,9 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import age_bucket as _bucket
 from kitward.deposit_aging_support import BUCKETS as _BUCKETS
 from kitward.deposit_aging_support import Instant
-from kitward.deposit_aging_support import bucket as _bucket
 from kitward.deposit_aging_support import customer_filter as _customer_filter
 from kitward.deposit_aging_support import evaluation_instant as _evaluation_instant
 from kitward.deposit_aging_support import load as _load
@@ -81,10 +81,7 @@ __all__ = ["Instant", "deposit_aging", "deposit_aging_rows", "unrefunded_deposit
 
 
 def deposit_aging(
-    store: Store,
-    as_of: Instant | None = None,
-    *,
-    customer_code: str | None = None,
+    store: Store, as_of: Instant | None = None, *, customer_code: str | None = None
 ) -> dict[str, Any]:
     """Deposits still held at ``as_of``, aged by return or checkout.
 

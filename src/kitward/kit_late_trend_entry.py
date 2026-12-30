@@ -12,44 +12,35 @@ for the report's fastest/worst selection, stripped there.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
 from kitward.asset_late_trend import _trend
 from kitward.category_demand_trend import _percent, _rounded
+from kitward.scoped_trend_support import SEVERE_LATE_DAYS as SEVERE_LATE_DAYS
 from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
 from kitward.scoped_trend_support import month_ints as _month_ints
 from kitward.scoped_trend_support import rank_entries as _rank_entries
+from kitward.scoped_trend_support import rate_reasons_fn as _rate_reasons_fn
 
-SEVERE_LATE_DAYS = 8
-
-
-def reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags beside one kit's late figures."""
-    direction = str(entry["direction"])
-    if direction == "no_returns":
-        flags = ["no_returns"]
-    else:
-        rate = entry["_exact_rate"]
-        checks = (
-            (direction in ("strong_worsening", "worsening"), "rate_worsening"),
-            (direction in ("strong_improvement", "improving"), "rate_improving"),
-            (int(entry["late"]) == 0, "no_late_returns"),
-            (rate is not None and rate >= 25 and int(entry["returns"]) >= 4, "high_late_rate"),
-            (int(entry["max_late_days"]) >= SEVERE_LATE_DAYS, "severe_late"),
-            (int(entry["variance_cents"]) < 0, "fees_waived"),
-            (int(entry["whole_returns"]) == 0, "never_whole"),
-        )
-        flags = [name for applies, name in checks if applies]
-    if int(entry["still_out_overdue"]) > 0:
-        flags.append("still_out_overdue")
-    if entry["empty"]:
-        flags.append("empty")
-    if int(entry["unrentable_components"]) > 0:
-        flags.append("unrentable_component")
-    return flags
+reasons = _rate_reasons_fn(
+    kit=True,
+    tail_key="still_out_overdue",
+    tail_label="still_out_overdue",
+    checks=lambda e, direction: (
+        (direction in ("strong_worsening", "worsening"), "rate_worsening"),
+        (direction in ("strong_improvement", "improving"), "rate_improving"),
+        (int(e["late"]) == 0, "no_late_returns"),
+        (
+            e["_exact_rate"] is not None and e["_exact_rate"] >= 25 and int(e["returns"]) >= 4,
+            "high_late_rate",
+        ),
+        (int(e["max_late_days"]) >= SEVERE_LATE_DAYS, "severe_late"),
+        (int(e["variance_cents"]) < 0, "fees_waived"),
+        (int(e["whole_returns"]) == 0, "never_whole"),
+    ),
+)
 
 
 def kit_entries(
@@ -71,10 +62,7 @@ def kit_entries(
         expected = _total(months, "expected_cents")
         charged = _total(months, "charged_cents")
         whole = _total(months, "whole")
-        entry: dict[str, Any] = {
-            **_kit_entry_head(kit, members),
-            "months_touched": len(labels),
-        }
+        entry: dict[str, Any] = {**_kit_entry_head(kit, members), "months_touched": len(labels)}
         entry.update(
             whole_returns=whole,
             partial_returns=int(trend["returns"]) - whole,

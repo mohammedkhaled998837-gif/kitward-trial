@@ -19,16 +19,24 @@ from typing import Any
 import pytest
 
 import conftest
-from conftest import audit_count, insert_category, insert_depot, raises_code, run_cli_json
+from conftest import (
+    UTC,
+    audit_count,
+    insert_category,
+    insert_depot,
+    merged_seconds,
+    raises_code,
+    run_cli_json,
+    unchanged,
+)
+from conftest import stamp_utc as stamp
 from kitward import asset_downtime
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 BASE = datetime(2026, 1, 1, tzinfo=UTC); CAUSES = ("maintenance", "transfer")  # noqa: E702
 
 def moment(text: str) -> datetime: return datetime.fromisoformat(text.replace("Z", "+00:00"))
-def stamp(when: datetime) -> str: return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def percent(part: int, total: int) -> float | None:  # exact half-up, 2dp
     return None if total <= 0 else ((2 * part * 10000 + total) // (2 * total)) / 100
 
@@ -72,13 +80,7 @@ class World:
              status, starts)).lastrowid or 0)
         self.events.append(entry); return entry  # noqa: E702
 
-def merged(intervals: list[tuple[datetime, datetime]]) -> int:
-    spans: list[tuple[datetime, datetime]] = []
-    for starts, ends in sorted(intervals):
-        overlap = bool(spans and starts <= spans[-1][1])
-        spans[-1:] = ([(spans[-1][0], max(spans[-1][1], ends))] if overlap
-                      else [*spans[-1:], (starts, ends)])
-    return sum(int((ends - starts).total_seconds()) for starts, ends in spans)
+merged = merged_seconds
 
 def entry_model(world: World, asset: dict[str, Any], start: datetime,
                 end: datetime) -> dict[str, Any]:
@@ -256,8 +258,7 @@ def test_seeded_sweep_exact_model(store: Store) -> None:
         counters["full"] += any(e["window_seconds"] > 0
                                  and e["downtime_seconds"] == e["window_seconds"] for e in assets)
         counters["kinds"] += len(tot["maintenance_kinds"]) >= 2
-        counters["clipped"] += any(
-            e["status"] not in ("cancelled", "scheduled", "planned")
+        counters["clipped"] += any(e["status"] not in ("cancelled", "scheduled", "planned")
             and e["starts"] < end and e["ends"] > start
             and (e["starts"] < start or e["ends"] > end) for e in world.events)
         if index % 16 == 0:
@@ -365,24 +366,21 @@ def test_validation_precedence_and_spellings(store: Store) -> None:
         (start, end, {"depot_code": 123}, valid, "blank"),
         (start, end, {"category_code": "x" * 65}, valid, "too_long"),
         (start, end, {"asset_code": "gen-9"}, gone, "asset_not_found")]  # case-sensitive
-    before = audit_count(store)
-    for starts, ends, scope, error, code in bad:
-        with raises_code(error, code) as caught:
-            fleet(store, starts, ends, **scope)
-        assert len(str(caught.value)) < 300
-    # Single view: code shape before window, window before existence.
-    for code_value, starts, ends, error, code in [
-            ("bad code!", end, start, valid, "bad_code"),
-            ("", end, start, valid, "blank"), (None, start, end, valid, "blank"),
-            ("x" * 65, start, end, valid, "too_long"),
-            ("x" * 64, start, end, gone, "asset_not_found"),
-            ("NOPE-1", end, start, valid, "bad_window"),
-            ("NOPE-1", "garbage", end, valid, "bad_time"),
-            ("EMPTY-1", start, end, valid, "bad_time")]:  # unborn in window
-        with raises_code(error, code) as caught:
-            asset_downtime.asset_downtime(store, code_value, starts, ends)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for starts, ends, scope, error, code in bad:
+            with raises_code(error, code, short=True):
+                fleet(store, starts, ends, **scope)
+        # Single view: code shape before window, window before existence.
+        for code_value, starts, ends, error, code in [
+                ("bad code!", end, start, valid, "bad_code"),
+                ("", end, start, valid, "blank"), (None, start, end, valid, "blank"),
+                ("x" * 65, start, end, valid, "too_long"),
+                ("x" * 64, start, end, gone, "asset_not_found"),
+                ("NOPE-1", end, start, valid, "bad_window"),
+                ("NOPE-1", "garbage", end, valid, "bad_time"),
+                ("EMPTY-1", start, end, valid, "bad_time")]:  # unborn in window
+            with raises_code(error, code, short=True):
+                asset_downtime.asset_downtime(store, code_value, starts, ends)  # type: ignore[arg-type]
 
 def test_rows_foreign_and_current_register(store: Store) -> None:
     world = build_world(store); start, end = BASE, BASE + timedelta(days=31)  # noqa: E702

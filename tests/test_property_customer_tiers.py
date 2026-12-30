@@ -15,12 +15,15 @@ from conftest import (
     BrokenTz,
     OffsetlessTz,
     WideTz,
+    assert_validation_refusals,
     audit_count,
     insert_customer,
     raises_code,
     run_cli_json,
+    unchanged,
     write_json_file,
 )
+from conftest import stamp_utc as stamp
 from kitward import customer_tiers
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -33,8 +36,6 @@ LADDER = [{"name": "silver", "min_rentals": 2, "min_spend_cents": 50_000},
           {"name": "platinum", "min_rentals": 8, "min_spend_cents": 1_000_000}]
 TIERS: dict[str, Any] = {"tiers": list(reversed(LADDER))}
 
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def new_customer(store: Store, world: list[dict[str, Any]], code: str,
                  name: str | None = None, blocked: int = 0) -> dict[str, Any]:
@@ -74,8 +75,7 @@ def percent(part: int, total: int) -> float:
         return 100.0
     if part <= 0:
         return 0.0
-    return float((Decimal(part * 100) / Decimal(total)).quantize(
-        Decimal("0.01"), ROUND_HALF_UP))
+    return float((Decimal(part * 100) / Decimal(total)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 
 def expected(world: list[dict[str, Any]], ladder: list[dict[str, Any]],
              as_of: datetime, threshold: int = 80) -> dict[str, Any]:
@@ -164,22 +164,21 @@ def test_seeded_report_model(store: Store) -> None:
                 {"name": "rentals2", "min_rentals": 3, "min_spend_cents": 1}]]
     rng = random.Random(7)  # noqa: S311 - seeded test data
     seen = {"tiered": 0, "untiered": 0, "candidate": 0, "top": 0, "out": 0, "negative": 0}
-    before = audit_count(store)
-    for step in range(80):
-        ladder = ladders[step % len(ladders)]
-        as_of = BASE + timedelta(days=rng.randint(-130, 30), hours=rng.randint(0, 23))
-        threshold = rng.choice([1, 50, 80, 95, 100])
-        shuffled = {"tiers": rng.sample(ladder, len(ladder))}
-        report = customer_tiers.tier_report(store, shuffled, as_of=as_of,
-                                            upgrade_threshold_percent=threshold)
-        assert report == expected(world, ladder, as_of, threshold)
-        for row in report["customers"]:
-            seen["tiered" if row["tier"] else "untiered"] += 1
-            seen["candidate"] += row["upgrade_candidate"]
-            seen["top"] += row["next_tier"] is None
-            seen["out"] += row["rentals_out"] > 0
-            seen["negative"] += row["spend_cents"] < 0
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for step in range(80):
+            ladder = ladders[step % len(ladders)]
+            as_of = BASE + timedelta(days=rng.randint(-130, 30), hours=rng.randint(0, 23))
+            threshold = rng.choice([1, 50, 80, 95, 100])
+            shuffled = {"tiers": rng.sample(ladder, len(ladder))}
+            report = customer_tiers.tier_report(store, shuffled, as_of=as_of,
+                                                upgrade_threshold_percent=threshold)
+            assert report == expected(world, ladder, as_of, threshold)
+            for row in report["customers"]:
+                seen["tiered" if row["tier"] else "untiered"] += 1
+                seen["candidate"] += row["upgrade_candidate"]
+                seen["top"] += row["next_tier"] is None
+                seen["out"] += row["rentals_out"] > 0
+                seen["negative"] += row["spend_cents"] < 0
     assert all(value >= 3 for value in seen.values()), seen
 
 def test_validate_random_ladders() -> None:
@@ -201,8 +200,7 @@ def test_validate_random_ladders() -> None:
                           "min_spend_cents": t["min_spend_cents"]}
                          for t in rng.sample(ladder, len(ladder))]}
         snapshot = copy.deepcopy(raw)
-        assert customer_tiers.validate_tiers(raw) == {"tiers": ladder,
-                                                       "tier_count": len(ladder)}
+        assert customer_tiers.validate_tiers(raw) == {"tiers": ladder, "tier_count": len(ladder)}
         assert raw == snapshot
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
@@ -232,26 +230,31 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
                            "min_spend_cents": 2}]}, "tier_order"),
         ({"tiers": [good, dict(good, name="gold")]}, "tier_order")]
     for tiers, code in cases:
-        with raises_code(ValidationError, code) as caught:
+        with raises_code(ValidationError, code, short=True):
             customer_tiers.validate_tiers(tiers)
-        assert len(str(caught.value)) < 300
     # Mixed-type keys refuse typed; huge refused values are described.
     for tiers in ({1: {}, "tiers": [good]}, {"tiers": [{**good, 1: 2}]}):
-        with raises_code(ValidationError, "unknown_field") as caught:
+        with raises_code(ValidationError, "unknown_field", short=True):
             customer_tiers.validate_tiers(tiers)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     for tiers in ("x" * 5000, {"tiers": ["x" * 5000]}):
-        with raises_code(ValidationError, "bad_tiers") as caught:
+        with raises_code(ValidationError, "bad_tiers", short=True):
             customer_tiers.validate_tiers(tiers)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     # Unknown field beats missing, duplicate beats thresholds, name beats numbers.
-    with raises_code(ValidationError, "unknown_field"):
-        customer_tiers.validate_tiers({"tiers": [{"extra": 1}]})
-    with raises_code(ValidationError, "duplicate_tier"):
-        customer_tiers.validate_tiers({"tiers": [good, {**good, "min_rentals": -1}]})
-    with raises_code(ValidationError, "bad_code"):
-        customer_tiers.validate_tiers({"tiers": [{**good, "name": "bad name",
-                                                  "min_rentals": -1}]})
+    assert_validation_refusals(
+        ("unknown_field", lambda: customer_tiers.validate_tiers({"tiers": [{"extra": 1}]})),
+        (
+            "duplicate_tier",
+            lambda: customer_tiers.validate_tiers(
+                {"tiers": [good, {**good, "min_rentals": -1}]}
+            ),
+        ),
+        (
+            "bad_code",
+            lambda: customer_tiers.validate_tiers(
+                {"tiers": [{**good, "name": "bad name", "min_rentals": -1}]}
+            ),
+        ),
+    )
     # Exact boundaries admitted; case-distinct names are distinct tiers.
     edge = {"tiers": [{"name": "Silver", "min_rentals": 1_000_000,
                        "min_spend_cents": 10**14},
@@ -272,9 +275,8 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
             ({"as_of": BASE.replace(tzinfo=WideTz())}, TIERS, "bad_time"),
             ({"as_of": BASE + timedelta(microseconds=500)}, TIERS, "bad_time"),
             ({"as_of": "2026-03-15T09:00:00.500Z"}, TIERS, "bad_time")]:
-        with raises_code(ValidationError, code) as caught:
+        with raises_code(ValidationError, code, short=True):
             customer_tiers.tier_report(store, tiers, **kwargs)
-        assert len(str(caught.value)) < 300
     with raises_code(ValidationError, "bad_code"):
         customer_tiers.customer_tier(store, {"tiers": []}, "bad code")
     with raises_code(NotFoundError, "customer_not_found"):
@@ -322,38 +324,37 @@ def test_as_of_edges_and_progress_rounding(store: Store) -> None:
 
 def test_current_register_single_and_rows(store: Store) -> None:
     world = seeded_world(store)
-    before = audit_count(store)
-    report = customer_tiers.tier_report(store, TIERS, as_of=BASE)
-    rows = customer_tiers.tier_rows(report)
-    assert rows == [{key: row[key] for key in (
-        "customer_code", "name", "blocked", "completed_rentals", "rentals_out",
-        "spend_cents", "tier", "next_tier", "rentals_needed", "spend_needed_cents",
-        "progress_percent", "upgrade_candidate")} for row in report["customers"]]
-    single = customer_tiers.customer_tier(store, TIERS, " ALPHA ", as_of=BASE)
-    assert single == {"as_of": stamp(BASE),
-                      **next(r for r in report["customers"]
-                             if r["customer_code"] == "ALPHA")}
-    for foreign in ({}, {"customers": "x"}, {"customers": [{}]},
-                    {"customers": [{"customer_code": "A"}]}, [], None):
-        with raises_code(ValidationError, "bad_report"):
-            customer_tiers.tier_rows(foreign)  # type: ignore[arg-type]
-    assert customer_tiers.tier_rows({"customers": []}) == []
-    # Rename, recode and block flip are reflected at once; history follows.
-    store.connection.execute(
-        "UPDATE customers SET code = 'ALPHA-2', name = 'Renamed', blocked = 1"
-        " WHERE code = 'ALPHA'")
-    for entry in world:
-        if entry["code"] == "ALPHA":
-            entry.update(code="ALPHA-2", name="Renamed", blocked=True)
-    assert customer_tiers.tier_report(store, TIERS, as_of=BASE) == expected(
-        world, LADDER, BASE)
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_tiers.customer_tier(store, TIERS, "ALPHA", as_of=BASE)
-    # A caller-edited ladder reprices placement immediately, storing nothing.
-    edited = {"tiers": [{"name": "everyone", "min_rentals": 0, "min_spend_cents": 1}]}
-    assert customer_tiers.tier_report(store, edited, as_of=BASE) == expected(
-        world, edited["tiers"], BASE)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = customer_tiers.tier_report(store, TIERS, as_of=BASE)
+        rows = customer_tiers.tier_rows(report)
+        assert rows == [{key: row[key] for key in (
+            "customer_code", "name", "blocked", "completed_rentals", "rentals_out",
+            "spend_cents", "tier", "next_tier", "rentals_needed", "spend_needed_cents",
+            "progress_percent", "upgrade_candidate")} for row in report["customers"]]
+        single = customer_tiers.customer_tier(store, TIERS, " ALPHA ", as_of=BASE)
+        assert single == {"as_of": stamp(BASE),
+                          **next(r for r in report["customers"]
+                                 if r["customer_code"] == "ALPHA")}
+        for foreign in ({}, {"customers": "x"}, {"customers": [{}]},
+                        {"customers": [{"customer_code": "A"}]}, [], None):
+            with raises_code(ValidationError, "bad_report"):
+                customer_tiers.tier_rows(foreign)  # type: ignore[arg-type]
+        assert customer_tiers.tier_rows({"customers": []}) == []
+        # Rename, recode and block flip are reflected at once; history follows.
+        store.connection.execute(
+            "UPDATE customers SET code = 'ALPHA-2', name = 'Renamed', blocked = 1"
+            " WHERE code = 'ALPHA'")
+        for entry in world:
+            if entry["code"] == "ALPHA":
+                entry.update(code="ALPHA-2", name="Renamed", blocked=True)
+        assert customer_tiers.tier_report(store, TIERS, as_of=BASE) == expected(
+            world, LADDER, BASE)
+        with raises_code(NotFoundError, "customer_not_found"):
+            customer_tiers.customer_tier(store, TIERS, "ALPHA", as_of=BASE)
+        # A caller-edited ladder reprices placement immediately, storing nothing.
+        edited = {"tiers": [{"name": "everyone", "min_rentals": 0, "min_spend_cents": 1}]}
+        assert customer_tiers.tier_report(store, edited, as_of=BASE) == expected(
+            world, edited["tiers"], BASE)
 
 def test_cli_tier_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db, world = str(tmp_path / "kitward.db"), []
@@ -362,8 +363,7 @@ def test_cli_tier_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
         entry = new_customer(opened, world, "CLI-1")
         for index in range(2):
             out = BASE - timedelta(days=10 - index)
-            add_rental(opened, entry, out, out + timedelta(days=1),
-                       [("rental", 24_000, out)])
+            add_rental(opened, entry, out, out + timedelta(days=1), [("rental", 24000, out)])
         new_customer(opened, world, "CLI-2")
     opened.close()
     tiers_file = write_json_file(tmp_path / "tiers.json", TIERS)
@@ -386,8 +386,7 @@ def test_cli_tier_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
                                "--tiers-file", tiers_file, "--at", stamp(BASE))
     assert code == 1 and error["error"] == "customer_not_found"
     bad_file = write_json_file(tmp_path / "bad.json", {"tiers": []})
-    code, error = run_cli_json(db, capsys, "customer-tier", "validate",
-                               "--tiers-file", bad_file)
+    code, error = run_cli_json(db, capsys, "customer-tier", "validate", "--tiers-file", bad_file)
     assert code == 2 and error["error"] == "bad_tiers"
     code, error = run_cli_json(db, capsys, "customer-tier", "report",
                                "--tiers-file", tiers_file, "--at", stamp(BASE),

@@ -6,8 +6,9 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.customer_churn_risk_scoring import band as band
-from kitward.customer_payment_risk_ledger import SECONDS_PER_DAY, Ledger
+from kitward.customer_payment_risk_ledger import Ledger
 from kitward.timeparse import format_instant
 from kitward.trend_support import rounded as two_decimals
 

@@ -9,27 +9,32 @@ credit exposure and reminder levels follow the debt that remains.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
+    Capsys,
+    add_customer_cli,
+    assign_customer_group_cli,
+    checkout_cli,
     cli_ok,
+    confirm_reservation_cli,
+    create_kit_cli,
+    create_reservation_cli,
     customer_balance_cli,
+    extend_rental_cli,
+    group_balances_cli,
     hire_cli,
     pay_rental_cli,
     refund_deposit_cli,
+    report_cli,
     return_rental_cli,
     run_cli_json,
     seed_cli,
     show_invoice_cli,
+    show_rental_cli,
+    turnaround_ready_cli,
 )
 
 
-def test_kit_bundle_preview_extension_and_invoice(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_kit_bundle_preview_extension_and_invoice(db: str, capsys: Capsys) -> None:
     seed_cli(
         db,
         capsys,
@@ -38,20 +43,7 @@ def test_kit_bundle_preview_extension_and_invoice(
             ("SAW-1", "Circular saw", "15.00", "60.00", "300.00"),
         ),
     )
-    cli_ok(
-        db,
-        capsys,
-        "kit",
-        "create",
-        "--code",
-        "KIT-1",
-        "--name",
-        "Drill and saw",
-        "--asset",
-        "DRILL-1",
-        "--asset",
-        "SAW-1",
-    )
+    create_kit_cli(db, capsys, "KIT-1", "Drill and saw", "DRILL-1", "SAW-1")
 
     # Two days at 40.00 of components; a 10% bundle would bill 72.00
     # and save 8.00, with the 160.00 deposit untouched either way.
@@ -78,37 +70,18 @@ def test_kit_bundle_preview_extension_and_invoice(
     assert preview["complete"] is True
 
     # The preview rewrites nothing: the booking quotes standard rates.
-    reservation = cli_ok(
-        db,
-        capsys,
-        "reservation",
-        "create",
-        "--customer",
-        "CUST-1",
-        "--from",
-        "2026-02-02T09:00:00Z",
-        "--to",
-        "2026-02-04T09:00:00Z",
-        "--kit",
-        "KIT-1",
+    reservation = create_reservation_cli(
+        db, capsys, "CUST-1", "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z", kit_codes=("KIT-1",)
     )
     assert reservation["quoted_cents"] == 8_000
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-02T09:00:00Z",
-        "--deposit-held",
-        "160.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-02T09:00:00Z", deposit_held="160.00"
     )
     rental_id = str(rental["id"])
 
     # One extra day bills the summed snapshotted rates: 40.00 more.
-    extension = cli_ok(db, capsys, "rental", "extend", rental_id, "--to", "2026-02-05T09:00:00Z")
+    extension = extend_rental_cli(db, capsys, rental_id, ends_at="2026-02-05T09:00:00Z")
     assert extension["extension"]["extra_days"] == 1
     assert extension["extension"]["charge_cents"] == 4_000
     assert extension["due_at"] == "2026-02-05T09:00:00Z"
@@ -117,7 +90,7 @@ def test_kit_bundle_preview_extension_and_invoice(
 
     pay_rental_cli(db, capsys, "CUST-1", rental_id, "120.00", "card")
     refund_deposit_cli(db, capsys, rental_id, "160.00")
-    statement = cli_ok(db, capsys, "rental", "show", rental_id)
+    statement = show_rental_cli(db, capsys, rental_id)
     assert statement["charges_cents"] == 12_000
     assert statement["payments_cents"] == 12_000
     assert statement["balance_cents"] == 0
@@ -131,10 +104,7 @@ def test_kit_bundle_preview_extension_and_invoice(
     assert invoice["balance_due_cents"] == 1_200
 
 
-def test_cash_revenue_and_lifetime_agree_after_writeoff(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cash_revenue_and_lifetime_agree_after_writeoff(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     _, rental_id = hire_cli(
         db,
@@ -149,21 +119,14 @@ def test_cash_revenue_and_lifetime_agree_after_writeoff(
     # settle it, and the deposit goes back whole.
     return_rental_cli(db, capsys, str(rental_id), at="2026-02-04T09:00:00Z", damage="10.00")
     pay_rental_cli(db, capsys, "CUST-1", str(rental_id), "45.00", "card")
-    cli_ok(
+    pay_rental_cli(
         db,
         capsys,
-        "rental",
-        "pay",
-        "--customer",
         "CUST-1",
-        "--amount",
-        "15.00",
-        "--kind",
-        "writeoff",
-        "--rental",
         str(rental_id),
-        "--note",
-        "Uncollectable balance agreed",
+        "15.00",
+        kind="writeoff",
+        note="Uncollectable balance agreed",
     )
     refund_deposit_cli(db, capsys, str(rental_id), "100.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 0
@@ -171,7 +134,7 @@ def test_cash_revenue_and_lifetime_agree_after_writeoff(
     # Charges and payments stamp at recording time, so the window is
     # the whole of 2026; every total below is still exact.
     window = ("--from", "2026-01-01T00:00:00Z", "--to", "2027-01-01T00:00:00Z")
-    cash = cli_ok(db, capsys, "report", "cash-flow", *window)
+    cash = report_cli(db, capsys, "cash-flow", *window)
     totals = cash["totals"]
     assert totals["payments_in_cents"] == 4_500
     assert totals["deposits_in_cents"] == 10_000
@@ -187,7 +150,7 @@ def test_cash_revenue_and_lifetime_agree_after_writeoff(
     assert totals["collection_percent"] == 75.0
     assert totals["charge_count"] == 2
 
-    breakdown = cli_ok(db, capsys, "report", "revenue-by-category", *window)
+    breakdown = report_cli(db, capsys, "revenue-by-category", *window)
     assert breakdown["totals"]["total_cents"] == 6_000
     assert breakdown["totals"]["gross_cents"] == 6_000
     assert breakdown["totals"]["credits_cents"] == 0
@@ -197,7 +160,7 @@ def test_cash_revenue_and_lifetime_agree_after_writeoff(
     assert by_kind["rental"]["total_cents"] == 5_000
     assert by_kind["damage"]["total_cents"] == 1_000
 
-    lifetime = cli_ok(db, capsys, "report", "customer-lifetime")
+    lifetime = report_cli(db, capsys, "customer-lifetime")
     (customer,) = lifetime["customers"]
     assert customer["customer_code"] == "CUST-1"
     assert customer["historical_value_cents"] == 6_000
@@ -210,23 +173,9 @@ def test_cash_revenue_and_lifetime_agree_after_writeoff(
     assert customer["deposit_custody_cents"] == 0
 
 
-def test_group_balances_exposure_and_reminders(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_group_balances_exposure_and_reminders(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, credit_limit="100.00")
-    cli_ok(
-        db,
-        capsys,
-        "customer",
-        "add",
-        "--code",
-        "CUST-2",
-        "--name",
-        "Second Customer",
-        "--credit-limit",
-        "40.00",
-    )
+    add_customer_cli(db, capsys, "CUST-2", "Second Customer", credit_limit="40.00")
 
     # Each customer hires the drill for two days (50.00). CUST-1 pays
     # nothing; CUST-2 pays 20.00 and still owes 30.00.
@@ -242,7 +191,7 @@ def test_group_balances_exposure_and_reminders(
     return_rental_cli(db, capsys, str(first_rental), at="2026-02-04T09:00:00Z")
     # Returned kit sits in turnaround until marked ready; the next
     # hire cannot confirm or check out before that (README depot control).
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-02-04T10:00:00Z")
+    turnaround_ready_cli(db, capsys, "DRILL-1", at="2026-02-04T10:00:00Z")
     _, second_rental = hire_cli(
         db,
         capsys,
@@ -255,9 +204,9 @@ def test_group_balances_exposure_and_reminders(
     return_rental_cli(db, capsys, str(second_rental), at="2026-02-11T09:00:00Z")
     pay_rental_cli(db, capsys, "CUST-2", str(second_rental), "20.00", "card")
 
-    cli_ok(db, capsys, "customer-group", "assign", "CUST-1", "CREW")
-    cli_ok(db, capsys, "customer-group", "assign", "CUST-2", "CREW")
-    balances = cli_ok(db, capsys, "customer-group", "balances", "CREW")
+    assign_customer_group_cli(db, capsys, "CUST-1", "CREW")
+    assign_customer_group_cli(db, capsys, "CUST-2", "CREW")
+    balances = group_balances_cli(db, capsys, "CREW")
     assert balances["member_count"] == 2
     assert balances["total_balance_cents"] == 8_000
     assert balances["total_owed_cents"] == 8_000

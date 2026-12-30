@@ -33,7 +33,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from kitward.errors import (
     ConflictError,
@@ -44,8 +44,9 @@ from kitward.errors import (
 )
 from kitward.money import format_money
 from kitward.payment_plans_schedule import plan_schedule, require_instant
-from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant, parse_instant
+from kitward.rentals_checks import reservation_row as _reservation
+from kitward.store import Store, refuse_future_money_event, utc_now
+from kitward.timeparse import format_instant, parse_instant, zone_or_refuse
 from kitward.validation import optional_text, require_actor
 
 __all__ = [
@@ -71,22 +72,10 @@ def _checked_amount(value: int, *, field: str) -> int:
     return value
 
 
-def _reservation(store: Store, reservation_id: int) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT r.*, c.code AS customer_code FROM reservations r "
-        "JOIN customers c ON c.id = r.customer_id WHERE r.id = ?",
-        (reservation_id,),
-    )
-    if row is None:
-        raise NotFoundError(f"reservation {reservation_id} does not exist", code="not_found")
-    return row
-
-
 def _plan_row(store: Store, reservation_id: int) -> dict[str, Any] | None:
     try:
         return store.fetch_one(
-            "SELECT * FROM deposit_instalment_plans WHERE reservation_id = ?",
-            (reservation_id,),
+            "SELECT * FROM deposit_instalment_plans WHERE reservation_id = ?", (reservation_id,)
         )
     except sqlite3.Error as exc:
         raise EnvironmentError_(_READ_FAILED, code="deposit_plan_read_failed") from exc
@@ -95,8 +84,7 @@ def _plan_row(store: Store, reservation_id: int) -> dict[str, Any] | None:
 def _schedule_rows(store: Store, plan_id: int) -> list[dict[str, Any]]:
     try:
         return store.fetch_all(
-            "SELECT * FROM deposit_instalments WHERE plan_id = ? ORDER BY number",
-            (plan_id,),
+            "SELECT * FROM deposit_instalments WHERE plan_id = ? ORDER BY number", (plan_id,)
         )
     except sqlite3.Error as exc:
         raise EnvironmentError_(_READ_FAILED, code="deposit_plan_read_failed") from exc
@@ -105,8 +93,7 @@ def _schedule_rows(store: Store, plan_id: int) -> list[dict[str, Any]]:
 def _payment_rows(store: Store, plan_id: int) -> list[dict[str, Any]]:
     try:
         return store.fetch_all(
-            "SELECT * FROM deposit_instalment_payments WHERE plan_id = ? ORDER BY id",
-            (plan_id,),
+            "SELECT * FROM deposit_instalment_payments WHERE plan_id = ? ORDER BY id", (plan_id,)
         )
     except sqlite3.Error as exc:
         raise EnvironmentError_(_READ_FAILED, code="deposit_plan_read_failed") from exc
@@ -191,8 +178,7 @@ def create_plan(
         )
         if total < 1:
             raise StateError(
-                f"reservation {reservation_id} has no deposit to plan",
-                code="nothing_owed",
+                f"reservation {reservation_id} has no deposit to plan", code="nothing_owed"
             )
         schedule = plan_schedule(total, instalments, first_due, interval_days)
         cursor = store.connection.execute(
@@ -238,6 +224,7 @@ def record_payment(
     method = optional_text(method, field="method", max_length=60)
     note = optional_text(note, field="note")
     moment = utc_now() if paid_at is None else require_instant(paid_at, field="paid_at")
+    refuse_future_money_event(store, moment, event="deposit")
     with store.transaction():
         reservation = _reservation(store, reservation_id)
         if reservation["status"] not in ("draft", "confirmed"):
@@ -249,8 +236,7 @@ def record_payment(
         plan = _plan_row(store, reservation_id)
         if plan is None:
             raise NotFoundError(
-                f"reservation {reservation_id} has no deposit instalment plan",
-                code="not_found",
+                f"reservation {reservation_id} has no deposit instalment plan", code="not_found"
             )
         total, _entries, paid = _validated(
             plan, _schedule_rows(store, int(plan["id"])), _payment_rows(store, int(plan["id"]))
@@ -293,10 +279,7 @@ def _zone(store: Store, timezone_name: str | None) -> tuple[ZoneInfo, str]:
         except sqlite3.Error as exc:
             raise EnvironmentError_(_READ_FAILED, code="deposit_plan_read_failed") from exc
         name = str(row["timezone"]) if row is not None else "UTC"
-    try:
-        return ZoneInfo(name), name
-    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
-        raise ValidationError(f"unknown timezone {name!r}", code="bad_timezone") from exc
+    return zone_or_refuse(name, "unknown timezone {name!r}"), name
 
 
 _SETTLE_NOTE = "deposit plan settlement"
@@ -344,13 +327,10 @@ def settle_cancelled_plan(
         plan = _plan_row(store, reservation_id)
         if plan is None:
             raise NotFoundError(
-                f"reservation {reservation_id} has no deposit instalment plan",
-                code="not_found",
+                f"reservation {reservation_id} has no deposit instalment plan", code="not_found"
             )
         _total, _entries, paid = _validated(
-            plan,
-            _schedule_rows(store, int(plan["id"])),
-            _payment_rows(store, int(plan["id"])),
+            plan, _schedule_rows(store, int(plan["id"])), _payment_rows(store, int(plan["id"]))
         )
         refundable = paid - _settled_cents(store, reservation_id)
         if amount_cents > refundable:
@@ -401,16 +381,14 @@ def plan_status(
     plan = _plan_row(store, reservation_id)
     if plan is None:
         raise NotFoundError(
-            f"reservation {reservation_id} has no deposit instalment plan",
-            code="not_found",
+            f"reservation {reservation_id} has no deposit instalment plan", code="not_found"
         )
     payments = _payment_rows(store, int(plan["id"]))
     total, entries, paid = _validated(plan, _schedule_rows(store, int(plan["id"])), payments)
     held = 0
     if reservation["status"] == "fulfilled":
         rental = store.fetch_one(
-            "SELECT deposit_held_cents FROM rentals WHERE reservation_id = ?",
-            (reservation_id,),
+            "SELECT deposit_held_cents FROM rentals WHERE reservation_id = ?", (reservation_id,)
         )
         held = int(rental["deposit_held_cents"]) if rental is not None else 0
     # Counter completion at checkout settles the plan just as surely as

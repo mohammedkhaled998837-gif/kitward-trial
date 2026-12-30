@@ -48,7 +48,6 @@ from kitward.deliveries_checks import checked_optional_text as _checked_optional
 from kitward.deliveries_checks import day_window as _day_window
 from kitward.deliveries_checks import delivery_row as _delivery_row
 from kitward.deliveries_checks import require_aware as _require_aware
-from kitward.deliveries_checks import require_day as _require_day
 from kitward.deliveries_lifecycle import (
     cancel_delivery,
     complete_delivery,
@@ -59,6 +58,7 @@ from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.ledger import insert_charge, rental_row
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
+from kitward.timeparse import require_day as _require_day
 from kitward.validation import require_actor, require_text
 
 __all__ = [
@@ -151,7 +151,12 @@ def schedule_delivery(
         charge = None
         if fee_cents > 0:
             charge = insert_charge(
-                store, rental_id, "delivery", fee_cents, f"delivery {delivery_id} {kind} fee"
+                store,
+                rental_id,
+                "delivery",
+                fee_cents,
+                f"delivery {delivery_id} {kind} fee",
+                event_at=scheduled_at,
             )
         store.audit(
             actor,
@@ -205,7 +210,7 @@ def delivery_manifest(store: Store, date: calendar_date | str) -> dict[str, Any]
     fees were reversed, and is what the day's trips actually earn if the
     remaining jobs run.
     """
-    day = _require_day(date)
+    day = _require_day(date, field="date")
     day_start, day_end = _day_window(day)
     grouped = store.fetch_all(
         "SELECT status, COUNT(*) AS jobs, COALESCE(SUM(fee_cents), 0) AS fees "
@@ -214,10 +219,7 @@ def delivery_manifest(store: Store, date: calendar_date | str) -> dict[str, Any]
     )
     by_status = {status: {"count": 0, "fee_cents": 0} for status in DELIVERY_STATUSES}
     for row in grouped:
-        by_status[str(row["status"])] = {
-            "count": int(row["jobs"]),
-            "fee_cents": int(row["fees"]),
-        }
+        by_status[str(row["status"])] = {"count": int(row["jobs"]), "fee_cents": int(row["fees"])}
     return {
         "date": day.isoformat(),
         "deliveries": list_deliveries(store, on_date=day),

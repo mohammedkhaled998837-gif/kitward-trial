@@ -2,28 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import raises_code
+from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
+    fulfilled_rental_row,
+    raises_code,
+    unchanged,
+)
+from conftest import blocked_customer_row as _customer
 from kitward import deposit_aging, reports
 from kitward.errors import NotFoundError, ValidationError
 from kitward.invoices import build_invoice
 from kitward.invoices_render import render_invoice_text
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 3, 15, 9, 0, tzinfo=UTC)
 CREATED = "2026-01-01T00:00:00Z"
-
-
-def _customer(store: Store, code: str, *, blocked: int = 0) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO customers(code, name, contact, blocked, created_at) VALUES (?, ?, ?, ?, ?)",
-        (code, f"Customer {code}", f"{code.lower()}@example.test", blocked, CREATED),
-    )
-    return int(cursor.lastrowid or 0)
 
 
 def _rental(
@@ -36,26 +35,20 @@ def _rental(
     returned_at: str | None,
     deposit_held_cents: int,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 10000, ?)",
-        (customer_id, checked_out_at, due_at, CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            due_at,
-            returned_at,
-            status,
-            deposit_held_cents,
-            CREATED,
-        ),
-    )
-    return int(cursor.lastrowid or 0)
+    return fulfilled_rental_row(
+        store,
+        customer_id,
+        starts_at=checked_out_at,
+        ends_at=due_at,
+        quoted_cents=10000,
+        reservation_created_at=CREATED,
+        checked_out_at=checked_out_at,
+        due_at=due_at,
+        returned_at=returned_at,
+        status=status,
+        deposit_held_cents=deposit_held_cents,
+        rental_created_at=CREATED,
+    )[1]
 
 
 def _payment(
@@ -535,29 +528,22 @@ def test_rows_flatten(store: Store) -> None:
         "over_refunded_cents": 0,
     }
     assert len(rows) == 8
-    with raises_code(ValidationError, "bad_report"):
-        deposit_aging.deposit_aging_rows({"entries": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        deposit_aging.deposit_aging_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: deposit_aging.deposit_aging_rows({"entries": "nope"})),
+        ("bad_report", lambda: deposit_aging.deposit_aging_rows({})),
+    )
 
 
 def test_read_only(store: Store) -> None:
     _seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    deposit_aging.deposit_aging(store, AS_OF)
-    deposit_aging.unrefunded_deposits(store, AS_OF, min_days=30)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    with unchanged(store, audit_count):
+        deposit_aging.deposit_aging(store, AS_OF)
+        deposit_aging.unrefunded_deposits(store, AS_OF, min_days=30)
 
 
 @pytest.mark.parametrize(
     "as_of",
-    [
-        "2026-03-15T09:00:00.500Z",
-        "2026-03-15T09:00:00",
-        "not-a-time",
-        datetime(2026, 3, 15, 9, 0),
-    ],
+    ["2026-03-15T09:00:00.500Z", "2026-03-15T09:00:00", "not-a-time", datetime(2026, 3, 15, 9, 0)],
 )
 def test_bad_as_of_refused(store: Store, as_of: object) -> None:
     with raises_code(ValidationError, "bad_time"):

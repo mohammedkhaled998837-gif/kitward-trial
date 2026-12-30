@@ -37,24 +37,25 @@ from fractions import Fraction
 from typing import Any
 
 from kitward import depot_performance
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.depot_efficiency_data import WORK_KEYS as _WORK_KEYS
 from kitward.depot_efficiency_data import capital as _capital
 from kitward.depot_efficiency_data import throughput as _throughput
 from kitward.depot_efficiency_support import COUNT_KEYS as _COUNT_KEYS
 from kitward.depot_efficiency_support import METRIC_KEYS as _METRIC_KEYS
 from kitward.depot_efficiency_support import MONEY_KEYS as _MONEY_KEYS
-from kitward.depot_efficiency_support import SECONDS_PER_DAY, Instant
+from kitward.depot_efficiency_support import Instant
 from kitward.depot_efficiency_support import band as _band
 from kitward.depot_efficiency_support import checked_limit as _checked_limit
+from kitward.depot_efficiency_support import depot_report_rows as _depot_report_rows
 from kitward.depot_efficiency_support import metrics as _metrics
 from kitward.depot_efficiency_support import moment as _moment
 from kitward.depot_efficiency_support import percent as _percent
-from kitward.depot_efficiency_support import two_decimals as _two_decimals
-from kitward.errors import NotFoundError, ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.validation import require_code
+from kitward.trend_support import TrendCall, depot_single_fn, trend_report
+from kitward.trend_support import rounded as _two_decimals
 
 __all__ = [
     "Instant",
@@ -64,19 +65,15 @@ __all__ = [
 ]
 
 
-def efficiency_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def efficiency_report(call: TrendCall) -> dict[str, Any]:
     """Ranked depot efficiency for the half-open window. Read-only.
 
     Fractional seconds are refused; ``limit`` caps the ranked list
     after ranking, while totals cover every depot.
     """
-    checked_limit = _checked_limit(limit)
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    checked_limit = _checked_limit(call.limit)
     start, end = _ordered_window(starts_at, ends_at, _moment)
     start_text, end_text = format_instant(start), format_instant(end)
     window_seconds = int((end - start).total_seconds())
@@ -277,33 +274,19 @@ def depot_efficiency(
 
     Unknown codes (including ``unattributed``) are ``depot_not_found``.
     """
-    code = require_code(depot_code, field="depot_code")
-    report = efficiency_report(store, starts_at, ends_at)
-    for row in report["depots"]:
-        if row["depot_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "window_seconds": report["window_seconds"],
-                "depot": row,
-                "totals": report["totals"],
-            }
-    raise NotFoundError(f"no depot with code {code!r}", code="depot_not_found")
+    return depot_single_fn(
+        efficiency_report,
+        "depots",
+        lambda report, row: {
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "window_seconds": report["window_seconds"],
+            "depot": row,
+            "totals": report["totals"],
+        },
+    )(store, depot_code, starts_at, ends_at)
 
 
 def efficiency_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten to one scalar row per depot; reasons join into one cell."""
-    depots = report.get("depots")
-    if not isinstance(depots, list) or not all(
-        isinstance(row, Mapping) and "depot_code" in row and "reasons" in row for row in depots
-    ):
-        raise ValidationError(
-            "efficiency_rows needs an efficiency_report result", code="bad_report"
-        )
-    rows: list[dict[str, Any]] = []
-    for row in depots:
-        flat = dict(row)
-        reasons = flat.pop("reasons")
-        flat["reasons"] = ";".join(str(reason) for reason in reasons)
-        rows.append(flat)
-    return rows
+    return _depot_report_rows(report, "efficiency_rows needs an efficiency_report result")

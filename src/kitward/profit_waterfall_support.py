@@ -14,12 +14,7 @@ from typing import Any
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
-__all__ = [
-    "figures",
-    "percent",
-    "rounded",
-    "steps",
-]
+__all__ = ["figures", "percent", "rounded", "steps"]
 
 
 def figures(gross: int, credits: int, maintenance: int, writeoffs: int) -> dict[str, Any]:

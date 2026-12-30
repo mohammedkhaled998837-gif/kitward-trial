@@ -28,27 +28,21 @@ charged, then code; ``limit`` caps the list only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
-from kitward.asset_revenue_trend import (
-    _change_percent,
-    _percent,
-    _rounded,
-)
+from kitward.asset_revenue_trend import _change_percent, _percent, _rounded
 from kitward.customer_balance_trend_cohort import EXCLUDED_KEYS as _EXCLUDED_KEYS
 from kitward.customer_balance_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.customer_balance_trend_cohort import aggregates as _aggregates
 from kitward.customer_balance_trend_cohort import blank_month as _blank_month
+from kitward.scoped_trend_support import closing_trend
 from kitward.scoped_trend_support import customer_entry_head as _customer_entry_head
 from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
 from kitward.scoped_trend_support import money_reasons as _money_reasons
-from kitward.scoped_trend_support import money_series_fit as _money_series_fit
 from kitward.scoped_trend_support import month_sums as _month_sums
-from kitward.scoped_trend_support import peak_trough_months
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import report_window as _report_window
 from kitward.scoped_trend_support import require_known_code as _require_known_code
@@ -58,9 +52,9 @@ from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
-
-Instant = datetime | str
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -100,34 +94,7 @@ def _decorate(months: list[dict[str, Any]], opening: int, scope: list[int] | Non
 
 def _trend(months: list[dict[str, Any]]) -> dict[str, Any]:
     """Slope and direction of month-end closing balance."""
-    closings = [int(month["closing_cents"]) for month in months]
-    count = len(closings)
-    active = [month for month in months if month["movement_count"]]
-    mean, _mean_absolute, slope, intercept, direction = _money_series_fit(closings, len(active))
-    half = count // 2
-    first = Fraction(sum(closings[:half]), half) if half else None
-    second = Fraction(sum(closings[half:]), count - half)
-    momentum = None if first is None else second - first
-    peak, trough = peak_trough_months(months, active, "closing_cents")
-    return dict(
-        active_month_count=len(active),
-        direction=direction,
-        mean_monthly_closing_cents=_rounded(mean),
-        slope_cents_per_month=None if slope is None else _rounded(slope),
-        intercept_cents=None if intercept is None else _rounded(intercept),
-        first_half_average_closing_cents=None if first is None else _rounded(first),
-        second_half_average_closing_cents=_rounded(second),
-        momentum_cents=None if momentum is None else _rounded(momentum),
-        momentum_percent=_rounded(momentum * 100 / abs(first))
-        if momentum is not None and first
-        else None,
-        peak_month=None if peak is None else peak["month"],
-        peak_closing_cents=None if peak is None else int(peak["closing_cents"]),
-        trough_month=None if trough is None else trough["month"],
-        trough_closing_cents=None if trough is None else int(trough["closing_cents"]),
-        months_owed_count=sum(1 for value in closings if value > 0),
-        months_in_credit_count=sum(1 for value in closings if value < 0),
-    )
+    return closing_trend(months, "movement_count", owed_counts=True)
 
 
 def _reasons(entry: Mapping[str, Any]) -> list[str]:
@@ -144,31 +111,29 @@ def _reasons(entry: Mapping[str, Any]) -> list[str]:
     )
 
 
-def customer_balance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def customer_balance_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly balance trend per customer; read-only. Bad instants,
     reversed/empty or >10-year windows and unknown customers refused;
     ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, limit = call.customer_code, call.limit
     win = _report_window(
-        starts_at, ends_at, limit, customer_code, field="customer_code", moment_fn=_checked_moment
+        starts_at,
+        ends_at,
+        limit,
+        customer_code,
+        field="customer_code",
+        moment_fn=_checked_moment,
     )
     _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
     customers = store.fetch_all(
         "SELECT id, code, name, blocked, credit_limit_cents FROM customers ORDER BY code"
     )
     _require_known_code(
-        customers,
-        wanted,
-        message=f"customer {wanted!r} does not exist",
-        code="customer_not_found",
+        customers, wanted, message=f"customer {wanted!r} does not exist", code="customer_not_found"
     )
-    data = _aggregates(store, start_text, end_text, segments)
+    data = _aggregates(store, _CohortWindow(start_text, end_text, segments))
     entries: list[dict[str, Any]] = []
     for customer, customer_id, months in _entity_month_rows(
         customers, data, segments, _blank_month, ("rental_count",)

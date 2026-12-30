@@ -30,21 +30,18 @@ from kitward.depot_load_balance_scoring import balance as _balance
 from kitward.depot_load_balance_scoring import band as _band
 from kitward.depot_load_balance_scoring import days as _days
 from kitward.depot_load_balance_scoring import moment as _moment
-from kitward.depot_load_balance_scoring import peak as _peak
 from kitward.depot_load_balance_scoring import percent as _percent
-from kitward.depot_load_balance_scoring import two_decimals as _two_decimals
 from kitward.errors import NotFoundError, ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import depot_single_fn
+from kitward.trend_support import fraction_percent as _fraction_percent
+from kitward.trend_support import peak_concurrent as _peak
+from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import require_code
 
-__all__ = [
-    "Instant",
-    "depot_load_balance",
-    "load_balance_report",
-    "load_balance_rows",
-]
+__all__ = ["Instant", "depot_load_balance", "load_balance_report", "load_balance_rows"]
 
 
 def load_balance_report(
@@ -140,14 +137,14 @@ def load_balance_report(
             "busy_seconds": busy,
             "busy_days": _days(Fraction(busy)),
             "idle_seconds": capacity - busy,
-            "utilization_percent": _percent(Fraction(load["booked"]), Fraction(capacity)),
-            "busy_percent": _percent(Fraction(busy), Fraction(capacity)),
-            "capacity_share_percent": _percent(Fraction(capacity), Fraction(fleet_capacity)),
-            "load_share_percent": _percent(Fraction(busy), Fraction(fleet_busy)),
+            "utilization_percent": _percent(load["booked"], capacity),
+            "busy_percent": _percent(busy, capacity),
+            "capacity_share_percent": _percent(capacity, fleet_capacity),
+            "load_share_percent": _percent(busy, fleet_busy),
             "load_index": _two_decimals(index) if index is not None else None,
             "fair_busy_days": _days(fair_busy),
             "excess_busy_days": _days(excess),
-            "deviation_percent": _percent(excess, fair_busy),
+            "deviation_percent": _fraction_percent(excess, fair_busy),
             "demand_lines": demand_lines[code],
             "maintenance_orders": maintenance_orders[code],
             "peak_concurrent_booked": peak,
@@ -181,9 +178,9 @@ def load_balance_report(
                 "maintenance_seconds": load["maintenance"],
                 "busy_seconds": load["busy"],
                 "idle_seconds": cap - load["busy"],
-                "utilization_percent": _percent(Fraction(load["booked"]), Fraction(cap)),
-                "busy_percent": _percent(Fraction(load["busy"]), Fraction(cap)),
-                "load_share_percent": _percent(Fraction(load["busy"]), Fraction(fleet_busy)),
+                "utilization_percent": _percent(load["booked"], cap),
+                "busy_percent": _percent(load["busy"], cap),
+                "load_share_percent": _percent(load["busy"], fleet_busy),
             }
         )
 
@@ -206,8 +203,8 @@ def load_balance_report(
             "busy_seconds": fleet_busy,
             "busy_days": _days(Fraction(fleet_busy)),
             "idle_seconds": fleet_capacity - fleet_busy,
-            "utilization_percent": _percent(Fraction(fleet_booked), Fraction(fleet_capacity)),
-            "busy_percent": _percent(Fraction(fleet_busy), Fraction(fleet_capacity)),
+            "utilization_percent": _percent(fleet_booked, fleet_capacity),
+            "busy_percent": _percent(fleet_busy, fleet_capacity),
             "demand_lines": sum(demand_lines.values()),
             "reservations": len(reservation_ids),
             "maintenance_orders": sum(maintenance_orders.values()),
@@ -220,18 +217,17 @@ def depot_load_balance(
     store: Store, depot_code: str, starts_at: Instant, ends_at: Instant
 ) -> dict[str, Any]:
     """One depot's load row, keeping its fleet rank and the verdict."""
-    code = require_code(depot_code, field="depot_code")
-    report = load_balance_report(store, starts_at, ends_at)
-    for entry in report["depots"]:
-        if entry["depot_code"] == code:
-            return {
-                **entry,
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "verdict": report["balance"]["verdict"],
-                "imbalance_percent": report["balance"]["imbalance_percent"],
-            }
-    raise NotFoundError(f"no depot with code {code!r}", code="depot_not_found")
+    return depot_single_fn(
+        load_balance_report,
+        "depots",
+        lambda report, entry: {
+            **entry,
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "verdict": report["balance"]["verdict"],
+            "imbalance_percent": report["balance"]["imbalance_percent"],
+        },
+    )(store, depot_code, starts_at, ends_at)
 
 
 def load_balance_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:

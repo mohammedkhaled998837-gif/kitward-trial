@@ -8,17 +8,17 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from datetime import datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from kitward.errors import EnvironmentError_, ValidationError
+from kitward.errors import EnvironmentError_, NotFoundError, ValidationError
 from kitward.private_file import create_private_file
 from kitward.schema_migrations import LATER_MIGRATIONS
+from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant
-from kitward.validation import require_actor, require_text
-
-UTC = timezone.utc
+from kitward.validation import require_actor, require_code, require_text
 
 # Migrations are append-only, applied in order, each atomically; never edit a shipped one.
 MIGRATIONS: tuple[tuple[int, str], ...] = (
@@ -300,6 +300,71 @@ def utc_now() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
 
+def now_text() -> str:
+    return format_instant(utc_now())
+
+
+def _shop_zone(store: Store) -> ZoneInfo:
+    """The configured shop timezone; UTC until the shop is set up.
+
+    An unreadable setting is an error, never a silent fallback: judging
+    a money event against the wrong day would refuse real money or
+    accept money dated before it happened.
+    """
+    try:
+        row = store.fetch_one("SELECT timezone FROM shop_settings WHERE id = 1")
+    except sqlite3.Error as exc:
+        raise EnvironmentError_(
+            "shop settings could not be read; the shop day is unknown, not UTC",
+            code="shop_settings_read_failed",
+        ) from exc
+    if row is None:
+        return ZoneInfo("UTC")
+    name = row["timezone"]
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError(
+            f"configured shop timezone {name!r} is unreadable", code="bad_timezone"
+        )
+    try:
+        return ZoneInfo(name.strip())
+    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise ValidationError(
+            f"configured shop timezone {name!r} is not a known IANA timezone",
+            code="bad_timezone",
+        ) from exc
+
+
+def shop_today(store: Store) -> date:
+    """Today in the shop timezone: the one day every money rule reads."""
+    return utc_now().astimezone(_shop_zone(store)).date()
+
+
+def refuse_future_money_event(store: Store, event_at: datetime, *, event: str) -> None:
+    """Refuse a money event dated after today in the shop timezone.
+
+    Checkout, return, settlement, charge, refund and deposit money
+    cannot be recorded before it happens. Future bookings and report
+    windows are plans, not money events, and never pass through here.
+    Callers run this before any write, inside their one transaction,
+    so a refusal changes zero rows.
+    """
+    if not isinstance(event_at, datetime) or event_at.tzinfo is None:
+        raise ValidationError(
+            "event_at must be an aware datetime with an explicit offset", code="bad_time"
+        )
+    if event_at.microsecond:
+        raise ValidationError("event_at must not carry fractional seconds", code="bad_time")
+    event_date = event_at.astimezone(_shop_zone(store)).date()
+    today = shop_today(store)
+    if event_date > today:
+        raise ValidationError(
+            f"{event} dated {event_date.isoformat()} is after today "
+            f"{today.isoformat()} in the shop timezone; a money event "
+            "cannot be recorded before it happens",
+            code="future_money_event",
+        )
+
+
 def _transaction_error(exc: sqlite3.Error) -> EnvironmentError_:
     code = "db_locked" if "locked" in str(exc) or "busy" in str(exc) else "db_transaction"
     return EnvironmentError_(f"database transaction failed: {exc}", code=code)
@@ -473,8 +538,7 @@ class Store:
         later_recorded = bool(originally_applied) and max(originally_applied) > version
         if sibling_survives or later_recorded:
             raise EnvironmentError_(
-                f"database could not be read: table {missing[0]} is missing",
-                code="db_schema",
+                f"database could not be read: table {missing[0]} is missing", code="db_schema"
             )
 
     def _run_migration_statement(self, statement: str) -> None:
@@ -483,8 +547,7 @@ class Store:
         if (
             table
             and self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (table.group(1),),
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table.group(1),)
             ).fetchone()
         ):
             return
@@ -492,8 +555,7 @@ class Store:
         if (
             index
             and self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
-                (index.group(1),),
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (index.group(1),)
             ).fetchone()
         ):
             return
@@ -501,13 +563,11 @@ class Store:
         if (
             column
             and not self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (column.group(1),),
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (column.group(1),)
             ).fetchone()
         ):
             raise EnvironmentError_(
-                f"database could not be read: table {column.group(1)} is missing",
-                code="db_schema",
+                f"database could not be read: table {column.group(1)} is missing", code="db_schema"
             )
         if column and column.group(2) in {
             row[1] for row in self._conn.execute(f"PRAGMA table_info({column.group(1)})")
@@ -592,3 +652,86 @@ class Store:
     def integrity_check(self) -> str:
         row = self._conn.execute("PRAGMA integrity_check").fetchone()
         return str(row[0]) if row else "unknown"
+
+
+def coded_row(
+    store: Store,
+    table: str,
+    code: str,
+    *,
+    field: str,
+    noun: str,
+    columns: str = "*",
+    clean: bool = True,
+    exists_message: bool = False,
+    message: str | None = None,
+    error_code: str | None = None,
+) -> dict[str, Any]:
+    """One register row by code, refused by name when not registered.
+
+    ``table`` and ``columns`` are fixed names chosen by the calling
+    module, never caller input; the code is bound. ``exists_message``
+    keeps the older ``"<noun> <code> does not exist"`` wording and
+    its plain ``not_found`` code. ``message`` may name ``{code}`` and
+    ``{field}``; ``error_code`` overrides the refusal code.
+    """
+    cleaned = require_code(code, field=field) if clean else code
+    # ``table`` is a register name, or a caller's fixed SELECT ending
+    # in its code predicate when the row needs joined columns.
+    query = (
+        table if table.startswith("SELECT ") else f"SELECT {columns} FROM {table} WHERE code = ?"  # noqa: S608
+    )
+    row = store.fetch_one(query, (cleaned,))
+    if row is None:
+        if message is not None:
+            raise NotFoundError(
+                message.format(code=cleaned, field=field),
+                code=error_code or f"{noun}_not_found",
+            )
+        if exists_message:
+            raise NotFoundError(f"{noun} {cleaned!r} does not exist", code="not_found")
+        raise NotFoundError(f"no {noun} with code {cleaned!r}", code=f"{noun}_not_found")
+    return row
+
+
+def registered_code(
+    store: Store,
+    table: str,
+    code: str,
+    *,
+    field: str,
+    message: str | None = None,
+    error_code: str | None = None,
+) -> str:
+    """Cleaned code, refused when no row in ``table`` carries it.
+
+    ``table`` is a fixed name chosen by the calling report, never
+    caller input; the code is bound. ``message`` may name ``{code}``
+    and ``{field}``.
+    """
+    row = coded_row(
+        store,
+        table,
+        code,
+        field=field,
+        noun=field.removesuffix("_code"),
+        columns="code",
+        message=message,
+        error_code=error_code,
+    )
+    return str(row["code"])
+
+
+def row_or_refuse(
+    store: Store,
+    query: str,
+    params: tuple[Any, ...],
+    message: str,
+    *,
+    error_code: str = "not_found",
+) -> dict[str, Any]:
+    """One row by the caller's fixed query, refused by name when absent."""
+    row = store.fetch_one(query, params)
+    if row is None:
+        raise NotFoundError(message, code=error_code)
+    return row

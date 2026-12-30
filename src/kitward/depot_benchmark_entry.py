@@ -68,9 +68,7 @@ def entry(
     )
 
     components = _components(
-        row,
-        fleet_utilization=fleet_utilization,
-        fleet_profit_per_asset=fleet_profit_per_asset,
+        row, fleet_utilization=fleet_utilization, fleet_profit_per_asset=fleet_profit_per_asset
     )
     earned = sum(
         (component["_exact"] for component in components.values() if component["_exact"]),

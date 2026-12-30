@@ -43,31 +43,24 @@ Ten-year cap; ``limit`` caps the ranked list only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
 from kitward.asset_late_trend import DIRECTIONS, _trend
-from kitward.category_demand_trend import (
-    MONTH_NAMES,
-    _checked_limit,
-    _full_month_seconds,
-    _percent,
-)
+from kitward.category_demand_trend import MONTH_NAMES, _checked_limit, _percent
 from kitward.category_late_trend_cohort import collect as _collect
 from kitward.category_late_trend_cohort import still_out as _still_out
 from kitward.category_late_trend_entry import category_entries as _category_entries
 from kitward.rentals import LATE_GRACE
+from kitward.scoped_trend_support import _full_month_seconds
 from kitward.scoped_trend_support import depot_filter as _depot_filter
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.store import Store
 from kitward.timeparse import format_instant
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -77,15 +70,11 @@ __all__ = [
 ]
 
 
-def category_late_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "limit")
+def category_late_trend_report(call: TrendCall) -> dict[str, Any]:
     """Late trend per category; read-only, zero-filled, ranked by late."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, limit = call.depot_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
     depot = _depot_filter(store, depot_code)
     cap = _checked_limit(limit)
@@ -103,10 +92,9 @@ def category_late_trend_report(
     entries = _category_entries(
         register, by_category, len(segments), labels, attributed_late, still_out
     )
-    fastest, worst = _finish_exact(
-        entries, slope_key="_exact_slope", rate_key="_exact_rate", event_key="late"
+    fastest, worst, direction_counts = _finish_exact_counts(
+        entries, DIRECTIONS, slope_key="_exact_slope", rate_key="_exact_rate", event_key="late"
     )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
     return {
         "starts_at": format_instant(starts),
         "ends_at": format_instant(ends),
@@ -173,11 +161,7 @@ def category_late_trend_report(
 
 
 category_late_trend = _rate_single_fn(
-    category_late_trend_report,
-    {"fleet_late": "late"},
-    head=("depot_code",),
-    pick=True,
-    exists=True,
+    category_late_trend_report, {"fleet_late": "late"}, head=("depot_code",), pick=True, exists=True
 )
 
 

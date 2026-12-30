@@ -54,24 +54,22 @@ asset-days to four. The window is capped at ten years.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from kitward.errors import ValidationError
 from kitward.seasonal_demand_cohort import checked_limit as _checked_limit
 from kitward.seasonal_demand_cohort import demand_by_category_month as _demand_by_category_month
-from kitward.seasonal_demand_cohort import moment as _moment
-from kitward.seasonal_demand_cohort import month_segments as _month_segments
 from kitward.seasonal_demand_profile import MONTH_NAMES, SEASONS
 from kitward.seasonal_demand_profile import monthly_series as _monthly_series
 from kitward.seasonal_demand_profile import percent as _percent
 from kitward.seasonal_demand_profile import profile as _profile
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import category_depot_filters as _filters
-from kitward.trend_support import require_window_cap
-
-Instant = datetime | str
+from kitward.trend_support import month_second_segments as _month_segments
 
 __all__ = [
     "MONTH_NAMES",
@@ -83,15 +81,8 @@ __all__ = [
 ]
 
 
-def seasonal_demand_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "depot_code", "limit")
+def seasonal_demand_report(call: TrendCall) -> dict[str, Any]:
     """Seasonal demand profile over a half-open window. Read-only.
 
     Fleet monthly series, calendar-month and season profiles, and the
@@ -99,12 +90,13 @@ def seasonal_demand_report(
     category list only. Unknown filter codes are refused, never read
     as empty.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     starts = _moment(starts_at, field="starts_at")
     ends = _moment(ends_at, field="ends_at")
     require_window(starts, ends)
     require_window_cap(starts, ends)
-    checked_limit = _checked_limit(limit)
-    category, depot = _filters(store, category_code, depot_code)
+    checked_limit = _checked_limit(call.limit)
+    category, depot = _filters(store, call.category_code, call.depot_code)
     window_seconds = int((ends - starts).total_seconds())
     exposure = {(year, month): seconds for year, month, seconds in _month_segments(starts, ends)}
     demand = _demand_by_category_month(store, starts, ends, category, depot)

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
     assert_fields,
     assert_kit_trend_partial_offset,
@@ -14,12 +15,13 @@ from conftest import (
     assert_month_fields,
     assert_payment_totals_reconcile,
     assert_trend_validation_with_tz,
-    audit_count,
     by_code,
     corrupt_warranty_marker,
     empty_trend_report,
+    entry_codes,
     month_field,
     raises_code,
+    read_only,
     seed_warranty_trend_world,
 )
 from kitward.errors import NotFoundError, ValidationError
@@ -29,9 +31,7 @@ from kitward.kit_warranty_trend import (
     kit_warranty_trend_rows,
 )
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited
 
 
 @pytest.fixture()
@@ -40,10 +40,9 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = kit_warranty_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
-    assert month_field(report["kits"], "kit_code") == [
+    with read_only(world):
+        report = kit_warranty_trend_report(world, START, END)
+    assert entry_codes(report, "kits", "kit_code") == [
         "GEN-KIT",
         "POWER-KIT",
         "SAW-KIT",
@@ -74,14 +73,17 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert_fields(gen, slope_cents_per_month=9300.0, mean_monthly_claimed_cents=26750.0)
     assert_fields(gen, momentum_cents=33000, momentum_percent=89.19)
     assert_fields(gen, peak_month="2026-04", trough_month="2026-01")
-    assert gen["reasons"] == [
-        "claims_growing",
-        "open_claims_present",
-        "rejected_claims_present",
-        "partial_approvals_present",
-        "low_recovery",
-        "unrentable_component",
-    ]
+    assert_fields(
+        gen,
+        reasons=[
+            "claims_growing",
+            "open_claims_present",
+            "rejected_claims_present",
+            "partial_approvals_present",
+            "low_recovery",
+            "unrentable_component",
+        ],
+    )
 
     power = kits["POWER-KIT"]
     assert_fields(power, rank=2, component_codes=["GEN-1", "GEN-2"])
@@ -94,13 +96,16 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert_fields(power, share_of_attributed_claimed_percent=33.65)
     assert_fields(power, slope_cents_per_month=8500.0, momentum_cents=35000)
     assert_fields(power, momentum_percent=100.0)
-    assert power["reasons"] == [
-        "claims_growing",
-        "open_claims_present",
-        "rejected_claims_present",
-        "partial_approvals_present",
-        "low_recovery",
-    ]
+    assert_fields(
+        power,
+        reasons=[
+            "claims_growing",
+            "open_claims_present",
+            "rejected_claims_present",
+            "partial_approvals_present",
+            "low_recovery",
+        ],
+    )
 
     saw = kits["SAW-KIT"]
     assert_fields(saw, rank=3, direction="declining", slope_cents_per_month=-10000.0)
@@ -158,9 +163,9 @@ def test_filter_limit_single_rows_and_current_register(world: Store) -> None:
     assert_fields(saw_only["kits"][0], rank=3)  # fleet rank kept
     assert_fields(saw_only["totals"], claimed_cents=312000)  # fleet totals kept
 
-    limited = kit_warranty_trend_report(world, START, END, limit=1)
-    assert month_field(limited["kits"], "kit_code") == ["GEN-KIT"]
-    assert limited["truncated"] is True
+    limited = assert_trend_limited(
+        kit_warranty_trend_report, world, START, END, "kits", "kit_code", ["GEN-KIT"], limit=1
+    )
     assert_fields(limited["totals"], claimed_cents=312000)
 
     single = kit_warranty_trend(world, "POWER-KIT", START, END)
@@ -209,6 +214,6 @@ def test_partial_offset_empty_and_validation(world: Store, tmp_path: Path) -> No
     assert_fields(empty["totals"], claimed_cents=0, window_claim_count=0)
     assert_fields(empty["totals"], unreadable_records=0)
 
-    assert_trend_validation_with_tz(kit_warranty_trend_report, world, END)
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_warranty_trend_report(world, START, END, kit_code="NOPE")
+    assert_trend_validation_with_tz(
+        kit_warranty_trend_report, world, END, filters={"kit_code": "NOPE"}
+    )

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import UTC, audit_count, raises_code, seed_fleet, unchanged
 from kitward.deliveries import (
     cancel_delivery,
     complete_delivery,
@@ -15,7 +15,6 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.route_planning import render_route_sheet, route_for_day
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY = date(2026, 2, 3)
 
 
@@ -176,11 +175,8 @@ def test_depot_filter_uses_first_asset_home_depot(store: Store, actor: str) -> N
 
 def test_empty_day_and_read_only(store: Store, actor: str) -> None:
     seed_route_day(store, actor)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    route = route_for_day(store, date(2026, 2, 6))
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert before["n"] == after["n"]
+    with unchanged(store, audit_count):
+        route = route_for_day(store, date(2026, 2, 6))
     assert route["stops"] == []
     assert route["stop_count"] == 0
     assert route["job_count"] == 0

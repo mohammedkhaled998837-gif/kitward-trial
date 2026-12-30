@@ -88,8 +88,7 @@ def _checked_rows(result: Any, shape: str) -> list[dict[str, Any]]:
         for key in row:
             if not isinstance(key, str):
                 raise ValidationError(
-                    f"{shape} output needs text column names, got {key!r}",
-                    code="bad_render_input",
+                    f"{shape} output needs text column names, got {key!r}", code="bad_render_input"
                 )
     return result
 

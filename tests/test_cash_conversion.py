@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime
 from typing import Any
 
 import pytest
 
+from conftest import OffsetlessTz as _Offsetless
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
@@ -19,6 +21,7 @@ from conftest import (
     insert_returned_rental,
     insert_vendor,
     raises_code,
+    unchanged,
 )
 from kitward.cash_conversion import (
     cash_conversion_report,
@@ -133,9 +136,8 @@ def _seed(store: Store) -> None:
 
 def test_cash_conversion_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = cash_conversion_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = cash_conversion_report(store, START, END)
     assert report["window_days"] == 30.0
     # DSO 47500/80000*30, fleet 1200000/80000*30, supplier
     # 110000/100000*30; cycle is their signed sum.
@@ -214,10 +216,10 @@ def test_limit_and_single_customer(store: Store) -> None:
 
     rows = cash_conversion_rows(limited)
     assert rows[0]["customer_code"] == "CUST-1"
-    with raises_code(ValidationError, "bad_report"):
-        cash_conversion_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        cash_conversion_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: cash_conversion_rows({"customers": "nope"})),
+        ("bad_report", lambda: cash_conversion_rows({})),
+    )
 
 
 def test_offset_text_equivalence(store: Store) -> None:
@@ -260,17 +262,6 @@ def test_negative_billing_no_invented_legs(store: Store) -> None:
     assert report["fleet_days"] is None
     assert report["band"] == "unrated"
     assert "negative_billing" in report["flags"]
-
-
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
 
 
 @pytest.mark.parametrize(

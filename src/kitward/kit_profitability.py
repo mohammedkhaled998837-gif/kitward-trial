@@ -36,10 +36,9 @@ percentages and ranks last. ``limit`` caps the list only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.kit_profitability_cohort import load as _load
 from kitward.kit_profitability_entries import (
     CHARGE_KINDS as _CHARGE_KINDS,
@@ -51,24 +50,19 @@ from kitward.kit_profitability_entries import (
     percent as _percent,
 )
 from kitward.kit_profitability_entries import (
-    round_half_up as _round_half_up,
-)
-from kitward.kit_profitability_entries import (
-    split as _split,
-)
-from kitward.kit_profitability_entries import (
     totals as _totals,
 )
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, require_window_cap, single_entry, trend_report
 from kitward.trend_support import checked_int as _checked_int
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import moment as _moment
-from kitward.trend_support import require_window_cap
-from kitward.validation import require_code
-
-Instant = datetime | str
+from kitward.trend_support import report_rows as _report_rows
+from kitward.trend_support import rounded_cents as _round_half_up
+from kitward.trend_support import split_share as _split
 
 __all__ = [
     "Instant",
@@ -85,15 +79,8 @@ __all__ = [
 _MAX_LIFE_YEARS = 100
 
 
-def kit_profitability_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    life_years: int = 10,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("life_years", "kit_code", "limit")
+def kit_profitability_report(call: TrendCall) -> dict[str, Any]:
     """Ranked kit profitability for charges created in the window.
 
     Kits rank by exact profit, then net revenue, then code; empty
@@ -102,14 +89,17 @@ def kit_profitability_report(
     to one kit. Fractional seconds are refused, never truncated.
     Read-only; see the module docstring for definitions.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _ordered_window(starts_at, ends_at, _moment)
     require_window_cap(start, end)
-    checked_life = _checked_int(life_years, field="life_years", minimum=1, maximum=_MAX_LIFE_YEARS)
-    checked_limit = _checked_limit(limit)
+    checked_life = _checked_int(
+        call.life_years, field="life_years", minimum=1, maximum=_MAX_LIFE_YEARS
+    )
+    checked_limit = _checked_limit(call.limit)
     window_seconds = int((end - start).total_seconds())
     start_text, end_text = format_instant(start), format_instant(end)
 
-    cohort = _load(store, start_text, end_text, kit_code)
+    cohort = _load(store, start_text, end_text, call.kit_code)
     kits = cohort.kits
     components_by_kit = cohort.components_by_kit
     accumulators = cohort.accumulators
@@ -162,44 +152,57 @@ def kit_profitability(
     life_years: int = 10,
 ) -> dict[str, Any]:
     """One kit's entry, keeping its rank; unknown is ``kit_not_found``."""
-    wanted = require_code(kit_code, field="kit_code")
-    report = kit_profitability_report(store, starts_at, ends_at, life_years=life_years)
-    for entry in report["kits"]:
-        if entry["kit_code"] == wanted:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "window_seconds": report["window_seconds"],
-                "life_years": report["life_years"],
-                **entry,
-            }
-    raise NotFoundError(f"no kit with code {wanted!r}", code="kit_not_found")
+    return single_entry(
+        kit_code,
+        field="kit_code",
+        report=lambda: kit_profitability_report(store, starts_at, ends_at, life_years=life_years),
+        list_key="kits",
+        code_key="kit_code",
+        header=("starts_at", "ends_at", "window_seconds", "life_years"),
+        missing=lambda code: NotFoundError(f"no kit with code {code!r}", code="kit_not_found"),
+    )
 
 
 def kit_profitability_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten to one row per kit; foreign mappings refused."""
-    kits = report.get("kits") if isinstance(report, Mapping) else None
-    if not isinstance(kits, list):
-        raise ValidationError("report must come from kit_profitability_report", code="bad_report")
     keys = (
-        "kit_code", "kit_name", "rank", "component_count", "empty",
-        "has_unrentable_component", "replacement_value_cents",
-        "list_daily_rate_cents", "rental_count", "whole_kit_rentals",
-        "partial_rentals", "gross_revenue_cents", "credits_cents",
-        "net_revenue_cents", "whole_kit_net_cents", "partial_net_cents",
-        "whole_kit_share_percent", "maintenance_cents", "maintenance_orders",
-        "depreciation_cents", "writeoff_cents", "direct_costs_cents",
-        "profit_cents", "margin_percent", "return_on_replacement_percent",
-        "revenue_per_kit_day_cents", "profit_per_kit_day_cents",
-        "payback_years", "band", *(f"{kind}_cents" for kind in _CHARGE_KINDS),
-    )  # fmt: skip
-    rows: list[dict[str, Any]] = []
-    for kit in kits:
-        if not isinstance(kit, Mapping) or any(key not in kit for key in keys):
-            raise ValidationError(
-                "report must come from kit_profitability_report", code="bad_report"
-            )
-        row = {key: kit[key] for key in keys}
-        row["flags"] = ",".join(str(flag) for flag in kit.get("flags", []))
-        rows.append(row)
-    return rows
+        "kit_code",
+        "kit_name",
+        "rank",
+        "component_count",
+        "empty",
+        "has_unrentable_component",
+        "replacement_value_cents",
+        "list_daily_rate_cents",
+        "rental_count",
+        "whole_kit_rentals",
+        "partial_rentals",
+        "gross_revenue_cents",
+        "credits_cents",
+        "net_revenue_cents",
+        "whole_kit_net_cents",
+        "partial_net_cents",
+        "whole_kit_share_percent",
+        "maintenance_cents",
+        "maintenance_orders",
+        "depreciation_cents",
+        "writeoff_cents",
+        "direct_costs_cents",
+        "profit_cents",
+        "margin_percent",
+        "return_on_replacement_percent",
+        "revenue_per_kit_day_cents",
+        "profit_per_kit_day_cents",
+        "payback_years",
+        "band",
+        *(f"{kind}_cents" for kind in _CHARGE_KINDS),
+    )
+    return _report_rows(
+        report,
+        "kits",
+        "report must come from kit_profitability_report",
+        keys,
+        keys,
+        join_key="flags",
+        join_str=True,
+    )

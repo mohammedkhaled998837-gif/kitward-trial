@@ -17,7 +17,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_cancellation_trend import _slope, _total
-from kitward.category_demand_trend import _rounded, _streaks
+from kitward.category_demand_trend import _percent, _rounded, _streaks
 from kitward.maintenance import MAINTENANCE_STATUSES
 from kitward.scoped_trend_support import (
     book_checked_maintenance_order,
@@ -28,6 +28,7 @@ from kitward.scoped_trend_support import (
 )
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import maintenance_reasons
 
 DIRECTIONS = (
     "strong_worsening",
@@ -38,6 +39,22 @@ DIRECTIONS = (
     "insufficient_data",
     "no_done_cost",
     "no_orders",
+)
+ROWS_KEYS = (
+    "label",
+    "orders",
+    "scheduled",
+    "in_progress",
+    "done",
+    "cancelled",
+    "completion_rate_percent",
+    "done_cost_cents",
+    "open_cost_cents",
+    "cancelled_cost_cents",
+    "downtime_seconds",
+    "max_downtime_seconds",
+    "assets",
+    "kinds",
 )
 OPEN = ("scheduled", "in_progress")
 SEVERE_DOWNTIME_SECONDS = 14 * 86400
@@ -187,6 +204,60 @@ def trend(months: list[dict[str, Any]], labels: list[str]) -> dict[str, Any]:
     }
 
 
+def entry_fields(
+    months: list[dict[str, Any]],
+    trend: Mapping[str, Any],
+    fleet_trend: Mapping[str, Any],
+    overdue: Mapping[str, int],
+    *,
+    cost_per_key: str,
+    cost_per_divisor: int,
+) -> dict[str, Any]:
+    """The shared maintenance entry figures beside one scope's head.
+
+    Outcome counts and rates, cost shares, downtime and the distinct
+    asset/kind counts, then the open-overdue figures and the trend
+    reading, in the order every maintenance entry reports them. The
+    per-unit cost lands under the caller's key (per rentable asset,
+    per kit component), ``None`` off a zero divisor.
+    """
+    done = _total(months, "done")
+    cancelled = _total(months, "cancelled")
+    resolved = done + cancelled
+    fields: dict[str, Any] = dict(
+        scheduled=_total(months, "scheduled"),
+        in_progress=_total(months, "in_progress"),
+        done=done,
+        cancelled=cancelled,
+        resolved=resolved,
+        open_orders=_total(months, "scheduled") + _total(months, "in_progress"),
+        completion_rate_percent=_percent(done, resolved),
+        cancellation_rate_percent=_percent(cancelled, resolved),
+        open_cost_cents=_total(months, "open_cost_cents"),
+        cancelled_cost_cents=_total(months, "cancelled_cost_cents"),
+        average_done_cost_cents=(
+            _rounded(Fraction(int(trend["done_cost_cents"]), done)) if done else None
+        ),
+        share_of_done_cost_percent=_percent(
+            int(trend["done_cost_cents"]), int(fleet_trend["done_cost_cents"])
+        ),
+    )
+    fields[cost_per_key] = (
+        _rounded(Fraction(int(trend["done_cost_cents"]), cost_per_divisor))
+        if cost_per_divisor
+        else None
+    )
+    fields.update(
+        downtime_seconds=_total(months, "downtime_seconds"),
+        max_downtime_seconds=max(int(month["max_downtime_seconds"]) for month in months),
+        assets=len(set().union(*(month["assets"] for month in months))),
+        kinds=len(set().union(*(month["kinds"] for month in months))),
+        **overdue,
+        **trend,
+    )
+    return fields
+
+
 def month_entry(month: Mapping[str, Any], label: str) -> dict[str, Any]:
     """One depot-month as reported, sets counted."""
     return maintenance_month_entry(month, label)
@@ -194,26 +265,11 @@ def month_entry(month: Mapping[str, Any], label: str) -> dict[str, Any]:
 
 def reasons(entry: Mapping[str, Any]) -> list[str]:
     """Deterministic flags beside one depot's maintenance figures."""
-    direction = str(entry["direction"])
-    flags: list[str] = []
-    if not entry["active"]:
-        flags.append("inactive_depot")
-    if direction == "no_orders":
-        flags.append("no_orders")
-        if int(entry["rentable_assets"]) == 0:
-            flags.append("no_rentable_assets")
-    else:
-        resolved = int(entry["resolved"])
-        checks = (
-            (direction in ("strong_worsening", "worsening"), "cost_worsening"),
-            (direction in ("strong_improvement", "improving"), "cost_improving"),
-            (direction == "no_done_cost", "no_done_cost"),
-            (resolved >= 4 and int(entry["cancelled"]) * 4 >= resolved, "high_cancellation"),
-            (int(entry["max_downtime_seconds"]) >= SEVERE_DOWNTIME_SECONDS, "severe_downtime"),
-            (int(entry["assets"]) == 1 and int(entry["orders"]) >= 4, "single_asset"),
-            (int(entry["rentable_assets"]) == 0, "no_rentable_assets"),
-        )
-        flags += [name for applies, name in checks if applies]
-    if int(entry["open_overdue"]) > 0:
-        flags.append("open_overdue")
-    return flags
+    no_rentable = int(entry["rentable_assets"]) == 0
+    return maintenance_reasons(
+        entry,
+        head_extra=[] if entry["active"] else ["inactive_depot"],
+        no_orders_extra=["no_rentable_assets"] if no_rentable else [],
+        checks_extra=[(no_rentable, "no_rentable_assets")],
+        empty_flag=False,
+    )

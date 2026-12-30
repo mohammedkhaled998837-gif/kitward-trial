@@ -2,25 +2,30 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_reservation,
     insert_transfer,
     raises_code,
+    rental_row,
+    unchanged,
 )
 from kitward import depot_capacity_utilization as utilization
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = "2026-07-01T00:00:00Z"
 END = "2026-07-11T00:00:00Z"
 DAY = 86_400
@@ -39,19 +44,20 @@ def _rental(
         status="fulfilled",
         quoted_cents=10000,
     )
-    store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "created_at) VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-        (reservation_id, out, due, returned, "returned" if returned else "out"),
+    rental_row(
+        store,
+        reservation_id,
+        checked_out_at=out,
+        due_at=due,
+        returned_at=returned,
+        created_at="2026-01-01T00:00:00Z",
     )
 
 
 def _world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     customer = insert_customer(store, "CUST-1")
     insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)
@@ -78,12 +84,7 @@ def _world(store: Store) -> None:
         returned="2026-07-06T00:00:00Z",
     )
     _rental(
-        store,
-        customer,
-        gen3,
-        out="2026-06-25T00:00:00Z",
-        due="2026-07-03T00:00:00Z",
-        returned=None,
+        store, customer, gen3, out="2026-06-25T00:00:00Z", due="2026-07-03T00:00:00Z", returned=None
     )
     # DRILL-1 is in transit away from NORTH for two days, then received.
     insert_transfer(
@@ -108,11 +109,8 @@ def _cell(report: dict[str, Any], depot: str, category: str) -> dict[str, Any]:
 
 def test_yard_occupancy_exact(store: Store) -> None:
     _world(store)
-    audit_before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = utilization.capacity_utilization_report(store, START, END, LIMITS)
-    audit_after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert audit_before is not None and audit_after is not None
-    assert audit_after["n"] == audit_before["n"]
+    with unchanged(store, audit_count):
+        report = utilization.capacity_utilization_report(store, START, END, LIMITS)
 
     north_power = _cell(report, "NORTH", "POWER")
     assert north_power["asset_count"] == 3
@@ -254,10 +252,10 @@ def test_single_rows_filters_and_limit(store: Store) -> None:
         ("EAST", "POWER"),
     ]
     assert sum(row["occupied_seconds"] for row in rows) == 48 * DAY
-    with raises_code(ValidationError, "bad_report"):
-        utilization.capacity_utilization_rows({"depots": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        utilization.capacity_utilization_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: utilization.capacity_utilization_rows({"depots": "nope"})),
+        ("bad_report", lambda: utilization.capacity_utilization_rows({})),
+    )
 
     limited = utilization.capacity_utilization_report(store, START, END, LIMITS, limit=1)
     assert [row["code"] for row in limited["depots"]] == ["NORTH"]
@@ -305,26 +303,48 @@ def test_empty_store_unrated(store: Store) -> None:
 
 def test_validation(store: Store) -> None:
     _world(store)
-    with raises_code(ValidationError, "bad_window"):
-        utilization.capacity_utilization_report(store, END, START, LIMITS)
-    with raises_code(ValidationError, "bad_window"):
-        utilization.capacity_utilization_report(store, START, START, LIMITS)
-    with raises_code(ValidationError, "bad_time"):
-        utilization.capacity_utilization_report(store, "2026-07-01T00:00:00.500Z", END, LIMITS)
-    with raises_code(ValidationError, "bad_time"):
-        utilization.capacity_utilization_report(
-            store, datetime(2026, 7, 1), datetime(2026, 7, 11, tzinfo=UTC), LIMITS
-        )
-    with raises_code(ValidationError, "bad_time"):
-        utilization.capacity_utilization_report(store, 10**5000, END, LIMITS)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        utilization.capacity_utilization_report(store, START, END, LIMITS, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        utilization.capacity_utilization_report(store, START, END, LIMITS, limit=True)
-    with raises_code(ValidationError, "bad_limits"):
-        utilization.capacity_utilization_report(store, START, END, {"NORTH": {"POWER": 10**5000}})
-    with raises_code(ValidationError, "bad_limits"):
-        utilization.capacity_utilization_report(store, START, END, {"NORTH": {"POWER": -1}})
+    assert_validation_refusals(
+        ("bad_window", lambda: utilization.capacity_utilization_report(store, END, START, LIMITS)),
+        (
+            "bad_window",
+            lambda: utilization.capacity_utilization_report(store, START, START, LIMITS),
+        ),
+        (
+            "bad_time",
+            lambda: utilization.capacity_utilization_report(
+                store, "2026-07-01T00:00:00.500Z", END, LIMITS
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: utilization.capacity_utilization_report(
+                store, datetime(2026, 7, 1), datetime(2026, 7, 11, tzinfo=UTC), LIMITS
+            ),
+        ),
+        ("bad_time", lambda: utilization.capacity_utilization_report(store, 10**5000, END, LIMITS)),
+        (
+            "bad_int",
+            lambda: utilization.capacity_utilization_report(
+                store, START, END, LIMITS, limit=10**5000
+            ),
+        ),
+        (
+            "bad_int",
+            lambda: utilization.capacity_utilization_report(store, START, END, LIMITS, limit=True),
+        ),
+        (
+            "bad_limits",
+            lambda: utilization.capacity_utilization_report(
+                store, START, END, {"NORTH": {"POWER": 10**5000}}
+            ),
+        ),
+        (
+            "bad_limits",
+            lambda: utilization.capacity_utilization_report(
+                store, START, END, {"NORTH": {"POWER": -1}}
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         utilization.capacity_utilization_report(store, START, END, {"WEST": {"POWER": 1}})
     with raises_code(NotFoundError, "category_not_found"):

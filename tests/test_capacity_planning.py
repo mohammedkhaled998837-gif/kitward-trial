@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
+    assert_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_purchase_order,
     insert_reservation,
     insert_transfer,
     insert_vendor,
     raises_code,
+    unchanged,
 )
 from kitward.capacity_planning import capacity_planning_report, capacity_rows, cell_capacity
 from kitward.errors import NotFoundError, ValidationError
@@ -28,10 +33,8 @@ DAY = 86_400
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power, replacement_cents=1_000_000)
@@ -115,9 +118,8 @@ def _cell(report: dict, depot: str, category: str) -> dict:
 
 def test_plan_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = _report(store)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = _report(store)
     assert report["horizon_start"] == "2026-01-05T00:00:00Z"
     assert report["horizon_end"] == "2026-01-19T00:00:00Z"
     assert [(c["depot_code"], c["category_code"]) for c in report["cells"]] == [
@@ -227,10 +229,11 @@ def test_target_lead_rows_limit_and_filters(store: Store) -> None:
     assert zero["current_fleet"] == 0
     assert zero["weeks"] == []
     assert zero["action"] == "hold"
-    with raises_code(NotFoundError, "depot_not_found"):
-        _report(store, depot_code="NOPE")
-    with raises_code(NotFoundError, "category_not_found"):
-        cell_capacity(store, "NORTH", "NOPE", as_of=AS_OF)
+    assert_refusals(
+        NotFoundError,
+        ("depot_not_found", lambda: _report(store, depot_code="NOPE")),
+        ("category_not_found", lambda: cell_capacity(store, "NORTH", "NOPE", as_of=AS_OF)),
+    )
 
 
 def test_overdue_transfer_and_purchase(store: Store) -> None:
@@ -259,8 +262,7 @@ def test_overdue_transfer_and_purchase(store: Store) -> None:
         unit_cost_cents=50_000,
     )
     store.connection.execute(
-        "UPDATE purchase_orders SET expected_at = '2026-01-01T00:00:00Z' WHERE id = ?",
-        (po_id,),
+        "UPDATE purchase_orders SET expected_at = '2026-01-01T00:00:00Z' WHERE id = ?", (po_id,)
     )
     report = capacity_planning_report(store, as_of=AS_OF, horizon_weeks=1)
     assert report["totals"]["overdue_transfers"] == 1
@@ -299,17 +301,7 @@ def test_empty_store_and_validation(store: Store) -> None:
     with raises_code(ValidationError, "bad_time"):
         capacity_planning_report(store, as_of=datetime(2026, 1, 7))
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-        def tzname(self, dt: datetime | None) -> str | None:
-            return None
-
-        def dst(self, dt: datetime | None) -> timedelta | None:
-            return None
-
     with raises_code(ValidationError, "bad_time"):
-        capacity_planning_report(store, as_of=datetime(2026, 1, 7, tzinfo=OffsetLess()))
+        capacity_planning_report(store, as_of=datetime(2026, 1, 7, tzinfo=OffsetlessTz()))
     with pytest.raises(ValidationError):
         capacity_planning_report(store, as_of="not-a-time")

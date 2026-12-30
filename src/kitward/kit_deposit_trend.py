@@ -43,36 +43,23 @@ every kit.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from kitward.asset_charge_trend import _checked_moment
 from kitward.asset_deposit_trend import (
     _SUM_KEYS,
     _blank_month,
-    _decorate,
-    _trend,
 )
-from kitward.asset_revenue_trend import _percent
-from kitward.kit_deposit_trend_cohort import PREFIXES as _PREFIXES
 from kitward.kit_deposit_trend_cohort import aggregates as _aggregates
-from kitward.scoped_trend_support import checked_kit_components as _checked_kit_components
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
-from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
+from kitward.kit_trend_report import MonthRows, TrendData
+from kitward.kit_trend_report import kit_trend_report_fn as _kit_trend_report_fn
+from kitward.scoped_trend_support import BESIDE_PREFIXES as _PREFIXES
+from kitward.scoped_trend_support import kit_entry_fn as _kit_entry_fn
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
-from kitward.scoped_trend_support import money_reasons as _money_reasons
-from kitward.scoped_trend_support import month_sums as _month_sums
-from kitward.scoped_trend_support import per_unit as _per_unit
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_engine import DepositSpec, closing_totals, finish_custody
 
 Instant = datetime | str
 
@@ -83,103 +70,26 @@ __all__ = [
     "kit_deposit_trend_rows",
 ]
 
-
-_fleet_months = _scoped_fleet_months_fn(
-    _blank_month, _SUM_KEYS, "kit", ("deposit_checkout_count",), beside_prefixes=_PREFIXES
+# The report definition: metric, scope, explicit attribution rule.
+SPEC = DepositSpec(
+    scope="kit",
+    attribution="proportional_to_line_deposit_snapshot_in_every_kit",
+    shape="custody",
 )
 
 
-def _reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags, in a fixed order, from exact figures."""
-    return _money_reasons(
-        entry,
-        (
-            "custody_taken_growing",
-            "custody_taken_declining",
-            "deposit_checkout_count",
-            "no_deposits_taken",
-        ),
-        (int(entry["refunded_cents"]) > int(entry["taken_cents"]), "refunds_exceed_taken"),
-        (int(entry["taken_cents"]) < int(entry["required_cents"]), "under_held"),
-        (int(entry["closing_custody_cents"]) < 0, "over_refunded"),
-        (int(entry["closing_custody_cents"]) > 0, "custody_still_held"),
-        (
-            bool(entry["deposit_checkout_count"] or entry["refund_count"])
-            and not entry["whole_event_count"],
-            "never_whole",
-        ),
-        (bool(entry["empty"]), "empty"),
-        (bool(entry["unrentable_components"]), "unrentable_component"),
-    )
+_entry = _kit_entry_fn(
+    counts=(("rental_count", "kit_rentals"), ("customer_count", "kit_customers")),
+    whole=("whole_event_count", "partial_event_count"),
+    mid_ints=(("opening_custody_cents", "opening"),),
+    sum_keys=_SUM_KEYS,
+)
 
 
-def kit_deposit_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Monthly deposit-custody trend per kit; read-only.
-
-    Fractional, naive, offset-less or broken-tzinfo instants and
-    reversed, empty or over-ten-year windows are refused. ``kit_code``
-    lists only that kit at its fleet rank (unknown ``kit_not_found``);
-    fleet months and totals always cover every kit, and ``limit``
-    caps the list only.
-    """
-    win = _report_window(
-        starts_at, ends_at, limit, kit_code, field="kit_code", moment_fn=_checked_moment
-    )
-    _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
-    kits, components, kits_of_asset = _checked_kit_components(store, wanted)
-    data = _aggregates(store, start_text, end_text, segments, components, kits_of_asset)
-    entries: list[dict[str, Any]] = []
-    for kit, kit_id, months in _entity_month_rows(
-        kits,
-        data,
-        segments,
-        _blank_month,
-        ("whole_event_count", "partial_event_count", "customer_count"),
-    ):
-        members = components[kit_id]
-        entries.append(
-            dict(
-                **_kit_entry_head(kit, members),
-                months=months,
-                rental_count=len(data["kit_rentals"].get(kit_id, set())),
-                customer_count=len(data["kit_customers"].get(kit_id, set())),
-                whole_event_count=sum(int(m["whole_event_count"]) for m in months),
-                partial_event_count=sum(int(m["partial_event_count"]) for m in months),
-                opening_custody_cents=int(data["opening"].get(kit_id, 0)),
-                **_month_sums(months, _SUM_KEYS),
-            )
-        )
-
-    fleet_months = _fleet_months(entries, data, segments, beside=data["beside"])
-    attributed_taken = [int(fleet["taken_cents"]) for fleet in fleet_months]
-    total_taken = sum(attributed_taken)
-    attributed_opening = sum(int(e["opening_custody_cents"]) for e in entries)
-    for entry in entries:
-        _decorate(entry["months"], int(entry["opening_custody_cents"]), attributed_taken)
-        for month in entry["months"]:
-            month["share_of_attributed_taken_percent"] = month.pop("share_of_scope_taken_percent")
-        entry.update(_trend(entry["months"]))
-        taken, required = int(entry["taken_cents"]), int(entry["required_cents"])
-        entry["closing_custody_cents"] = int(entry["opening_custody_cents"]) + int(
-            entry["net_custody_cents"]
-        )
-        entry["share_of_attributed_taken_percent"] = _percent(taken, total_taken)
-        entry["refund_rate_percent"] = _percent(int(entry["refunded_cents"]), taken)
-        entry["coverage_percent"] = _percent(taken, required)
-        entry["shortfall_cents"] = required - taken
-        checkouts = int(entry["deposit_checkout_count"])
-        entry["taken_per_deposit_checkout_cents"] = _per_unit(taken, checkouts)
-        component_count = int(entry["components"])
-        entry["taken_per_component_cents"] = _per_unit(taken, component_count)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, attributed_opening, None)
+def _finish(
+    entries: MonthRows, fleet_months: MonthRows, data: TrendData, segments: MonthRows, _extra: Any
+) -> tuple[MonthRows, TrendData]:
+    attributed_opening = finish_custody(SPEC, entries, fleet_months)
     ranked = _rank_entries(
         entries,
         key=lambda e: (
@@ -211,14 +121,30 @@ def kit_deposit_trend_report(
             str(ranked[0]["kit_code"]) if ranked and int(ranked[0]["taken_cents"]) > 0 else None
         ),
     )
-    for prefix in (*_PREFIXES, "window"):
-        totals[f"{prefix}_closing_custody_cents"] = (
-            totals[f"{prefix}_opening_custody_cents"] + totals[f"{prefix}_net_custody_cents"]
-        )
-    return _trend_report(ranked, "kit", win, fleet_months, totals, head=dict(kit_code=wanted))
+    closing_totals(totals, tuple(f"{prefix}_" for prefix in (*_PREFIXES, "window")))
+    return ranked, totals
 
 
-kit_deposit_trend = _scoped_single_fn(kit_deposit_trend_report, "kit", "kit_code")
+_DOC = """Monthly deposit-custody trend per kit; read-only.
+
+    Fractional, naive, offset-less or broken-tzinfo instants and
+    reversed, empty or over-ten-year windows are refused. ``kit_code``
+    lists only that kit at its fleet rank (unknown ``kit_not_found``);
+    fleet months and totals always cover every kit, and ``limit``
+    caps the list only.
+    """
 
 
-kit_deposit_trend_rows = _scoped_money_rows_fn("kit", "taken_cents", "kit_deposit_trend_report")
+kit_deposit_trend_report, kit_deposit_trend, kit_deposit_trend_rows = _kit_trend_report_fn(
+    "kit_deposit_trend_report",
+    _DOC,
+    _blank_month,
+    _SUM_KEYS,
+    ("deposit_checkout_count",),
+    _entry,
+    _finish,
+    "taken_cents",
+    fleet_kwargs=dict(beside_prefixes=_PREFIXES),
+    aggregates=_aggregates,
+    defaults=("whole_event_count", "partial_event_count", "customer_count"),
+)

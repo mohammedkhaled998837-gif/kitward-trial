@@ -31,6 +31,7 @@ from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import require_registered as _require
 from kitward.asset_utilization_trend2_cohort import load as _load
 from kitward.asset_utilization_trend2_entry import asset_entry as _asset_entry
 from kitward.asset_utilization_trend2_reading import UTC, Instant
@@ -38,10 +39,9 @@ from kitward.asset_utilization_trend2_reading import moment as _moment
 from kitward.asset_utilization_trend2_reading import sums as _sums
 from kitward.asset_utilization_trend2_reading import utilization as _utilization
 from kitward.errors import NotFoundError, ValidationError
-from kitward.scoped_trend_support import require_registered_code as _require
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import MAX_WINDOW_DAYS
+from kitward.trend_support import MAX_WINDOW_DAYS, TrendCall, trend_report
 from kitward.trend_support import UTILIZATION_BANDS as _BANDS
 from kitward.trend_support import UTILIZATION_DIRECTIONS as _DIRECTIONS
 from kitward.trend_support import calendar_months as _months
@@ -197,18 +197,18 @@ def _build(
     return report, entries
 
 
-def monthly_utilization_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def monthly_utilization_trend_report(call: TrendCall) -> dict[str, Any]:
     """Ranked monthly utilisation per asset; read-only, ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     report, _ = _build(
-        store, starts_at, ends_at, depot_code=depot_code, category_code=category_code, limit=limit
+        store,
+        starts_at,
+        ends_at,
+        depot_code=depot_code,
+        category_code=category_code,
+        limit=limit,
     )
     return report
 

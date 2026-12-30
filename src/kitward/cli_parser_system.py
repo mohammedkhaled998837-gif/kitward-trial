@@ -12,7 +12,7 @@ import argparse
 from collections.abc import Callable
 from datetime import datetime
 
-from kitward.cli_parser_support import Option, add_options
+from kitward.cli_parser_support import Option, SubParsers, add_options
 
 # SQLite binds signed 64-bit integers only; a larger Python int reaches
 # the driver as a raw OverflowError, so audit filters are range-checked
@@ -38,11 +38,7 @@ def _sqlite_int(text: str) -> int:
     return value
 
 
-def register_system_ops(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _instant: Callable[[str], datetime],
-) -> None:
+def register_system_ops(sub: SubParsers, *, _instant: Callable[[str], datetime]) -> None:
     def add(name: str, help_text: str, *options: Option) -> None:
         add_options(sub.add_parser(name, help=help_text), _instant, *options)
 

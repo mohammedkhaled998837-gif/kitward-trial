@@ -7,7 +7,6 @@ each budget line (actual, committed, pacing, projection) is shaped here;
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from datetime import datetime
 from fractions import Fraction
@@ -16,13 +15,13 @@ from typing import Any
 from kitward.errors import NotFoundError, ValidationError
 from kitward.ledger import MAX_AMOUNT_CENTS
 from kitward.store import Store
-from kitward.timeparse import parse_instant
+from kitward.timeparse import _FRACTIONAL as _FRACTIONAL
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import aware_moment as _aware_moment
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 # An exact fraction presented to two decimals, half away from zero.
 two_places = rounded
@@ -31,7 +30,6 @@ BUDGET_FIELDS = ("preventive_cents", "corrective_cents", "total_cents")
 COMPONENTS = ("preventive", "corrective", "total")
 # At or above this share of budget a line is flagged at risk.
 _AT_RISK_PERCENT = 90
-_FRACTIONAL = re.compile(r"\.\d")
 
 
 def _round_cents(value: Fraction) -> int:
@@ -50,17 +48,7 @@ def _checked_amount(value: Any, *, field: str) -> int:
 
 def instant(value: Instant, *, field: str) -> datetime:
     """An aware instant, fractions and offset-less tzinfo refused."""
-    if isinstance(value, str):
-        if _FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return parse_instant(value, field=field)
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValidationError(f"{field} needs an explicit offset", code="bad_time")
-        if value.microsecond:
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return value
-    raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
+    return _aware_moment(value, field=field, utc=False)
 
 
 def validate_budgets(store: Store, budgets: Mapping[str, Any]) -> dict[str, dict[str, int | None]]:
@@ -115,12 +103,7 @@ def _status(budget: int | None, spend: int) -> str:
 
 
 def line(
-    budget: int | None,
-    actual: int,
-    committed: int,
-    *,
-    elapsed: Fraction,
-    remaining_days: Fraction,
+    budget: int | None, actual: int, committed: int, *, elapsed: Fraction, remaining_days: Fraction
 ) -> dict[str, Any]:
     """One budget line: actual, committed, pacing and projection."""
     expected = None if budget is None else _round_cents(budget * elapsed)

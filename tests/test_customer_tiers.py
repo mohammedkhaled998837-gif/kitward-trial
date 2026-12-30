@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from conftest import insert_customer, raises_code
+from conftest import assert_validation_refusals, fulfilled_rental_row, insert_customer, raises_code
 from kitward import customer_tiers
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -31,25 +31,18 @@ def _rental(
     returned_at: str | None,
     charges: list[tuple[str, int, str]],
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, ?)",
-        (customer_id, checked_out_at, "2026-12-31T00:00:00Z", CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    status = "returned" if returned_at is not None else "out"
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (reservation_id, checked_out_at, "2026-12-31T00:00:00Z", returned_at, status, CREATED),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    for kind, amount, created_at in charges:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-            (rental_id, kind, amount, created_at),
-        )
-    return rental_id
+    return fulfilled_rental_row(
+        store,
+        customer_id,
+        starts_at=checked_out_at,
+        ends_at="2026-12-31T00:00:00Z",
+        reservation_created_at=CREATED,
+        checked_out_at=checked_out_at,
+        due_at="2026-12-31T00:00:00Z",
+        returned_at=returned_at,
+        rental_created_at=CREATED,
+        charges=charges,
+    )[1]
 
 
 def _completed(store: Store, customer_id: int, count: int, spend_cents: int) -> None:
@@ -302,10 +295,10 @@ def test_tier_rows_flatten_and_refuse_foreign(world: Store) -> None:
     ]
     assert rows[2]["tier"] == "gold"
     assert rows[2]["spend_cents"] == 210000
-    with raises_code(ValidationError, "bad_report"):
-        customer_tiers.tier_rows({"customers": [{"customer_code": "X-1"}]})
-    with raises_code(ValidationError, "bad_report"):
-        customer_tiers.tier_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: customer_tiers.tier_rows({"customers": [{"customer_code": "X-1"}]})),
+        ("bad_report", lambda: customer_tiers.tier_rows({})),
+    )
 
 
 @pytest.mark.parametrize(
@@ -319,36 +312,16 @@ def test_tier_rows_flatten_and_refuse_foreign(world: Store) -> None:
         (
             {
                 "tiers": [
-                    {
-                        "name": "silver",
-                        "min_rentals": 2,
-                        "min_spend_cents": 50000,
-                        "discount": 5,
-                    }
+                    {"name": "silver", "min_rentals": 2, "min_spend_cents": 50000, "discount": 5}
                 ]
             },
             "unknown_field",
         ),
-        (
-            {"tiers": [{"name": "silver", "min_rentals": 0, "min_spend_cents": 0}]},
-            "bad_tiers",
-        ),
-        (
-            {"tiers": [{"name": "silver", "min_rentals": -1, "min_spend_cents": 1}]},
-            "bad_int",
-        ),
-        (
-            {"tiers": [{"name": "silver", "min_rentals": True, "min_spend_cents": 1}]},
-            "bad_int",
-        ),
-        (
-            {"tiers": [{"name": "silver", "min_rentals": 1, "min_spend_cents": -1}]},
-            "bad_money",
-        ),
-        (
-            {"tiers": [{"name": "silver", "min_rentals": 1, "min_spend_cents": 10**30}]},
-            "bad_money",
-        ),
+        ({"tiers": [{"name": "silver", "min_rentals": 0, "min_spend_cents": 0}]}, "bad_tiers"),
+        ({"tiers": [{"name": "silver", "min_rentals": -1, "min_spend_cents": 1}]}, "bad_int"),
+        ({"tiers": [{"name": "silver", "min_rentals": True, "min_spend_cents": 1}]}, "bad_int"),
+        ({"tiers": [{"name": "silver", "min_rentals": 1, "min_spend_cents": -1}]}, "bad_money"),
+        ({"tiers": [{"name": "silver", "min_rentals": 1, "min_spend_cents": 10**30}]}, "bad_money"),
         (
             {
                 "tiers": [

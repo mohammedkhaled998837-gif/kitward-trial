@@ -13,16 +13,34 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
-from kitward.trend_support import as_of_moment as evaluation  # noqa: F401  (re-exported)
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
+from kitward.trend_support import as_of_moment as evaluation
 from kitward.trend_support import rounded as rounded
 
-Instant = datetime | str
+__all__ = [
+    "MAX_LIMIT",
+    "MAX_WINDOW_DAYS",
+    "Event",
+    "Instant",
+    "Row",
+    "Span",
+    "booked",
+    "classify",
+    "entry",
+    "evaluation",
+    "percent",
+    "revenue_events",
+    "rounded",
+    "share",
+    "side",
+]
+
 Row = dict[str, Any]
 Span = tuple[datetime, datetime]
 Event = tuple[datetime, str, int]
 MAX_WINDOW_DAYS = 3650
-MAX_LIMIT = 1000
 
 
 def percent(part: Fraction, whole: Fraction) -> float | None:

@@ -11,14 +11,14 @@ from __future__ import annotations
 from datetime import datetime
 from fractions import Fraction
 
+from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
 from kitward.errors import ValidationError
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import moment as moment
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
-Instant = datetime | str
-UNATTRIBUTED = "unattributed"
 COMPONENTS = ("maintenance", "writeoffs", "credits")
 
 

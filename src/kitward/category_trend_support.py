@@ -9,20 +9,26 @@ from typing import Any, NamedTuple
 
 from kitward.asset_report_support import depot_filter as category_depot_filter
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
+from kitward.scoped_trend_support import category_register as _category_register
+from kitward.scoped_trend_support import report_window as _report_window
+from kitward.scoped_trend_support import require_known_code as _require_known_code
+from kitward.scoped_trend_support import scoped_report as _scoped_report
+from kitward.store import Store, registered_code
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import (
     checked_limit,
     direction_counts,
     month_segments,
     month_sums,
+    named_single,
+    option_single_fn,
     rank_entries,
     require_filter,
     require_window_cap,
 )
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 
 @dataclass(frozen=True)
@@ -43,7 +49,6 @@ def checked_category_scope(
     store: Store,
     starts_at: Instant,
     ends_at: Instant,
-    *,
     category_code: str | None,
     depot_code: str | None,
     limit: int | None,
@@ -139,10 +144,7 @@ def checked_category_exposure(
 
 def registered_category_code(store: Store, category_code: str) -> str:
     """The named category, refused by name when it is not registered."""
-    code = require_code(category_code, field="category_code")
-    if store.fetch_one("SELECT id FROM categories WHERE code = ?", (code,)) is None:
-        raise NotFoundError(f"no category with code {code!r}", code="category_not_found")
-    return code
+    return registered_code(store, "categories", category_code, field="category_code")
 
 
 def category_at_rank(report: Mapping[str, Any], code: str, **fleet: Any) -> dict[str, Any]:
@@ -352,7 +354,6 @@ def category_report_scaffold(
     store: Store,
     starts_at: Instant,
     ends_at: Instant,
-    *,
     category_code: str | None,
     depot_code: str | None,
     limit: int | None,
@@ -384,7 +385,7 @@ def category_report_scaffold(
         moment_fn=moment_fn,
         before_limit=before_limit,
     )
-    args = (store, scope.start_text, scope.end_text, scope.segments, scope.depot)
+    args = (store, _CohortWindow(scope.start_text, scope.end_text, scope.segments), scope.depot)
     data = aggregates(*args, scope.extra) if aggregate_extra else aggregates(*args)
     entries = category_entries(
         scope,
@@ -525,35 +526,13 @@ def category_trend_single_fn(
     """One-category reader bound to its report; ``depot`` allows the depot
     filter, ``option`` is the report's single keyword (name, default),
     echoed in the head beside the entry."""
-
-    def single(
-        store: Store, category_code: str, starts_at: Instant, ends_at: Instant, **options: Any
-    ) -> dict[str, Any]:
-        depot_code = options.pop("depot_code", None) if depot else None
-        if option is None:
-            if options:
-                raise TypeError(f"unexpected keyword {next(iter(options))!r}")
-            return category_trend_single(
-                report_fn, store, category_code, starts_at, ends_at, depot_code=depot_code
-            )
-        name, default = option
-        value = options.pop(name, default)
-        if options:
-            raise TypeError(f"unexpected keyword {next(iter(options))!r}")
-        return category_trend_single(
-            report_fn,
-            store,
-            category_code,
-            starts_at,
-            ends_at,
-            depot_code=depot_code,
-            head_keys=(name,),
-            **{name: value},
-        )
-
-    single.__name__ = report_fn.__name__.removesuffix("_report")
-    single.__doc__ = "One category's entry at fleet rank, with fleet months and totals."
-    return single
+    return option_single_fn(
+        category_trend_single,
+        report_fn,
+        option=option,
+        doc="One category's entry at fleet rank, with fleet months and totals.",
+        depot=depot,
+    )
 
 
 def rate_category_single_fn(
@@ -578,9 +557,32 @@ def rate_category_single_fn(
         fleet.update({key: report["totals"][total] for key, total in extra})
         return category_at_rank(report, code, **fleet)
 
-    single.__name__ = report_fn.__name__.removesuffix("_report")
-    single.__doc__ = "One category's rate trend, keeping its fleet rank."
-    return single
+    return named_single(single, report_fn, "One category's rate trend, keeping its fleet rank.")
+
+
+def category_code_lines(
+    store: Store, starts: datetime, ends: datetime
+) -> dict[int, list[dict[str, Any]]]:
+    """Lines of reservations created in the window, grouped by reservation.
+
+    Each line row carries its asset, category and depot codes; the
+    caller sorts into house split order (depot code, then asset code).
+    """
+    lines = store.fetch_all(
+        "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
+        "categories.code AS category_code, depots.code AS depot_code "
+        "FROM reservation_lines AS lines "
+        "JOIN assets ON assets.id = lines.asset_id "
+        "JOIN categories ON categories.id = assets.category_id "
+        "JOIN depots ON depots.id = assets.depot_id "
+        "WHERE lines.reservation_id IN "
+        "(SELECT id FROM reservations WHERE created_at >= ? AND created_at < ?)",
+        (format_instant(starts), format_instant(ends)),
+    )
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for line in lines:
+        grouped.setdefault(int(line["reservation_id"]), []).append(line)
+    return grouped
 
 
 def category_reservation_lines(
@@ -624,3 +626,80 @@ def stamp_category_seen(
     for month, month_stray in stray.items():
         unattributed[month]["rental_count"] = len(month_stray["rental"])
         unattributed[month]["customer_count"] = len(month_stray["customer"])
+
+
+def category_money_open(
+    store: Store,
+    starts_at: Instant,
+    ends_at: Instant,
+    category_code: str | None,
+    depot_code: str | None,
+    limit: int | None,
+    aggregates: Callable[..., dict[str, Any]],
+    moment_fn: Callable[..., datetime],
+) -> tuple[
+    int | None,
+    str | None,
+    str | None,
+    str,
+    str,
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, Any],
+]:
+    """One category money report's opening, in its refusal order.
+
+    The window and code shape first, then the depot filter, the
+    category register and whether the named category is registered;
+    the report's own cohort aggregates load last. Each report keeps
+    its measurement, decoration, reasons and totals.
+    """
+    _start, _end, checked_limit, wanted, start_text, end_text, segments = _report_window(
+        starts_at, ends_at, limit, category_code, field="category_code", moment_fn=moment_fn
+    )
+    depot = require_filter(store, depot_code, field="depot")
+    categories = _category_register(store)
+    _require_known_code(
+        categories, wanted, message=f"category {wanted!r} does not exist", code="category_not_found"
+    )
+    data = aggregates(store, _CohortWindow(start_text, end_text, segments), depot)
+    return checked_limit, wanted, depot, start_text, end_text, segments, categories, data
+
+
+def category_entry_months(
+    monthly: Mapping[tuple[Any, str], dict[str, Any]],
+    key: Any,
+    segments: Iterable[Mapping[str, Any]],
+    blank_month: Callable[[Mapping[str, Any]], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """One entry's zero-filled months, copied out of the cohort map."""
+    return [
+        dict(monthly.get((key, str(segment["month"]))) or blank_month(segment))
+        for segment in segments
+    ]
+
+
+def category_money_close(
+    ranked: list[dict[str, Any]],
+    wanted: str | None,
+    checked_limit: int | None,
+    start_text: str,
+    end_text: str,
+    segments: list[dict[str, Any]],
+    fleet_months: list[dict[str, Any]],
+    totals: dict[str, Any],
+    depot: str | None,
+    head: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The finished category money report envelope, keys in order."""
+    return _scoped_report(
+        ranked,
+        code_key="category_code",
+        wanted=wanted,
+        limit=checked_limit,
+        window=(start_text, end_text),
+        months=(segments, fleet_months),
+        totals=totals,
+        head=dict(category_code=wanted, depot_code=depot) if head is None else head,
+        entries_key="categories",
+    )

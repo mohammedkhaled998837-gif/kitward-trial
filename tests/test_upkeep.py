@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import CREATED, insert_asset, insert_category, insert_depot
+from conftest import CREATED, UTC, insert_asset, insert_category, insert_depot, raises_code
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.inspections import record_inspection
 from kitward.maintenance import (
@@ -26,7 +26,6 @@ from kitward.maintenance import (
 from kitward.store import Store
 from kitward.transfers import cancel_transfer, dispatch_transfer, plan_transfer
 
-UTC = timezone.utc
 NOW = CREATED
 
 
@@ -165,9 +164,8 @@ def test_schedule_maintenance_happy_path(store: Store, actor: str, yard: dict[st
 
 
 def test_schedule_unknown_asset(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         schedule_maintenance(store, actor, "NOPE", "service", at(5), at(6))
-    assert caught.value.code == "asset_not_found"
 
 
 @pytest.mark.parametrize("status", ["retired", "lost"])
@@ -181,25 +179,19 @@ def test_schedule_refuses_retired_and_lost(
 
 
 def test_schedule_validation(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_window"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(6), at(6))
-    assert caught.value.code == "bad_window"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_window"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(7), at(6))
-    assert caught.value.code == "bad_window"
     naive = datetime(2026, 1, 5, 9)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         schedule_maintenance(store, actor, "EXC-1", "service", naive, at(6))
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "blank"):
         schedule_maintenance(store, actor, "EXC-1", "  ", at(5), at(6))
-    assert caught.value.code == "blank"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6), cost_cents=-1)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "blank"):
         schedule_maintenance(store, " ", "EXC-1", "service", at(5), at(6))
-    assert caught.value.code == "blank"
 
 
 @pytest.mark.parametrize("status", ["confirmed", "fulfilled"])
@@ -207,16 +199,23 @@ def test_schedule_conflicts_with_live_booking(
     store: Store, actor: str, yard: dict[str, int], status: str
 ) -> None:
     seed_booking(store, yard["excavator"], at(5), at(8), status=status)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "maintenance_conflict"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(7), at(9))
-    assert caught.value.code == "maintenance_conflict"
 
 
-@pytest.mark.parametrize("status", ["draft", "cancelled", "expired"])
-def test_schedule_ignores_dead_booking(
-    store: Store, actor: str, yard: dict[str, int], status: str
+@pytest.mark.parametrize(
+    ("asset", "status"),
+    [
+        ("excavator", "draft"),
+        ("excavator", "cancelled"),
+        ("excavator", "expired"),
+        ("generator", "confirmed"),
+    ],
+)
+def test_schedule_ignores_dead_or_other_asset_booking(
+    store: Store, actor: str, yard: dict[str, int], asset: str, status: str
 ) -> None:
-    seed_booking(store, yard["excavator"], at(5), at(8), status=status)
+    seed_booking(store, yard[asset], at(5), at(8), status=status)
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(6), at(7))
     assert order["status"] == "scheduled"
 
@@ -235,14 +234,12 @@ def test_schedule_conflicts_with_other_maintenance(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     first = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(7))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "maintenance_conflict"):
         schedule_maintenance(store, actor, "EXC-1", "paint", at(6), at(8))
-    assert caught.value.code == "maintenance_conflict"
     # In-progress orders block too.
     start_maintenance(store, actor, int(first["id"]))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "maintenance_conflict"):
         schedule_maintenance(store, actor, "EXC-1", "paint", at(6, 12), at(8))
-    assert caught.value.code == "maintenance_conflict"
     # Once done, the window is free again.
     complete_maintenance(store, actor, int(first["id"]))
     freed = schedule_maintenance(store, actor, "EXC-1", "paint", at(6), at(8))
@@ -251,22 +248,13 @@ def test_schedule_conflicts_with_other_maintenance(
 
 def test_schedule_conflicts_with_transfer(store: Store, actor: str, yard: dict[str, int]) -> None:
     transfer = plan_transfer(store, actor, "EXC-1", "SOUTH", at(5), at(6))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "maintenance_conflict"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(5, 12), at(7))
-    assert caught.value.code == "maintenance_conflict"
     dispatch_transfer(store, actor, int(transfer["id"]))
     with pytest.raises(ConflictError):
         schedule_maintenance(store, actor, "EXC-1", "service", at(5, 12), at(7))
     cancel_transfer(store, actor, int(transfer["id"]))
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5, 12), at(7))
-    assert order["status"] == "scheduled"
-
-
-def test_schedule_other_asset_booking_does_not_block(
-    store: Store, actor: str, yard: dict[str, int]
-) -> None:
-    seed_booking(store, yard["generator"], at(5), at(8))
-    order = schedule_maintenance(store, actor, "EXC-1", "service", at(6), at(7))
     assert order["status"] == "scheduled"
 
 
@@ -291,21 +279,24 @@ def test_schedule_with_offset_input_stores_utc(
 # ---------------------------------------------------------------------------
 
 
+def _started_order(store: Store, actor: str) -> dict:
+    order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
+    started = start_maintenance(store, actor, int(order["id"]))
+    assert asset_row(store, "EXC-1")["status"] == "maintenance"
+    return started
+
+
 def test_start_maintenance_takes_asset_off_hire(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
-    order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
-    started = start_maintenance(store, actor, int(order["id"]))
-    assert started["status"] == "in_progress"
-    assert asset_row(store, "EXC-1")["status"] == "maintenance"
+    assert _started_order(store, actor)["status"] == "in_progress"
 
 
 def test_start_maintenance_bad_transitions(store: Store, actor: str, yard: dict[str, int]) -> None:
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     start_maintenance(store, actor, int(order["id"]))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "bad_transition"):
         start_maintenance(store, actor, int(order["id"]))
-    assert caught.value.code == "bad_transition"
     complete_maintenance(store, actor, int(order["id"]))
     with pytest.raises(StateError):
         start_maintenance(store, actor, int(order["id"]))
@@ -313,9 +304,8 @@ def test_start_maintenance_bad_transitions(store: Store, actor: str, yard: dict[
     cancel_maintenance(store, actor, int(other["id"]))
     with pytest.raises(StateError):
         start_maintenance(store, actor, int(other["id"]))
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "maintenance_not_found"):
         start_maintenance(store, actor, 9999)
-    assert caught.value.code == "maintenance_not_found"
 
 
 def test_start_maintenance_asset_retired_meanwhile(
@@ -323,9 +313,8 @@ def test_start_maintenance_asset_retired_meanwhile(
 ) -> None:
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     store.connection.execute("UPDATE assets SET status = 'retired' WHERE code = 'EXC-1'")
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_retired"):
         start_maintenance(store, actor, int(order["id"]))
-    assert caught.value.code == "asset_retired"
     assert list_maintenance(store)[0]["status"] == "scheduled"
     assert asset_row(store, "EXC-1")["status"] == "retired"
 
@@ -336,48 +325,45 @@ def test_maintenance_absurd_digit_counts_refused_typed(
     huge = 10**5000
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     for operation in (start_maintenance, cancel_maintenance):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             operation(store, actor, huge)
-        assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         complete_maintenance(store, actor, int(order["id"]), meter_at_service=huge)
-    assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(7), at(8), cost_cents=-huge)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         complete_maintenance(store, actor, int(order["id"]), cost_cents=-huge)
-    assert caught.value.code == "bad_money"
     assert list_maintenance(store)[0]["status"] == "scheduled"
 
 
-def test_complete_maintenance_full_cycle(store: Store, actor: str, yard: dict[str, int]) -> None:
-    order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6), cost_cents=40000)
-    start_maintenance(store, actor, int(order["id"]))
-    done = complete_maintenance(
-        store, actor, int(order["id"]), cost_cents=47500, meter_at_service=150
-    )
-    assert done["status"] == "done"
-    assert done["cost_cents"] == 47500
-    assert done["meter_at_service"] == 150
-    asset = asset_row(store, "EXC-1")
-    assert asset["status"] == "available"
-    assert asset["meter_hours"] == 150  # raised to the service reading
-    assert asset["last_service_meter"] == 150
-
-
-def test_complete_from_scheduled_stamps_current_meter(
-    store: Store, actor: str, yard: dict[str, int]
+@pytest.mark.parametrize(
+    ("started", "given_cost", "given_meter", "cost", "meter"),
+    [(True, 47500, 150, 47500, 150), (False, None, None, 40000, 120)],
+)
+def test_complete_maintenance_stamps_cost_and_meter(
+    store: Store,
+    actor: str,
+    yard: dict[str, int],
+    started: bool,
+    given_cost: int | None,
+    given_meter: int | None,
+    cost: int,
+    meter: int,
 ) -> None:
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6), cost_cents=40000)
-    done = complete_maintenance(store, actor, int(order["id"]))
+    if started:
+        start_maintenance(store, actor, int(order["id"]))
+    done = complete_maintenance(
+        store, actor, int(order["id"]), cost_cents=given_cost, meter_at_service=given_meter
+    )
     assert done["status"] == "done"
-    assert done["cost_cents"] == 40000  # quoted cost kept when none given
-    assert done["meter_at_service"] == 120  # the asset's current reading
+    # Given values win; otherwise the quoted cost and current reading stand.
+    assert done["cost_cents"] == cost
+    assert done["meter_at_service"] == meter
     asset = asset_row(store, "EXC-1")
     assert asset["status"] == "available"
-    assert asset["meter_hours"] == 120
-    assert asset["last_service_meter"] == 120
+    assert asset["meter_hours"] == meter
+    assert asset["last_service_meter"] == meter
 
 
 def test_complete_meter_equal_to_current_is_allowed(
@@ -392,9 +378,8 @@ def test_complete_meter_equal_to_current_is_allowed(
 def test_complete_meter_regression_refused(store: Store, actor: str, yard: dict[str, int]) -> None:
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     start_maintenance(store, actor, int(order["id"]))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "meter_regression"):
         complete_maintenance(store, actor, int(order["id"]), meter_at_service=119)
-    assert caught.value.code == "meter_regression"
     # Nothing moved: order still in progress, asset still off hire.
     assert list_maintenance(store)[0]["status"] == "in_progress"
     asset = asset_row(store, "EXC-1")
@@ -406,35 +391,40 @@ def test_complete_bad_inputs_and_transitions(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         complete_maintenance(store, actor, int(order["id"]), cost_cents=-5)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         complete_maintenance(store, actor, int(order["id"]), meter_at_service=-1)
-    assert caught.value.code == "bad_int"
     complete_maintenance(store, actor, int(order["id"]))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "bad_transition"):
         complete_maintenance(store, actor, int(order["id"]))
-    assert caught.value.code == "bad_transition"
     other = schedule_maintenance(store, actor, "EXC-1", "paint", at(8), at(9))
     cancel_maintenance(store, actor, int(other["id"]))
     with pytest.raises(StateError):
         complete_maintenance(store, actor, int(other["id"]))
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "maintenance_not_found"):
         complete_maintenance(store, actor, 9999)
-    assert caught.value.code == "maintenance_not_found"
 
 
-def test_complete_keeps_asset_off_hire_while_another_order_runs(
-    store: Store, actor: str, yard: dict[str, int]
+def _two_running_orders(store: Store, actor: str) -> tuple[int, int]:
+    first = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
+    second = schedule_maintenance(store, actor, "EXC-1", "paint", at(7), at(8))
+    start_maintenance(store, actor, int(first["id"]))
+    start_maintenance(store, actor, int(second["id"]))
+    return int(first["id"]), int(second["id"])
+
+
+@pytest.mark.parametrize("finish", [complete_maintenance, cancel_maintenance])
+def test_finishing_one_of_two_running_orders_keeps_asset_off_hire(
+    store: Store, actor: str, yard: dict[str, int], finish: object
 ) -> None:
     first = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     second = schedule_maintenance(store, actor, "EXC-1", "paint", at(7), at(8))
     start_maintenance(store, actor, int(first["id"]))
     start_maintenance(store, actor, int(second["id"]))
-    complete_maintenance(store, actor, int(first["id"]))
+    finish(store, actor, int(first["id"]))  # type: ignore[operator]
     assert asset_row(store, "EXC-1")["status"] == "maintenance"
-    complete_maintenance(store, actor, int(second["id"]))
+    finish(store, actor, int(second["id"]))  # type: ignore[operator]
     assert asset_row(store, "EXC-1")["status"] == "available"
 
 
@@ -451,23 +441,8 @@ def test_cancel_scheduled_maintenance(store: Store, actor: str, yard: dict[str, 
 def test_cancel_in_progress_maintenance_frees_asset(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
-    order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
-    start_maintenance(store, actor, int(order["id"]))
-    assert asset_row(store, "EXC-1")["status"] == "maintenance"
+    order = _started_order(store, actor)
     cancel_maintenance(store, actor, int(order["id"]))
-    assert asset_row(store, "EXC-1")["status"] == "available"
-
-
-def test_cancel_one_of_two_running_orders_keeps_asset_off_hire(
-    store: Store, actor: str, yard: dict[str, int]
-) -> None:
-    first = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
-    second = schedule_maintenance(store, actor, "EXC-1", "paint", at(7), at(8))
-    start_maintenance(store, actor, int(first["id"]))
-    start_maintenance(store, actor, int(second["id"]))
-    cancel_maintenance(store, actor, int(first["id"]))
-    assert asset_row(store, "EXC-1")["status"] == "maintenance"
-    cancel_maintenance(store, actor, int(second["id"]))
     assert asset_row(store, "EXC-1")["status"] == "available"
 
 
@@ -485,12 +460,10 @@ def test_cancel_scheduled_order_does_not_clear_inspection_hold(
 def test_cancel_bad_transitions(store: Store, actor: str, yard: dict[str, int]) -> None:
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     complete_maintenance(store, actor, int(order["id"]))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "bad_transition"):
         cancel_maintenance(store, actor, int(order["id"]))
-    assert caught.value.code == "bad_transition"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "maintenance_not_found"):
         cancel_maintenance(store, actor, 9999)
-    assert caught.value.code == "maintenance_not_found"
 
 
 def test_list_maintenance_filters_and_order(store: Store, actor: str, yard: dict[str, int]) -> None:
@@ -507,12 +480,10 @@ def test_list_maintenance_filters_and_order(store: Store, actor: str, yard: dict
     ]
     assert [row["id"] for row in list_maintenance(store, status="in_progress")] == [early["id"]]
     assert list_maintenance(store, asset_code="GEN-1", status="in_progress") == []
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         list_maintenance(store, asset_code="NOPE")
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_choice"):
         list_maintenance(store, status="pending")
-    assert caught.value.code == "bad_choice"
 
 
 # ---------------------------------------------------------------------------
@@ -667,23 +638,18 @@ def test_completing_service_clears_due_flag(store: Store, actor: str, yard: dict
 def test_maintenance_huge_inputs_and_fractional_window_refused(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         schedule_maintenance(
             store, actor, "EXC-1", "service", at(5) + timedelta(microseconds=1), at(6)
         )
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6), cost_cents=10**30)
-    assert caught.value.code == "bad_money"
     order = schedule_maintenance(store, actor, "EXC-1", "service", at(5), at(6))
     for operation in (start_maintenance, cancel_maintenance):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             operation(store, actor, 10**30)
-        assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         complete_maintenance(store, actor, int(order["id"]), cost_cents=10**30)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         complete_maintenance(store, actor, int(order["id"]), meter_at_service=10**30)
-    assert caught.value.code == "bad_int"
     assert list_maintenance(store)[0]["status"] == "scheduled"

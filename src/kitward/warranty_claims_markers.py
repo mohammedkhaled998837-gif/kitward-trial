@@ -17,7 +17,7 @@ import json
 from typing import Any
 
 from kitward.errors import ValidationError
-from kitward.markers import stored_moment
+from kitward.markers import asset_marker_head, asset_marker_rows, stored_moment
 from kitward.store import Store
 from kitward.timeparse import format_instant
 
@@ -124,17 +124,7 @@ def claims(store: Store, *, asset_id: int | None = None) -> tuple[list[dict[str,
     resolution marker is unreadable reads ``unknown`` rather than
     open, so it can never be resolved a second time by accident.
     """
-    rows = store.fetch_all(
-        "SELECT al.id, al.actor, al.action, al.detail, al.created_at, "
-        "al.entity_id AS asset_id, a.code AS asset_code, a.name AS asset_name, "
-        "a.status AS asset_status, c.code AS category_code, d.code AS depot_code "
-        "FROM audit_log al JOIN assets a ON a.id = al.entity_id "
-        "JOIN categories c ON c.id = a.category_id "
-        "JOIN depots d ON d.id = a.depot_id "
-        "WHERE al.entity = 'asset' AND al.action IN (?, ?) "
-        "AND (? IS NULL OR al.entity_id = ?) ORDER BY al.id",
-        (OPENED_ACTION, RESOLVED_ACTION, asset_id, asset_id),
-    )
+    rows = asset_marker_rows(store, (OPENED_ACTION, RESOLVED_ACTION), asset_id)
     found: dict[int, dict[str, Any]] = {}
     unreadable = 0
     for row in rows:
@@ -144,13 +134,7 @@ def claims(store: Store, *, asset_id: int | None = None) -> tuple[list[dict[str,
                 unreadable += 1
                 continue
             found[int(row["id"])] = {
-                "id": int(row["id"]),
-                "asset_id": int(row["asset_id"]),
-                "asset_code": row["asset_code"],
-                "asset_name": row["asset_name"],
-                "asset_status": row["asset_status"],
-                "category_code": row["category_code"],
-                "depot_code": row["depot_code"],
+                **asset_marker_head(row),
                 "description": parsed["description"],
                 "claimed_cents": parsed["claimed_cents"],
                 "status": "open",

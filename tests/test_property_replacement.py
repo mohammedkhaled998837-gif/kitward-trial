@@ -13,14 +13,14 @@ boundaries, clipping, validation, register and CLI pinned."""
 from __future__ import annotations
 
 import random
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from fractions import Fraction
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -29,19 +29,18 @@ from conftest import (
     insert_depot,
     raises_code,
     run_cli_json,
+    unchanged,
 )
+from conftest import stamp_utc as stamp
 from kitward import asset_replacement as rep
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY = timedelta(days=1)
 AS_OF = datetime(2026, 1, 1, tzinfo=UTC)
 
 def moment(text: str) -> datetime:
     return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(UTC)
-def stamp(when: datetime) -> str:
-    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def percent(value: Fraction) -> float:
     # Exact rational presented half-up at two decimals (non-negative here).
     return int(value * 100 + Fraction(1, 2)) / 100
@@ -191,37 +190,36 @@ def build_world(store: Store) -> list[Asset]:
 def test_seeded_sweep_exact_model(store: Store) -> None:
     world = build_world(store)
     rng = random.Random(20261227)
-    before = audit_count(store)
-    seen = {"candidate": 0, "excluded": 0, "replace_now": 0, "plan": 0, "monitor": 0,
-            "ratio_none": 0, "dead_listed": 0, "zero_age": 0, "tie": 0}
-    for step in range(160):
-        at = moment("2019-01-01T00:00:00Z") + timedelta(
-            seconds=rng.randrange(0, 9 * 365 * 86_400))
-        life = rng.choice([1, 2, 5, 10, 50])
-        min_score = rng.choice([0, 25, 60, 80, 100])
-        expected = model_report(world, at, life, min_score)
-        report = rep.replacement_report(store, as_of=stamp(at), life_years=life,
-                                        min_score=min_score)
-        assert report == expected, (step, at, life, min_score)
-        seen["candidate"] += bool(expected["candidates"])
-        seen["excluded"] += expected["excluded_not_in_service"] > 0
-        for band in ("replace_now", "plan", "monitor"):
-            seen[band] += expected["by_band"][band] > 0
-        seen["ratio_none"] += any(e["maintenance_cost_ratio_percent"] is None
-                                  for e in expected["assets"])
-        seen["dead_listed"] += any(e["status"] in ("retired", "lost")
-                                   for e in expected["assets"])
-        seen["zero_age"] += any(e["age_seconds"] == 0 for e in expected["assets"])
-        codes = [e["asset_code"] for e in expected["assets"]]
-        seen["tie"] += "TIE-A" in codes and codes.index("TIE-A") + 1 == codes.index("TIE-B")
-        if step % 20 == 0 and expected["assets"]:
-            entry = rng.choice(expected["assets"])
-            single = rep.asset_replacement(store, f"  {entry['asset_code']}  ",
-                                           as_of=at, life_years=life, min_score=min_score)
-            assert single == {"as_of": expected["as_of"], "life_years": life,
-                              "min_score": min_score, **entry}
-            assert rep.replacement_rows(report) == model_rows(expected)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        seen = {"candidate": 0, "excluded": 0, "replace_now": 0, "plan": 0, "monitor": 0,
+                "ratio_none": 0, "dead_listed": 0, "zero_age": 0, "tie": 0}
+        for step in range(160):
+            at = moment("2019-01-01T00:00:00Z") + timedelta(
+                seconds=rng.randrange(0, 9 * 365 * 86_400))
+            life = rng.choice([1, 2, 5, 10, 50])
+            min_score = rng.choice([0, 25, 60, 80, 100])
+            expected = model_report(world, at, life, min_score)
+            report = rep.replacement_report(store, as_of=stamp(at), life_years=life,
+                                            min_score=min_score)
+            assert report == expected, (step, at, life, min_score)
+            seen["candidate"] += bool(expected["candidates"])
+            seen["excluded"] += expected["excluded_not_in_service"] > 0
+            for band in ("replace_now", "plan", "monitor"):
+                seen[band] += expected["by_band"][band] > 0
+            seen["ratio_none"] += any(e["maintenance_cost_ratio_percent"] is None
+                                      for e in expected["assets"])
+            seen["dead_listed"] += any(e["status"] in ("retired", "lost")
+                                       for e in expected["assets"])
+            seen["zero_age"] += any(e["age_seconds"] == 0 for e in expected["assets"])
+            codes = [e["asset_code"] for e in expected["assets"]]
+            seen["tie"] += "TIE-A" in codes and codes.index("TIE-A") + 1 == codes.index("TIE-B")
+            if step % 20 == 0 and expected["assets"]:
+                entry = rng.choice(expected["assets"])
+                single = rep.asset_replacement(store, f"  {entry['asset_code']}  ",
+                                               as_of=at, life_years=life, min_score=min_score)
+                assert single == {"as_of": expected["as_of"], "life_years": life,
+                                  "min_score": min_score, **entry}
+                assert rep.replacement_rows(report) == model_rows(expected)
     assert seen["candidate"] >= 20 and seen["excluded"] >= 20
     assert seen["replace_now"] >= 10 and seen["plan"] >= 10 and seen["monitor"] >= 20
     assert seen["ratio_none"] >= 20 and seen["dead_listed"] >= 20 and seen["tie"] >= 20
@@ -244,8 +242,7 @@ def test_exact_boundaries_bands_caps_and_reasons(store: Store) -> None:
     born = "2025-01-01T00:00:00Z"
     def order(days: float, cost: int) -> list[tuple[str, str, str, int]]:
         starts = moment("2025-02-01T00:00:00Z")
-        return [(stamp(starts), stamp(starts + timedelta(seconds=int(days * 86_400))),
-                 "done", cost)]
+        return [(stamp(starts), stamp(starts + timedelta(seconds=int(days * 86400))), "done", cost)]
     # Age exactly one life (40) + downtime 16% of age (score 80, worth 20).
     add(store, world, "EXACT60", "NORTH", "POWER", "available", 100_000, born, order(58.4, 0))
     # One downtime second less: exact score under 60, presented as 60.0.
@@ -265,8 +262,7 @@ def test_exact_boundaries_bands_caps_and_reasons(store: Store) -> None:
     add(store, world, "DOWN10", "NORTH", "POWER", "available", 100_000, born, order(36.5, 0))
     add(store, world, "DOWNUNDER", "NORTH", "POWER", "available", 100_000, born,
         [(stamp(starts), stamp(starts + timedelta(days=36, seconds=43_199)), "done", 0)])
-    add(store, world, "AGEUNDER", "NORTH", "POWER", "available", 100_000,
-        "2025-01-01T00:00:01Z")
+    add(store, world, "AGEUNDER", "NORTH", "POWER", "available", 100000, "2025-01-01T00:00:01Z")
     def single(code: str, min_score: int = 60) -> dict[str, Any]:
         return rep.asset_replacement(store, code, as_of=AS_OF, life_years=1, min_score=min_score)
     exact60 = single("EXACT60")
@@ -341,58 +337,56 @@ def test_downtime_and_cost_clipping_matrix(store: Store) -> None:
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
     world = build_world(store)
-    before = audit_count(store)
-    def refused(code: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
-        with raises_code(ValidationError, code) as caught:
-            fn(*args, **kwargs)
-        assert len(str(caught.value)) < 300
-        return caught.value
-    # Report precedence: as_of, then life_years, then min_score.
-    refused("bad_time", rep.replacement_report, store, as_of="garbage",
-            life_years=0, min_score=-1)
-    error = refused("bad_int", rep.replacement_report, store, as_of=AS_OF,
-                    life_years=0, min_score=-1)
-    assert "life_years" in str(error)
-    error = refused("bad_int", rep.replacement_report, store, as_of=AS_OF, min_score=101)
-    assert "min_score" in str(error)
-    for bad in (datetime(2026, 1, 1), datetime(2026, 1, 1, 0, 0, 0, 500_000, tzinfo=UTC),
-                "2026-01-01T00:00:00.500Z", "2026-01-01T00:00:00", "2026-01-01", "", "  ",
-                "garbage", "2026-13-01T00:00:00Z", 123, 1.5, True, b"2026-01-01T00:00:00Z",
-                ["2026-01-01T00:00:00Z"], date(2026, 1, 1), "x" * 5000,
-                datetime(2026, 1, 1, tzinfo=OffsetlessTz()),
-                datetime(2026, 1, 1, tzinfo=BrokenTz()),
-                datetime(2026, 1, 1, tzinfo=WideTz())):
-        refused("bad_time", rep.replacement_report, store, as_of=bad)
-    for field, values in (("life_years", (0, 51, -1, True, 1.0, "10", None, [], 10**5000)),
-                          ("min_score", (-1, 101, True, 60.0, "60", None, [], -(10**5000)))):
-        for value in values:
-            refused("bad_int", rep.replacement_report, store, as_of=AS_OF, **{field: value})
-    for life, min_score in ((1, 0), (50, 100), (1, 100), (50, 0)):
-        assert rep.replacement_report(store, as_of=AS_OF, life_years=life,
-                                      min_score=min_score) == model_report(
-                                          world, AS_OF, life, min_score)
-    # Single precedence: code shape, then report terms, then existence.
-    for code, bad in (("blank", ""), ("blank", "  "), ("blank", None), ("blank", 123),
-                      ("blank", b"OLD-1"), ("too_long", "x" * 65),
-                      ("bad_code", "bad code!"), ("bad_code", "-OLD"), ("bad_code", ".OLD"),
-                      ("bad_code", "ÖLD-1")):
-        refused(code, rep.asset_replacement, store, bad, as_of="garbage", life_years=0)
-    refused("bad_int", rep.asset_replacement, store, "NOPE-1", as_of=AS_OF, life_years=0)
-    refused("bad_time", rep.asset_replacement, store, "FUTURE-1", as_of="garbage")
-    with raises_code(NotFoundError, "asset_not_found"):
-        rep.asset_replacement(store, "old-1", as_of=AS_OF)  # case-sensitive
-    with raises_code(NotFoundError, "asset_not_found"):
-        rep.asset_replacement(store, "x" * 64, as_of=AS_OF)  # longest code admitted
-    refused("bad_time", rep.asset_replacement, store, "FUTURE-1", as_of=AS_OF)
-    assert rep.asset_replacement(store, "FUTURE-1", as_of="2027-01-01T00:00:00Z",
-                                 life_years=1)["age_seconds"] == 0
-    # Rows refuse foreign shapes typed; an empty asset list flattens empty.
-    for foreign in (None, [], "report", {}, {"assets": None}, {"assets": {}},
-                    {"assets": ("OLD-1",)}, {"assets": [None]}, {"assets": ["OLD-1"]},
-                    {"assets": [{}]}, {"assets": [{"code": "OLD-1"}]}):
-        refused("bad_report", rep.replacement_rows, foreign)
-    assert rep.replacement_rows({"assets": []}) == []
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        def refused(code: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            with raises_code(ValidationError, code, short=True) as caught:
+                fn(*args, **kwargs)
+            return caught.value
+        # Report precedence: as_of, then life_years, then min_score.
+        refused("bad_time", rep.replacement_report, store, as_of="garbage",
+                life_years=0, min_score=-1)
+        error = refused("bad_int", rep.replacement_report, store, as_of=AS_OF,
+                        life_years=0, min_score=-1)
+        assert "life_years" in str(error)
+        error = refused("bad_int", rep.replacement_report, store, as_of=AS_OF, min_score=101)
+        assert "min_score" in str(error)
+        for bad in (datetime(2026, 1, 1), datetime(2026, 1, 1, 0, 0, 0, 500_000, tzinfo=UTC),
+                    "2026-01-01T00:00:00.500Z", "2026-01-01T00:00:00", "2026-01-01", "", "  ",
+                    "garbage", "2026-13-01T00:00:00Z", 123, 1.5, True, b"2026-01-01T00:00:00Z",
+                    ["2026-01-01T00:00:00Z"], date(2026, 1, 1), "x" * 5000,
+                    datetime(2026, 1, 1, tzinfo=OffsetlessTz()),
+                    datetime(2026, 1, 1, tzinfo=BrokenTz()),
+                    datetime(2026, 1, 1, tzinfo=WideTz())):
+            refused("bad_time", rep.replacement_report, store, as_of=bad)
+        for field, values in (("life_years", (0, 51, -1, True, 1.0, "10", None, [], 10**5000)),
+                              ("min_score", (-1, 101, True, 60.0, "60", None, [], -(10**5000)))):
+            for value in values:
+                refused("bad_int", rep.replacement_report, store, as_of=AS_OF, **{field: value})
+        for life, min_score in ((1, 0), (50, 100), (1, 100), (50, 0)):
+            assert rep.replacement_report(store, as_of=AS_OF, life_years=life,
+                                          min_score=min_score) == model_report(
+                                              world, AS_OF, life, min_score)
+        # Single precedence: code shape, then report terms, then existence.
+        for code, bad in (("blank", ""), ("blank", "  "), ("blank", None), ("blank", 123),
+                          ("blank", b"OLD-1"), ("too_long", "x" * 65),
+                          ("bad_code", "bad code!"), ("bad_code", "-OLD"), ("bad_code", ".OLD"),
+                          ("bad_code", "ÖLD-1")):
+            refused(code, rep.asset_replacement, store, bad, as_of="garbage", life_years=0)
+        refused("bad_int", rep.asset_replacement, store, "NOPE-1", as_of=AS_OF, life_years=0)
+        refused("bad_time", rep.asset_replacement, store, "FUTURE-1", as_of="garbage")
+        with raises_code(NotFoundError, "asset_not_found"):
+            rep.asset_replacement(store, "old-1", as_of=AS_OF)  # case-sensitive
+        with raises_code(NotFoundError, "asset_not_found"):
+            rep.asset_replacement(store, "x" * 64, as_of=AS_OF)  # longest code admitted
+        refused("bad_time", rep.asset_replacement, store, "FUTURE-1", as_of=AS_OF)
+        assert rep.asset_replacement(store, "FUTURE-1", as_of="2027-01-01T00:00:00Z",
+                                     life_years=1)["age_seconds"] == 0
+        # Rows refuse foreign shapes typed; an empty asset list flattens empty.
+        for foreign in (None, [], "report", {}, {"assets": None}, {"assets": {}},
+                        {"assets": ("OLD-1",)}, {"assets": [None]}, {"assets": ["OLD-1"]},
+                        {"assets": [{}]}, {"assets": [{"code": "OLD-1"}]}):
+            refused("bad_report", rep.replacement_rows, foreign)
+        assert rep.replacement_rows({"assets": []}) == []
 
 def test_empty_excluded_register_and_default(store: Store) -> None:
     empty = rep.replacement_report(store, as_of=AS_OF)
@@ -441,16 +435,14 @@ def test_empty_excluded_register_and_default(store: Store) -> None:
         rep.asset_replacement(store, "GEN-1", as_of=AS_OF)
     # Default instant is now at whole-second precision, model-exact at its
     # own reported instant.
-    before = audit_count(store)
-    now = rep.replacement_report(store, life_years=5, min_score=25)
-    reported = moment(now["as_of"])
-    assert abs((datetime.now(UTC) - reported).total_seconds()) < 120
-    assert now == model_report(world, reported, 5, 25)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        now = rep.replacement_report(store, life_years=5, min_score=25)
+        reported = moment(now["as_of"])
+        assert abs((datetime.now(UTC) - reported).total_seconds()) < 120
+        assert now == model_report(world, reported, 5, 25)
 
-def test_cli_law(store: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> None:
     world = build_world(store)
-    db = str(tmp_path / "kitward.db")
     terms = ["--at", stamp(AS_OF), "--life-years", "10", "--min-score", "60"]
     expected = model_report(world, AS_OF, 10, 60)
     assert expected["candidates"]  # the exit-1 path is genuinely exercised

@@ -2,42 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import pytest
 
-from conftest import insert_category, insert_depot
+from conftest import insert_depot, raises_code
+from conftest import make_asset as _make_asset
+from conftest import parse_instant as instant
 from kitward import depreciation
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
-
-
-def instant(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-
-
-def make_asset(
-    store: Store,
-    code: str,
-    *,
-    cost_cents: int,
-    created_at: str = "2026-01-01T00:00:00Z",
-    depot_code: str = "NORTH",
-    status: str = "available",
-) -> None:
-    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
-    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
-    category = store.fetch_one("SELECT id FROM categories WHERE code = 'POWER'")
-    category_id = int(category["id"]) if category else insert_category(store, "POWER")
-    store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?)",
-        (code, f"Asset {code}", category_id, depot_id, cost_cents, status, created_at),
-    )
+make_asset = partial(_make_asset, created_at="2026-01-01T00:00:00Z")
 
 
 def amounts(result: dict[str, Any]) -> list[int]:
@@ -45,7 +23,7 @@ def amounts(result: dict[str, Any]) -> list[int]:
 
 
 def test_straight_line_with_salvage_exact(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
+    make_asset(store, "GEN-1", replacement_cents=120000)
     result = depreciation.schedule(
         store, "GEN-1", "straight_line", 1, 10, as_of=instant("2026-04-01T00:00:00Z")
     )
@@ -73,7 +51,7 @@ def test_straight_line_with_salvage_exact(store: Store) -> None:
 
 
 def test_straight_line_rounding_sums_to_base_exactly(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=100001)
+    make_asset(store, "GEN-1", replacement_cents=100001)
     result = depreciation.schedule(
         store, "GEN-1", "straight_line", 1, 0, as_of=instant("2027-01-01T00:00:00Z")
     )
@@ -100,7 +78,7 @@ def test_straight_line_rounding_sums_to_base_exactly(store: Store) -> None:
 
 
 def test_declining_balance_switches_and_lands_on_zero(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
+    make_asset(store, "GEN-1", replacement_cents=120000)
     result = depreciation.schedule(
         store, "GEN-1", "declining_balance", 1, 0, as_of=instant("2026-07-01T00:00:00Z")
     )
@@ -129,7 +107,7 @@ def test_declining_balance_switches_and_lands_on_zero(store: Store) -> None:
 
 
 def test_declining_balance_never_below_salvage(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
+    make_asset(store, "GEN-1", replacement_cents=120000)
     result = depreciation.schedule(
         store, "GEN-1", "declining_balance", 1, 25, as_of=instant("2026-09-01T00:00:00Z")
     )
@@ -146,7 +124,7 @@ def test_declining_balance_never_below_salvage(store: Store) -> None:
 
 
 def test_mid_period_and_boundary_as_of(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
+    make_asset(store, "GEN-1", replacement_cents=120000)
     mid = depreciation.book_value(
         store, "GEN-1", "straight_line", 1, 0, as_of=instant("2026-01-15T12:00:00Z")
     )
@@ -166,7 +144,7 @@ def test_mid_period_and_boundary_as_of(store: Store) -> None:
 
 
 def test_month_end_anchor_clamps_then_recovers(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000, created_at="2026-01-31T09:00:00Z")
+    make_asset(store, "GEN-1", replacement_cents=120000, created_at="2026-01-31T09:00:00Z")
     result = depreciation.schedule(
         store, "GEN-1", "straight_line", 1, 0, as_of=instant("2026-01-31T09:00:00Z")
     )
@@ -180,7 +158,7 @@ def test_month_end_anchor_clamps_then_recovers(store: Store) -> None:
 
 
 def test_salvage_rounding_and_zero_cost(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=99999)
+    make_asset(store, "GEN-1", replacement_cents=99999)
     result = depreciation.book_value(
         store, "GEN-1", "straight_line", 5, 10, as_of=instant("2026-01-01T00:00:00Z")
     )
@@ -188,7 +166,7 @@ def test_salvage_rounding_and_zero_cost(store: Store) -> None:
     assert result["salvage_cents"] == 10000
     assert result["depreciable_base_cents"] == 89999
 
-    make_asset(store, "FREE-1", cost_cents=0)
+    make_asset(store, "FREE-1", replacement_cents=0)
     free = depreciation.schedule(
         store, "FREE-1", "declining_balance", 3, 10, as_of=instant("2026-06-01T00:00:00Z")
     )
@@ -198,11 +176,11 @@ def test_salvage_rounding_and_zero_cost(store: Store) -> None:
 
 
 def test_fleet_valuation_totals_by_depot_and_status(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000, depot_code="NORTH")
+    make_asset(store, "GEN-1", replacement_cents=120000, depot_code="NORTH")
     make_asset(
         store,
         "DRILL-1",
-        cost_cents=60000,
+        replacement_cents=60000,
         created_at="2026-02-01T00:00:00Z",
         depot_code="SOUTH",
         status="maintenance",
@@ -210,7 +188,7 @@ def test_fleet_valuation_totals_by_depot_and_status(store: Store) -> None:
     make_asset(
         store,
         "SAW-1",
-        cost_cents=80000,
+        replacement_cents=80000,
         created_at="2026-05-01T00:00:00Z",
         depot_code="SOUTH",
     )
@@ -313,7 +291,7 @@ def test_fleet_valuation_empty_fleet(store: Store) -> None:
 def test_invalid_terms_refused(
     store: Store, method: Any, life_years: Any, salvage_percent: Any, code: str
 ) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
+    make_asset(store, "GEN-1", replacement_cents=120000)
     with pytest.raises(ValidationError) as caught:
         depreciation.schedule(store, "GEN-1", method, life_years, salvage_percent)
     assert caught.value.code == code
@@ -321,21 +299,17 @@ def test_invalid_terms_refused(
 
 
 def test_unknown_asset_and_bad_as_of_refused(store: Store) -> None:
-    make_asset(store, "GEN-1", cost_cents=120000)
-    with pytest.raises(NotFoundError) as missing:
+    make_asset(store, "GEN-1", replacement_cents=120000)
+    with raises_code(NotFoundError, "asset_not_found"):
         depreciation.book_value(store, "NOPE-1", "straight_line", 5, 10)
-    assert missing.value.code == "asset_not_found"
 
-    with pytest.raises(ValidationError) as naive:
+    with raises_code(ValidationError, "bad_time"):
         depreciation.book_value(store, "GEN-1", "straight_line", 5, 10, as_of=datetime(2026, 4, 1))
-    assert naive.value.code == "bad_time"
 
-    with pytest.raises(ValidationError) as text:
+    with raises_code(ValidationError, "bad_time"):
         depreciation.book_value(store, "GEN-1", "straight_line", 5, 10, as_of="2026-04-01")  # type: ignore[arg-type]
-    assert text.value.code == "bad_time"
 
-    with pytest.raises(ValidationError) as early:
+    with raises_code(ValidationError, "bad_time"):
         depreciation.book_value(
             store, "GEN-1", "straight_line", 5, 10, as_of=instant("2025-12-31T23:59:59Z")
         )
-    assert early.value.code == "bad_time"

@@ -24,12 +24,7 @@ from kitward.health_metrics_checks import COUNT_TABLES as _COUNT_TABLES
 from kitward.health_metrics_checks import health_check as health_check
 from kitward.store import Store
 
-__all__ = [
-    "health",
-    "health_check",
-    "metrics",
-    "metrics_prometheus",
-]
+__all__ = ["health", "health_check", "metrics", "metrics_prometheus"]
 
 # Status vocabularies mirror the schema CHECK constraints, so a status
 # with no rows still appears in metrics with a zero count.
@@ -128,13 +123,18 @@ def _degraded_snapshot() -> dict[str, Any]:
     }
 
 
-def _wal_size_bytes(store: Store) -> int:
+def _wal_size_bytes(store: Store) -> int | None:
+    """WAL size, 0 when no WAL file exists, None when it cannot be
+    inspected: an unreadable WAL must not read as an empty one
+    (review-0926 V5)."""
     if str(store.path) == ":memory:":
         return 0
     try:
         return Path(f"{store.path}-wal").stat().st_size
-    except OSError:
+    except FileNotFoundError:
         return 0
+    except OSError:
+        return None
 
 
 def metrics_prometheus(store: Store) -> str:
@@ -167,7 +167,10 @@ def metrics_prometheus(store: Store) -> str:
             )
             lines.append(f"{name}{{{rendered}}} {value}" if labels else f"{name} {value}")
 
-    up = 1 if snapshot["status"] == "ok" and not metrics_failed else 0
+    wal_size_bytes = _wal_size_bytes(store)
+    up = (
+        1 if snapshot["status"] == "ok" and not metrics_failed and wal_size_bytes is not None else 0
+    )
     gauge("kitward_up", "1 when the database health status is ok, 0 when degraded.", [({}, up)])
     gauge("kitward_schema_version", "Schema migration version.", [({}, snapshot["schema_version"])])
     gauge(
@@ -175,11 +178,13 @@ def metrics_prometheus(store: Store) -> str:
         "Database size in bytes.",
         [({}, snapshot["database_size_bytes"])],
     )
-    gauge(
-        "kitward_database_wal_size_bytes",
-        "Write-ahead log size in bytes; sustained growth means checkpoints are not keeping up.",
-        [({}, _wal_size_bytes(store))],
-    )
+    if wal_size_bytes is not None:
+        gauge(
+            "kitward_database_wal_size_bytes",
+            "Write-ahead log size in bytes; sustained growth means checkpoints "
+            "are not keeping up. Absent when the WAL cannot be inspected.",
+            [({}, wal_size_bytes)],
+        )
     gauge(
         "kitward_foreign_key_violations",
         "Foreign key violations reported by the health check.",

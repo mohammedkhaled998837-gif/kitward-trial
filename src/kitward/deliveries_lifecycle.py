@@ -67,10 +67,7 @@ def dispatch_delivery(store: Store, actor: str, delivery_id: int) -> dict[str, A
 
 
 def complete_delivery(
-    store: Store,
-    actor: str,
-    delivery_id: int,
-    completed_at: datetime | None = None,
+    store: Store, actor: str, delivery_id: int, completed_at: datetime | None = None
 ) -> dict[str, Any]:
     """Mark an en-route job done, stamping when it completed.
 
@@ -158,8 +155,7 @@ def close_job(
         if reason:
             note = f"{note} ({verb}: {reason})" if note else f"{verb}: {reason}"
         store.connection.execute(
-            "UPDATE deliveries SET status = ?, note = ? WHERE id = ?",
-            (target, note, delivery_id),
+            "UPDATE deliveries SET status = ?, note = ? WHERE id = ?", (target, note, delivery_id)
         )
         reversal = reverse_fee(store, delivery, verb, reason)
         store.audit(
@@ -176,6 +172,27 @@ def close_job(
         return result
 
 
+def _close_delivery(
+    store: Store,
+    actor: str,
+    delivery_id: int,
+    reason: str,
+    *,
+    target: str,
+    allowed: tuple[str, ...],
+) -> dict[str, Any]:
+    """Validate the caller and close the job into ``target``."""
+    return close_job(
+        store,
+        require_actor(actor),
+        _checked_id(delivery_id, field="delivery_id"),
+        target=target,
+        allowed=allowed,
+        verb=target,
+        reason=_checked_optional_text(reason, field="reason"),
+    )
+
+
 def fail_delivery(store: Store, actor: str, delivery_id: int, reason: str = "") -> dict[str, Any]:
     """Fail a scheduled or en-route job, reversing any fee charged.
 
@@ -183,17 +200,8 @@ def fail_delivery(store: Store, actor: str, delivery_id: int, reason: str = "") 
     (``None`` when the trip was free). A fresh job of the same kind may
     then be scheduled as the retry.
     """
-    actor = require_actor(actor)
-    delivery_id = _checked_id(delivery_id, field="delivery_id")
-    reason = _checked_optional_text(reason, field="reason")
-    return close_job(
-        store,
-        actor,
-        delivery_id,
-        target="failed",
-        allowed=_ACTIVE_STATUSES,
-        verb="failed",
-        reason=reason,
+    return _close_delivery(
+        store, actor, delivery_id, reason, target="failed", allowed=_ACTIVE_STATUSES
     )
 
 
@@ -203,15 +211,6 @@ def cancel_delivery(store: Store, actor: str, delivery_id: int, reason: str = ""
     Only a ``scheduled`` job can be cancelled; once it is en route the
     trip is happening, so it is completed or failed instead.
     """
-    actor = require_actor(actor)
-    delivery_id = _checked_id(delivery_id, field="delivery_id")
-    reason = _checked_optional_text(reason, field="reason")
-    return close_job(
-        store,
-        actor,
-        delivery_id,
-        target="cancelled",
-        allowed=("scheduled",),
-        verb="cancelled",
-        reason=reason,
+    return _close_delivery(
+        store, actor, delivery_id, reason, target="cancelled", allowed=("scheduled",)
     )

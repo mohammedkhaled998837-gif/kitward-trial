@@ -51,7 +51,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.kit_utilization_entry import kit_entry as _kit_entry
 from kitward.kit_utilization_support import Instant
 from kitward.kit_utilization_support import checked_limit as _checked_limit
@@ -62,7 +62,8 @@ from kitward.scoped_trend_support import kit_register as _kit_register
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import exact_percent as _percent
-from kitward.validation import require_code
+from kitward.trend_support import report_rows as _report_rows
+from kitward.trend_support import single_entry
 
 __all__ = [
     "Instant",
@@ -207,17 +208,15 @@ def kit_utilization(
     An unknown code is ``kit_not_found``, never a zero-filled entry:
     a mistyped code must not read as a quiet kit.
     """
-    wanted = require_code(kit_code, field="kit_code")
-    report = kit_utilization_report(store, starts_at, ends_at)
-    for entry in report["kits"]:
-        if entry["kit_code"] == wanted:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "window_seconds": report["window_seconds"],
-                **entry,
-            }
-    raise NotFoundError(f"no kit with code {wanted!r}", code="kit_not_found")
+    return single_entry(
+        kit_code,
+        field="kit_code",
+        report=lambda: kit_utilization_report(store, starts_at, ends_at),
+        list_key="kits",
+        code_key="kit_code",
+        header=("starts_at", "ends_at", "window_seconds"),
+        missing=lambda code: NotFoundError(f"no kit with code {code!r}", code="kit_not_found"),
+    )
 
 
 def kit_utilization_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -226,9 +225,6 @@ def kit_utilization_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     A mapping that did not come from :func:`kit_utilization_report`
     is refused rather than guessed at.
     """
-    kits = report.get("kits") if isinstance(report, Mapping) else None
-    if not isinstance(kits, list):
-        raise ValidationError("report must come from kit_utilization_report", code="bad_report")
     keys = (
         "kit_code",
         "kit_name",
@@ -251,9 +247,4 @@ def kit_utilization_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         "whole_kit_reservations",
         "partial_reservations",
     )
-    rows: list[dict[str, Any]] = []
-    for kit in kits:
-        if not isinstance(kit, Mapping) or any(key not in kit for key in keys):
-            raise ValidationError("report must come from kit_utilization_report", code="bad_report")
-        rows.append({key: kit[key] for key in keys})
-    return rows
+    return _report_rows(report, "kits", "report must come from kit_utilization_report", keys, keys)

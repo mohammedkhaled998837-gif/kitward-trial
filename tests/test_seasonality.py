@@ -2,26 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_reservation,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.seasonality import seasonality_report, seasonality_rows
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY = 86400
 START = "2026-01-01T00:00:00Z"
 END = "2026-04-01T00:00:00Z"
@@ -29,10 +34,8 @@ END = "2026-04-01T00:00:00Z"
 
 def seed_world(store: Store) -> dict[str, int]:
     """Jan-Mar 2026: 10 booked days in Jan, 20 in Feb, 30 in Mar."""
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)
@@ -275,20 +278,16 @@ def test_clipping_overlap_and_partial_days(store: Store) -> None:
 
 def test_offset_equivalence_and_read_only(store: Store) -> None:
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None
-    plain = seasonality_report(store, START, END)
-    equivalent = seasonality_report(store, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00")
-    assert equivalent == plain
-    as_datetimes = seasonality_report(
-        store,
-        datetime(2026, 1, 1, tzinfo=UTC),
-        datetime(2026, 4, 1, tzinfo=UTC),
-    )
-    assert as_datetimes == plain
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        plain = seasonality_report(store, START, END)
+        equivalent = seasonality_report(
+            store, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00"
+        )
+        assert equivalent == plain
+        as_datetimes = seasonality_report(
+            store, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 4, 1, tzinfo=UTC)
+        )
+        assert as_datetimes == plain
 
 
 def test_empty_store_and_rows(store: Store) -> None:
@@ -310,10 +309,10 @@ def test_empty_store_and_rows(store: Store) -> None:
     march = next(row for row in rows if row["name"] == "March")
     assert march["booked_index"] == 145.16
     assert march["revenue_cents"] == 310000
-    with raises_code(ValidationError, "bad_report"):
-        seasonality_rows({"months": []})
-    with raises_code(ValidationError, "bad_report"):
-        seasonality_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: seasonality_rows({"months": []})),
+        ("bad_report", lambda: seasonality_rows({})),
+    )
 
 
 @pytest.mark.parametrize(

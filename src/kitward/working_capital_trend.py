@@ -59,11 +59,7 @@ __all__ = ["Instant", "working_capital_trend_report", "working_capital_trend_row
 
 
 def working_capital_trend_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    months: int = 12,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, months: int = 12, limit: int | None = None
 ) -> dict[str, Any]:
     """Monthly working-capital trend ending at ``as_of``, read-only.
 

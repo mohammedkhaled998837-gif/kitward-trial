@@ -2,19 +2,15 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905, B905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_charge,
-    insert_customer, raises_code, run_cli_json, seed_cli)
+    insert_customer, raises_code, run_cli_json, seed_cli,
+    UTC,
+    fraction_2dp as rnd, stamp, md_h as M, percent_2dp as percent,
+)
 from kitward import customer_segments as seg
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def M(m, d, h=9): return datetime(2026, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to 2dp, half away from zero
-    scaled = abs(fr * 100)
-    return (-1 if fr < 0 else 1) * ((2 * scaled.numerator + scaled.denominator)
-                                    // (2 * scaled.denominator)) / 100
 CUSTOMERS = [("ALPHA-1", 0), ("BRAVO-1", 0), ("CHARLIE-1", 1), ("DELTA-1", 0),
              ("ECHO-1", 0), ("FOXTROT-1", 0), ("golf-1", 0), ("HOTEL-1", 0), ("INDIA-1", 0)]
 # rid, customer index, checked out, returned (None = still out), (kind, amount, recorded) charges
@@ -79,7 +75,6 @@ def segment_name(r, f, m):
     if f >= 3: return "at_risk"
     if r == 2: return "about_to_sleep"
     return "lost"
-def percent(part, total): return None if total <= 0 else rnd(Fraction(part * 100, total))
 def model(moment, limit=None):
     raw = []
     for index, (code, blocked) in enumerate(CUSTOMERS):
@@ -194,25 +189,23 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
                     {"customers": [{"segment": "lost"}]}):
         with raises_code(ValidationError, "bad_report"): seg.segment_rows(foreign)  # type: ignore
     for bad_limit in (0, 1001, -1, True, 1.5, "3", 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:  # limit judged before as_of
+        with raises_code(ValidationError, "bad_int", short=True):  # limit judged before as_of
             seg.segment_report(store, as_of="junk", limit=bad_limit)  # type: ignore
-        assert len(str(caught.value)) < 300
     for bad in ("2026-07-01T09:00:00.500Z", "2026-07-01T09:00:00", "2026-07-01", "", "x" * 5000,
                 20260701, datetime(2026, 7, 1),
                 *(datetime(2026, 7, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
                 datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             seg.segment_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     with raises_code(ValidationError, "bad_code"):  # code shape before as_of
         seg.customer_segment(store, "not a code", as_of="junk")
     with raises_code(NotFoundError, "customer_not_found"):
         seg.customer_segment(store, "GHOST-1", as_of=moment)
     with raises_code(NotFoundError, "customer_not_found"):  # codes are case-sensitive
         seg.customer_segment(store, "GOLF-1", as_of=moment)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     from conftest import insert_returned_rental
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+    seed_cli(db, capsys)
     opened = Store.open(db); cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
     insert_returned_rental(opened, 900, cust, [], checked_out_at="2026-06-23T09:00:00Z",
                            due_at="2026-06-25T09:00:00Z", deposit_held_cents=0)

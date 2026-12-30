@@ -47,13 +47,12 @@ from kitward.ledger import insert_charge, insert_payment, rental_row, reservatio
 from kitward.ledger_rows import insert_payment_row
 from kitward.money import format_money
 from kitward.pricing import GRACE, PricingRule, priced_segment_cents
-from kitward.store import Store, utc_now
+from kitward.store import Store, refuse_future_money_event, utc_now
 from kitward.timeparse import billable_days, format_instant, parse_instant
+from kitward.validation import MAX_ID as _MAX_STORED_INT
 from kitward.validation import optional_text, require_actor, require_int
 
 __all__ = ["swap_asset"]
-
-_MAX_STORED_INT = 2**63 - 1
 
 
 def _stored_int(row: dict[str, Any], field: str, *, what: str) -> int:
@@ -105,6 +104,7 @@ def swap_asset(
             f"deposit_delta_cents must be at most {format_money(10**14)}", code="bad_money"
         )
     cleaned_note = optional_text(note, field="note")
+    refuse_future_money_event(store, checked_at, event="swap")
     try:
         with store.transaction():
             return _swap(
@@ -311,6 +311,7 @@ def _swap(
             f"swap {broken['code']} to {replacement['code']}: {remaining_days} remaining "
             f"day(s) repriced under the reservation pricing rule "
             f"({format_money(old_rate)} to {format_money(new_rate)} per day)",
+            event_at=swapped_at,
         )
     deposit_payment = None
     if deposit_delta_cents > 0:
@@ -322,6 +323,7 @@ def _swap(
             deposit_delta_cents,
             "",
             f"extra deposit held on swap to {replacement['code']}",
+            event_at=swapped_at,
         )
         store.connection.execute(
             "UPDATE rentals SET deposit_held_cents = deposit_held_cents + ? WHERE id = ?",
@@ -336,6 +338,7 @@ def _swap(
             -deposit_delta_cents,
             "",
             f"deposit refund: released on swap to {replacement['code']}",
+            event_at=swapped_at,
         )
     store.connection.execute(
         "UPDATE reservation_lines SET asset_id = ?, daily_rate_cents = ?, deposit_cents = ? "

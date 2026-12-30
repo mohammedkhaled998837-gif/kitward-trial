@@ -7,16 +7,12 @@ from typing import Any
 
 import pytest
 
-from conftest import at, insert_asset, insert_category, seed_fleet
+from conftest import at, insert_asset, insert_category, raises_code, seeded_fleet_store
 from kitward import rate_cards
 from kitward.errors import KitwardError
 from kitward.store import Store
 
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+fleet = seeded_fleet_store
 
 
 def preview(
@@ -119,10 +115,7 @@ def test_customer_rule_beats_category_rule_without_stacking(fleet: Store) -> Non
 
 
 def test_category_rule_applies_to_customers_without_their_own(fleet: Store) -> None:
-    card = {
-        "customers": {"CUST-1": {"percent": 10}},
-        "categories": {"POWER": {"percent": 25}},
-    }
+    card = {"customers": {"CUST-1": {"percent": 10}}, "categories": {"POWER": {"percent": 25}}}
     result = preview(fleet, card, customer="CUST-2", assets=["GEN-1"], days=2)
     line = result["lines"][0]
     assert line["applied_scope"] == "category"
@@ -146,10 +139,7 @@ def test_empty_card_prices_at_standard(fleet: Store) -> None:
 def test_unused_rules_are_ignored(fleet: Store) -> None:
     # A standing price list legitimately names other customers and
     # categories this preview does not touch.
-    card = {
-        "customers": {"CUST-2": {"percent": 50}},
-        "categories": {"LIFT": {"percent": 50}},
-    }
+    card = {"customers": {"CUST-2": {"percent": 50}}, "categories": {"LIFT": {"percent": 50}}}
     result = preview(fleet, card, assets=["GEN-1"], days=1)
     assert result["lines"][0]["applied_scope"] == "standard"
     assert result["card_rental_cents"] == 10000
@@ -216,9 +206,7 @@ def test_validate_rate_card_normalises() -> None:
             "CUST-1": {"kind": "percent", "percent": 10, "daily_rate_cents": None},
             "CUST-2": {"kind": "percent", "percent": 5, "daily_rate_cents": None},
         },
-        "categories": {
-            "POWER": {"kind": "fixed_daily", "percent": None, "daily_rate_cents": 8000},
-        },
+        "categories": {"POWER": {"kind": "fixed_daily", "percent": None, "daily_rate_cents": 8000}},
     }
     assert rate_cards.validate_rate_card({}) == {"customers": {}, "categories": {}}
 
@@ -244,10 +232,8 @@ def test_validate_rate_card_normalises() -> None:
     ],
 )
 def test_invalid_cards_are_refused(card: Any, code: str) -> None:
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, code, exit_status=2):
         rate_cards.validate_rate_card(card)
-    assert caught.value.code == code
-    assert caught.value.exit_status == 2
 
 
 def test_preview_refusals(fleet: Store) -> None:
@@ -259,19 +245,16 @@ def test_preview_refusals(fleet: Store) -> None:
         ({"assets": []}, "empty_selection"),
     ]
     for overrides, code in cases:
-        with pytest.raises(KitwardError) as caught:
+        with raises_code(KitwardError, code):
             preview(fleet, card, **overrides)
-        assert caught.value.code == code, overrides
 
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "bad_code"):
         rate_cards.price_preview(fleet, "CUST-1", "GEN-1", at(), at(days=1), card)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_code"
 
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "bad_time"):
         rate_cards.price_preview(
             fleet, "CUST-1", ["GEN-1"], at(), at(days=1) + timedelta(microseconds=1), card
         )
-    assert caught.value.code == "bad_time"
 
     with pytest.raises(KitwardError) as caught:
         rate_cards.price_preview(fleet, "CUST-1", ["GEN-1"], at(days=1), at(), card)
@@ -280,7 +263,5 @@ def test_preview_refusals(fleet: Store) -> None:
 
 def test_retired_asset_cannot_be_previewed(fleet: Store) -> None:
     fleet.connection.execute("UPDATE assets SET status = 'retired' WHERE code = 'GEN-1'")
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "asset_unavailable", exit_status=1):
         preview(fleet, {}, assets=["GEN-1"], days=1)
-    assert caught.value.code == "asset_unavailable"
-    assert caught.value.exit_status == 1

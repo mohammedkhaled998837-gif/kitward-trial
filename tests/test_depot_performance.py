@@ -6,44 +6,22 @@ from datetime import timedelta
 
 import pytest
 
-from conftest import START, insert_depot, insert_reservation, raises_code, seed_fleet, stamp
+from conftest import (
+    START,
+    assert_validation_refusals,
+    insert_depot,
+    insert_reservation,
+    raises_code,
+    seed_fleet,
+    stamp,
+)
+from conftest import dated_charge_row as _charge
+from conftest import depot_rental_row as _rental
 from kitward import customer_surveys, depot_performance, reports
 from kitward.errors import ValidationError
 from kitward.store import Store
 
 END = START + timedelta(days=7)
-
-
-def _rental(
-    store: Store,
-    reservation_id: int,
-    *,
-    due_days: float,
-    returned_days: float | None,
-) -> int:
-    status = "returned" if returned_days is not None else "out"
-    returned = stamp(START + timedelta(days=returned_days)) if returned_days else None
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            stamp(START),
-            stamp(START + timedelta(days=due_days)),
-            returned,
-            status,
-            stamp(START),
-        ),
-    )
-    return int(cursor.lastrowid or 0)
-
-
-def _charge(store: Store, rental_id: int, kind: str, cents: int, *, days: float) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, ?, ?, '', ?)",
-        (rental_id, kind, cents, stamp(START + timedelta(days=days))),
-    )
 
 
 def _maintenance(
@@ -53,14 +31,7 @@ def _maintenance(
     store.connection.execute(
         "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
         "cost_cents, created_at) VALUES (?, 'service', ?, ?, ?, ?, ?)",
-        (
-            asset_id,
-            stamp(starts),
-            stamp(starts + timedelta(days=1)),
-            status,
-            cost,
-            stamp(START),
-        ),
+        (asset_id, stamp(starts), stamp(starts + timedelta(days=1)), status, cost, stamp(START)),
     )
 
 
@@ -215,12 +186,7 @@ def test_scorecard_is_read_only_and_rows_flatten(world: Store) -> None:
     after = world.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
     assert before == after
     rows = depot_performance.scorecard_rows(result)
-    assert [row["depot_code"] for row in rows] == [
-        "EAST",
-        "NORTH",
-        "SOUTH",
-        "unattributed",
-    ]
+    assert [row["depot_code"] for row in rows] == ["EAST", "NORTH", "SOUTH", "unattributed"]
     assert rows[1]["profit_cents"] == 41500
     with raises_code(ValidationError, "bad_report"):
         depot_performance.scorecard_rows({"depots": "nope"})
@@ -238,11 +204,17 @@ def test_empty_store_zero_filled(store: Store) -> None:
 
 def test_bad_windows_refused(store: Store) -> None:
     seed_fleet(store)
-    with raises_code(ValidationError, "bad_window"):
-        depot_performance.depot_scorecard(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_performance.depot_scorecard(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        depot_performance.depot_scorecard(store, START.replace(microsecond=500000), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_performance.depot_scorecard(store, START.replace(tzinfo=None), END)
+    assert_validation_refusals(
+        ("bad_window", lambda: depot_performance.depot_scorecard(store, END, START)),
+        ("bad_window", lambda: depot_performance.depot_scorecard(store, START, START)),
+        (
+            "bad_time",
+            lambda: depot_performance.depot_scorecard(
+                store, START.replace(microsecond=500000), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: depot_performance.depot_scorecard(store, START.replace(tzinfo=None), END),
+        ),
+    )

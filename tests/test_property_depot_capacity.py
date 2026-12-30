@@ -2,16 +2,15 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from pathlib import Path; from typing import Any; import pytest
+import random; from datetime import datetime, timedelta
+from pathlib import Path; from typing import Any; import pytest
 from conftest import (audit_count, cli_ok, insert_asset, insert_category, insert_depot,
-    insert_transfer, raises_code, run_cli_json, seed_cli, write_json_file)
+    insert_transfer, raises_code, run_cli_json, seed_cli, write_json_file,
+    UTC,
+    unchanged, percent_2dp as pct,
+)
 from kitward import depot_capacity as cap
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def present(fr):  # exact fraction presented half-up at 2dp (parts are never negative)
-    s = fr * 100; return ((2 * s.numerator + s.denominator) // (2 * s.denominator)) / 100
-def pct(part, limit): return present(Fraction(part * 100, limit)) if limit else None
 DEPOTS = [("NORTH", "North depot", 1), ("SOUTH", "South depot", 1), ("EAST", "East depot", 0), ("WEST", "West depot", 1)]
 CATS = [("POWER", "Power tools"), ("LIFT", "Lifting gear"), ("EMPTYCAT", "Empty category")]
 # code, depot index, category index, status
@@ -96,32 +95,34 @@ def flat(report):
         "over_capacity": r["over_capacity"], "projected_over_capacity": r["projected_over_capacity"]}
         for d in report["depots"] for r in d["categories"]]
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); rng = random.Random(20260214); before = audit_count(store)
-    seen = dict.fromkeys(("over", "proj_over", "zero", "unlimited", "limit_only", "omitted",
-        "neg_headroom", "inactive_row", "padded", "huge_limit"), 0)
-    choices = [None, None, 0, 1, 2, 3, 5, 800, 1_000_000_000]
-    for _ in range(160):
-        limits: dict[str, dict[str, int]] = {}
-        for code, _n, _a in DEPOTS:
-            per = {c: v for c, _cn in CATS if (v := rng.choice(choices)) is not None}
-            if per or rng.random() < 0.3:
-                key = f" {code} " if rng.random() < 0.2 else code
-                seen["padded"] += key != code; limits[key] = per
-        expected = model(limits); report = cap.capacity_report(store, limits)
-        assert report == expected; assert cap.capacity_rows(report) == flat(expected)
-        assert cap.validate_limits(store, limits) == {d.strip(): p for d, p in limits.items()}
-        rows = [r for d in expected["depots"] for r in d["categories"]]
-        seen["over"] += expected["over_capacity"]; seen["proj_over"] += expected["projected_over_capacity"]
-        seen["zero"] += any(r["limit"] == 0 for r in rows)
-        seen["unlimited"] += any(r["limit"] is None for r in rows)
-        seen["limit_only"] += any(r["limit"] is not None and not r["current"] and not r["projected"] for r in rows)
-        seen["omitted"] += len(rows) < len(DEPOTS) * len(CATS)
-        seen["neg_headroom"] += any((r["headroom"] or 0) < 0 for r in rows)
-        seen["huge_limit"] += any(r["limit"] == 1_000_000_000 for r in rows)
-        seen["inactive_row"] += any(d["depot_code"] == "EAST" and d["categories"] for d in expected["depots"])
-        assert report["totals"]["current"] == report["totals"]["projected"] == 10
-        assert report["totals"]["transfers_in"] == report["totals"]["transfers_out"]
-    assert all(v >= 3 for v in seen.values()), seen; assert audit_count(store) == before
+    seed(store)
+    rng = random.Random(20260214)
+    with unchanged(store, audit_count):
+        seen = dict.fromkeys(("over", "proj_over", "zero", "unlimited", "limit_only", "omitted",
+            "neg_headroom", "inactive_row", "padded", "huge_limit"), 0)
+        choices = [None, None, 0, 1, 2, 3, 5, 800, 1_000_000_000]
+        for _ in range(160):
+            limits: dict[str, dict[str, int]] = {}
+            for code, _n, _a in DEPOTS:
+                per = {c: v for c, _cn in CATS if (v := rng.choice(choices)) is not None}
+                if per or rng.random() < 0.3:
+                    key = f" {code} " if rng.random() < 0.2 else code
+                    seen["padded"] += key != code; limits[key] = per
+            expected = model(limits); report = cap.capacity_report(store, limits)
+            assert report == expected; assert cap.capacity_rows(report) == flat(expected)
+            assert cap.validate_limits(store, limits) == {d.strip(): p for d, p in limits.items()}
+            rows = [r for d in expected["depots"] for r in d["categories"]]
+            seen["over"] += expected["over_capacity"]; seen["proj_over"] += expected["projected_over_capacity"]
+            seen["zero"] += any(r["limit"] == 0 for r in rows)
+            seen["unlimited"] += any(r["limit"] is None for r in rows)
+            seen["limit_only"] += any(r["limit"] is not None and not r["current"] and not r["projected"] for r in rows)
+            seen["omitted"] += len(rows) < len(DEPOTS) * len(CATS)
+            seen["neg_headroom"] += any((r["headroom"] or 0) < 0 for r in rows)
+            seen["huge_limit"] += any(r["limit"] == 1_000_000_000 for r in rows)
+            seen["inactive_row"] += any(d["depot_code"] == "EAST" and d["categories"] for d in expected["depots"])
+            assert report["totals"]["current"] == report["totals"]["projected"] == 10
+            assert report["totals"]["transfers_in"] == report["totals"]["transfers_out"]
+        assert all(v >= 3 for v in seen.values()), seen
 def test_boundaries_validation_rows_register(store: Store, tmp_path: Path) -> None:
     empty = cap.capacity_report(store, {})
     assert empty == {"depots": [], "totals": totals([]), "counted_statuses": list(COUNTED),
@@ -154,14 +155,12 @@ def test_boundaries_validation_rows_register(store: Store, tmp_path: Path) -> No
     bad += [({"NORTH": {"POWER": v}}, "bad_int")
         for v in (-1, True, 1.5, "3", None, 10**5000, 1_000_000_001)]
     for limits, code in bad:
-        with raises_code(ValidationError, code) as caught: cap.capacity_report(store, limits)
-        assert len(str(caught.value)) < 300
+        with raises_code(ValidationError, code, short=True): cap.capacity_report(store, limits)
     for limits, code in [({"NOPE": {"ALSO_NOPE": 1}}, "depot_not_found"),
             ({"NORTH": {"ALSO_NOPE": 1}, "NOPE": {}}, "depot_not_found"),
             ({"NORTH": {"ALSO_NOPE": 1}}, "category_not_found"),
             ({"north": {"POWER": 1}}, "depot_not_found")]:
-        with raises_code(NotFoundError, code) as caught: cap.capacity_report(store, limits)
-        assert len(str(caught.value)) < 300
+        with raises_code(NotFoundError, code, short=True): cap.capacity_report(store, limits)
     for foreign in ({}, {"depots": "NORTH"}, [], {"depots": [{"categories": {}}]}, {"depots": ["x"]}):
         with raises_code(ValidationError, "bad_report"): cap.capacity_rows(foreign)  # type: ignore[arg-type]
     # Current register restates at once: rename, deactivate, re-home, retire.

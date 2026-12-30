@@ -22,6 +22,7 @@ fresh claim for newly found damage may be opened.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -34,7 +35,7 @@ from kitward.claims_support import claim_row as _claim_row
 from kitward.claims_support import transition as _transition
 from kitward.errors import ConflictError, NotFoundError, ValidationError
 from kitward.ledger import insert_charge, rental_row
-from kitward.store import Store, utc_now
+from kitward.store import Store, refuse_future_money_event, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_actor, require_code
 
@@ -129,6 +130,26 @@ def open_claim(
         return _claim_row(store, claim_id)
 
 
+def _run_transition(
+    store: Store,
+    actor: str,
+    claim_id: int,
+    *,
+    allowed: tuple[str, ...],
+    verb: str,
+    update: Callable[[dict[str, Any]], tuple[str, tuple[Any, ...]]],
+    action: str,
+    detail: Callable[[dict[str, Any]], str],
+) -> dict[str, Any]:
+    """One claim transition: guard, update, audit, fresh row, atomically."""
+    with store.transaction():
+        claim = _transition(store, claim_id, allowed=allowed, verb=verb)
+        sql, params = update(claim)
+        store.connection.execute(sql, params)
+        store.audit(actor, action, "claim", claim_id, detail(claim))
+        return _claim_row(store, claim_id)
+
+
 def assess_claim(store: Store, actor: str, claim_id: int, assessed_cents: int) -> dict[str, Any]:
     """Record the assessed recovery: ``open`` to ``assessed``.
 
@@ -139,39 +160,41 @@ def assess_claim(store: Store, actor: str, claim_id: int, assessed_cents: int) -
     actor = require_actor(actor)
     claim_id = _checked_id(claim_id, field="claim_id")
     assessed_cents = _checked_cents(assessed_cents, field="assessed_cents", minimum=0)
-    with store.transaction():
-        claim = _transition(store, claim_id, allowed=("open",), verb="assessed")
-        store.connection.execute(
+    return _run_transition(
+        store,
+        actor,
+        claim_id,
+        allowed=("open",),
+        verb="assessed",
+        update=lambda claim: (
             "UPDATE claims SET status = 'assessed', assessed_cents = ? WHERE id = ?",
             (assessed_cents, claim_id),
-        )
-        store.audit(
-            actor,
-            "claim.assess",
-            "claim",
-            claim_id,
+        ),
+        action="claim.assess",
+        detail=lambda claim: (
             f"rental {claim['rental_id']} asset {claim['asset_code']} "
-            f"claimed {claim['claimed_cents']} assessed {assessed_cents}",
-        )
-        return _claim_row(store, claim_id)
+            f"claimed {claim['claimed_cents']} assessed {assessed_cents}"
+        ),
+    )
 
 
 def approve_claim(store: Store, actor: str, claim_id: int) -> dict[str, Any]:
     """Approve an assessed claim for settlement."""
     actor = require_actor(actor)
     claim_id = _checked_id(claim_id, field="claim_id")
-    with store.transaction():
-        claim = _transition(store, claim_id, allowed=("assessed",), verb="approved")
-        store.connection.execute("UPDATE claims SET status = 'approved' WHERE id = ?", (claim_id,))
-        store.audit(
-            actor,
-            "claim.approve",
-            "claim",
-            claim_id,
+    return _run_transition(
+        store,
+        actor,
+        claim_id,
+        allowed=("assessed",),
+        verb="approved",
+        update=lambda claim: ("UPDATE claims SET status = 'approved' WHERE id = ?", (claim_id,)),
+        action="claim.approve",
+        detail=lambda claim: (
             f"rental {claim['rental_id']} asset {claim['asset_code']} "
-            f"assessed {claim['assessed_cents']}",
-        )
-        return _claim_row(store, claim_id)
+            f"assessed {claim['assessed_cents']}"
+        ),
+    )
 
 
 def reject_claim(store: Store, actor: str, claim_id: int, reason: str = "") -> dict[str, Any]:
@@ -183,31 +206,30 @@ def reject_claim(store: Store, actor: str, claim_id: int, reason: str = "") -> d
     actor = require_actor(actor)
     claim_id = _checked_id(claim_id, field="claim_id")
     reason = optional_text(reason, field="reason")
-    with store.transaction():
-        claim = _transition(store, claim_id, allowed=_ACTIVE_STATUSES, verb="rejected")
+
+    def update(claim: dict[str, Any]) -> tuple[str, tuple[Any, ...]]:
         note = str(claim["note"])
         if reason:
             note = f"{note} (rejected: {reason})" if note else f"rejected: {reason}"
-        store.connection.execute(
-            "UPDATE claims SET status = 'rejected', note = ? WHERE id = ?",
-            (note, claim_id),
-        )
-        store.audit(
-            actor,
-            "claim.reject",
-            "claim",
-            claim_id,
+        return "UPDATE claims SET status = 'rejected', note = ? WHERE id = ?", (note, claim_id)
+
+    return _run_transition(
+        store,
+        actor,
+        claim_id,
+        allowed=_ACTIVE_STATUSES,
+        verb="rejected",
+        update=update,
+        action="claim.reject",
+        detail=lambda claim: (
             f"rental {claim['rental_id']} asset {claim['asset_code']} "
-            f"claimed {claim['claimed_cents']}" + (f" reason {reason}" if reason else ""),
-        )
-        return _claim_row(store, claim_id)
+            f"claimed {claim['claimed_cents']}" + (f" reason {reason}" if reason else "")
+        ),
+    )
 
 
 def settle_claim(
-    store: Store,
-    actor: str,
-    claim_id: int,
-    settled_at: datetime | None = None,
+    store: Store, actor: str, claim_id: int, settled_at: datetime | None = None
 ) -> dict[str, Any]:
     """Settle an approved claim, crediting the rental with the recovery.
 
@@ -225,14 +247,14 @@ def settle_claim(
         not isinstance(settled_at, datetime) or settled_at.tzinfo is None
     ):
         raise ValidationError(
-            "settled_at must be an aware datetime with an explicit offset",
-            code="bad_time",
+            "settled_at must be an aware datetime with an explicit offset", code="bad_time"
         )
     if settled_at is not None and settled_at.microsecond:
         # Stored instants have second precision; truncating would move
         # the settlement silently, so fractional seconds are refused.
         raise ValidationError("settled_at must not carry fractional seconds", code="bad_time")
     settled = settled_at if settled_at is not None else utc_now()
+    refuse_future_money_event(store, settled, event="settlement")
     with store.transaction():
         claim = _transition(store, claim_id, allowed=("approved",), verb="settled")
         assessed_cents = int(claim["assessed_cents"] or 0)
@@ -244,6 +266,7 @@ def settle_claim(
                 "damage",
                 -assessed_cents,
                 f"claim {claim_id} insurer settlement",
+                event_at=settled,
             )
         store.connection.execute(
             "UPDATE claims SET status = 'settled', settled_at = ? WHERE id = ?",

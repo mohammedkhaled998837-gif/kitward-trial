@@ -138,10 +138,7 @@ def price_preview(
         )
 
     card_quote = pricing.quote_window(
-        starts_at,
-        ends_at,
-        card_daily_rates,
-        [int(asset["deposit_cents"]) for asset in selected],
+        starts_at, ends_at, card_daily_rates, [int(asset["deposit_cents"]) for asset in selected]
     )
     standard_rental = ledger.require_storable_cents(
         standard["rental_cents"], field="standard_rental_cents"

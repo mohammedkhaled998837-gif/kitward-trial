@@ -16,10 +16,9 @@ from datetime import datetime
 from typing import Any
 
 from kitward.asset_report_support import asset_row
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
-from kitward.store import Store
+from kitward.errors import ConflictError, StateError, ValidationError
+from kitward.store import Store, coded_row
 from kitward.timeparse import format_instant, require_window
-from kitward.validation import require_code
 
 # Statuses that hold the asset for a window and therefore block new windows.
 BLOCKING_BOOKINGS = ("confirmed", "fulfilled")
@@ -31,12 +30,43 @@ def asset_by_code(store: Store, asset_code: str) -> dict[str, Any]:
     return asset_row(store, asset_code, "SELECT * FROM assets WHERE code = ?")
 
 
+def list_asset_windows(
+    store: Store,
+    asset_code: str | None,
+    status: str | None,
+    *,
+    statuses: tuple[str, ...],
+    query: str,
+) -> list[dict[str, Any]]:
+    """Asset windows earliest first, optionally filtered by asset/status."""
+    asset_id = asset_by_code(store, asset_code)["id"] if asset_code is not None else None
+    if status is not None and status not in statuses:
+        # Hand-checked so an absurd value is never rendered into the error.
+        raise ValidationError(f"status must be one of {', '.join(statuses)}", code="bad_choice")
+    return store.fetch_all(query, (asset_id, asset_id, status, status))
+
+
 def depot_by_code(store: Store, depot_code: str, *, field: str) -> dict[str, Any]:
-    code = require_code(depot_code, field=field)
-    depot = store.fetch_one("SELECT * FROM depots WHERE code = ?", (code,))
-    if depot is None:
-        raise NotFoundError(f"no depot with code {code!r}", code="depot_not_found")
-    return depot
+    return coded_row(store, "depots", depot_code, field=field, noun="depot")
+
+
+def filtered_asset_window_rows(
+    store: Store,
+    asset_code: str | None,
+    status: str | None,
+    statuses: tuple[str, ...],
+    sql: str,
+) -> list[dict[str, Any]]:
+    """Window rows for one asset/status filter, earliest first.
+
+    The status is hand-checked so an absurd value is never rendered
+    into the error; ``sql`` carries the caller's own joins and the
+    shared ``(? IS NULL OR ...)`` asset/status filter shape.
+    """
+    asset_id = asset_by_code(store, asset_code)["id"] if asset_code is not None else None
+    if status is not None and status not in statuses:
+        raise ValidationError(f"status must be one of {', '.join(statuses)}", code="bad_choice")
+    return store.fetch_all(sql, (asset_id, asset_id, status, status))
 
 
 def require_serviceable(asset: dict[str, Any], action: str) -> None:

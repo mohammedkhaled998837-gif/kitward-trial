@@ -79,6 +79,8 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.trend_support import TrendCall, report_rows, trend_report
+from kitward.trend_support import report_entry as _report_entry
 from kitward.validation import require_code
 
 __all__ = [
@@ -93,14 +95,8 @@ _moment = moment
 _two_decimals = two_decimals
 
 
-def category_profitability_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    life_years: int = 10,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("life_years", "limit")
+def category_profitability_report(call: TrendCall) -> dict[str, Any]:
     """Ranked category profitability for the window. Read-only.
 
     ``limit`` caps the ranked category list only; totals cover every
@@ -108,9 +104,10 @@ def category_profitability_report(
     offset-less tzinfo, reversed/empty windows and windows over
     3,660 days are refused.
     """
-    life = _checked(life_years, field="life_years", low=1, high=_MAX_LIFE_YEARS)
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    life = _checked(call.life_years, field="life_years", low=1, high=_MAX_LIFE_YEARS)
     checked_limit = (
-        None if limit is None else _checked(limit, field="limit", low=1, high=_MAX_LIMIT)
+        None if call.limit is None else _checked(call.limit, field="limit", low=1, high=_MAX_LIMIT)
     )
     start, end = _moment(starts_at, field="starts_at"), _moment(ends_at, field="ends_at")
     require_window(start, end)
@@ -180,26 +177,28 @@ def category_profitability(
     """
     code = require_code(category_code, field="category_code")
     report = category_profitability_report(store, starts_at, ends_at, life_years=life_years)
-    for row in report["categories"]:
-        if row["category_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "life_years": report["life_years"],
-                "fleet_profit_cents": report["totals"]["profit_cents"],
-                "fleet_margin_percent": report["totals"]["margin_percent"],
-                **row,
-            }
-    raise NotFoundError(f"no category with code {code!r}", code="category_not_found")
+    return _report_entry(
+        report,
+        "categories",
+        "category_code",
+        code,
+        (
+            "starts_at",
+            "ends_at",
+            "life_years",
+            ("fleet_profit_cents", ("totals", "profit_cents")),
+            ("fleet_margin_percent", ("totals", "margin_percent")),
+        ),
+        missing=NotFoundError(f"no category with code {code!r}", code="category_not_found"),
+    )
 
 
 def category_profitability_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report to one row per category, refusing mappings
     that did not come from :func:`category_profitability_report`."""
-    rows = report.get("categories") if isinstance(report, Mapping) else None
-    if not isinstance(rows, list) or not all(
-        isinstance(row, Mapping) and "category_code" in row and "profit_cents" in row
-        for row in rows
-    ):
-        raise ValidationError("report is not category profitability", code="bad_report")
-    return [dict(row) for row in rows]
+    return report_rows(
+        report,
+        "categories",
+        "report is not category profitability",
+        ("category_code", "profit_cents"),
+    )

@@ -34,7 +34,7 @@ cap; ``limit`` caps the ranked list only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Mapping
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
@@ -47,13 +47,11 @@ from kitward.asset_damage_trend_cohort import split as _split
 from kitward.asset_damage_trend_reading import DIRECTIONS
 from kitward.asset_damage_trend_reading import reasons as _reasons
 from kitward.asset_damage_trend_reading import trend as _trend
-from kitward.category_demand_trend import (
-    _moment,
-    _month_segments,
-    _percent,
-)
-from kitward.store import Store
+from kitward.category_demand_trend import _month_segments, _percent
 from kitward.timeparse import require_window
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import finish_rate_report as _finish
 from kitward.trend_support import month_customers as _month_customers
 from kitward.trend_support import month_ints as _month_ints
@@ -67,8 +65,6 @@ from kitward.trend_support import rate_flat_rows_fn as _flat_rows_fn
 from kitward.trend_support import rate_month_head as _month_head
 from kitward.trend_support import rate_scaffold_fn as _scaffold_fn
 from kitward.trend_support import rate_totals_tail as _totals_tail
-
-Instant = datetime | str
 
 __all__ = [
     "DIRECTIONS",
@@ -96,23 +92,18 @@ _scaffold = _scaffold_fn(
 )
 
 
-def asset_damage_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_damage_trend_report(call: TrendCall) -> dict[str, Any]:
     """Damage trend per asset; read-only, zero-filled, ranked by damaged."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     scope, assets, cohort, fleet_months, fleet_trend, open_damage = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit
     )
     segments, labels = scope.segments, scope.labels
     fleet_net = _total(fleet_months, "net_cents")
 
-    def build(asset: dict[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
+    def build(asset: Mapping[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
         trend = _trend(months, labels)
         damaged = int(trend["damaged"])
         net = _total(months, "net_cents")
@@ -141,8 +132,7 @@ def asset_damage_trend_report(
                     int(months[pos]["damaged"]), int(months[pos]["returns"])
                 ),
                 **_month_ints(
-                    months[pos],
-                    "charges gross_cents credits_cents net_cents max_net_cents severe",
+                    months[pos], "charges gross_cents credits_cents net_cents max_net_cents severe"
                 ),
                 "customers": len(months[pos]["customers"]),
             }
@@ -153,7 +143,7 @@ def asset_damage_trend_report(
     entries = _rate_entries(
         assets,
         cohort,
-        segments,
+        [{} for _ in segments],  # rate_entries reads only the count
         _blank_month,
         build,
         _reasons,
@@ -193,13 +183,7 @@ def asset_damage_trend_report(
                 ),
             ),
             **_totals_tail(
-                scope,
-                assets,
-                entries,
-                fleet_trend,
-                extremes,
-                "damaged",
-                "assets_with_damage",
+                scope, assets, entries, fleet_trend, extremes, "damaged", "assets_with_damage"
             ),
         },
         severe_net_cents=_SEVERE_NET_CENTS,

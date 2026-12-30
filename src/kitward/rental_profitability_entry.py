@@ -16,13 +16,9 @@ from typing import Any
 from kitward.rental_profitability_cohort import CHARGE_KINDS
 from kitward.timeparse import parse_instant
 from kitward.trend_support import percent as percent
-from kitward.trend_support import rounded
+from kitward.trend_support import rounded as two_decimals
 
-__all__ = [
-    "percent",
-    "rental_entry",
-    "two_decimals",
-]
+__all__ = ["percent", "rental_entry", "two_decimals"]
 
 
 def _round_half_up(value: Fraction) -> int:
@@ -30,9 +26,6 @@ def _round_half_up(value: Fraction) -> int:
     if value < 0:
         return -_round_half_up(-value)
     return (value.numerator * 2 + value.denominator) // (2 * value.denominator)
-
-
-two_decimals = rounded
 
 
 def rental_entry(

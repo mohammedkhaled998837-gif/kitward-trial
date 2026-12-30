@@ -22,10 +22,9 @@ no lines is ``unattributed``. Percentages/means are half-up 2dp,
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
-from kitward.booking_cancellation_cohort import DAY as _DAY
+from kitward.asset_report_support import DAY_SECONDS as _DAY
 from kitward.booking_cancellation_cohort import LEAD_BUCKETS as _LEAD_BUCKETS
 from kitward.booking_cancellation_cohort import NOTICE_BUCKETS as _NOTICE_BUCKETS
 from kitward.booking_cancellation_cohort import bucket_name as _bucket_name
@@ -45,22 +44,14 @@ from kitward.errors import ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import known_code as _known_code
 from kitward.validation import require_code
 
-Instant = datetime | str
 
-
-def cancellation_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def cancellation_report(call: TrendCall) -> dict[str, Any]:
     """Read-only cancellation analytics for bookings created in window.
 
     Filters narrow the cohort: ``customer_code`` to one customer,
@@ -70,11 +61,12 @@ def cancellation_report(
     grouping always cover the whole filtered cohort. Unknown filter
     codes are typed not-found errors, never an empty report.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _ordered_window(starts_at, ends_at, _moment)
-    checked_limit = _checked_limit(limit)
-    customer = _known_code(store, "customers", customer_code, field="customer")
-    depot = _known_code(store, "depots", depot_code, field="depot")
-    category = _known_code(store, "categories", category_code, field="category")
+    checked_limit = _checked_limit(call.limit)
+    customer = _known_code(store, "customers", call.customer_code, field="customer")
+    depot = _known_code(store, "depots", call.depot_code, field="depot")
+    category = _known_code(store, "categories", call.category_code, field="category")
 
     entries = _cohort(store, start, end)
     wanted_by_key = dict(customer_code=customer, depot_code=depot, category_code=category)

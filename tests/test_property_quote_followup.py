@@ -6,12 +6,20 @@ import json
 import random
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import BrokenTz, OffsetlessTz, WideTz, at, audit_count, confirm_ok, raises_code
+from conftest import (
+    BrokenTz,
+    OffsetlessTz,
+    WideTz,
+    at,
+    audit_count,
+    confirm_ok,
+    raises_code,
+    unchanged,
+)
 from conftest import run_cli_json, seed_cli, seed_fleet, set_asset_status, stamp
 from kitward import bookings, quote_followup
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
@@ -278,11 +286,10 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
         (VE, "duplicate_asset", {"assets": ["NOPE", "NOPE"]}),
         (NF, "asset_not_found", {"assets": ["GEN-1", "NOPE", "SAW-1"]}),
         (SE, "asset_unavailable", {"assets": ["SAW-1", "NOPE"]})]
-    before = audit_count(store)
-    for error, code, over in cases:
-        with raises_code(error, code):
-            record(**over)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for error, code, over in cases:
+            with raises_code(error, code):
+                record(**over)
     # Exact boundaries admitted; offset text normalised; maintenance quotable.
     got = quote_followup.record_quote_sent(store, "a" * 120, " CUST-BAD ",
         ("DRILL-1", "GEN-1"), ("2026-02-09T11:00:00+02:00", "2026-02-09T09:00:01Z"),
@@ -323,11 +330,10 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
         (VE, "bad_time", (ACTOR, quote["id"], "x", "junk")),
         (NF, "quote_not_found", (ACTOR, 999999, "x", at())),
         (VE, "bad_time", (ACTOR, quote["id"], "x", at(seconds=-1)))]
-    before = audit_count(store)
-    for error, code, args in mark_cases:
-        with raises_code(error, code):
-            quote_followup.mark_quote_lost(store, args[0], args[1], args[2], at=args[3])
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for error, code, args in mark_cases:
+            with raises_code(error, code):
+                quote_followup.mark_quote_lost(store, args[0], args[1], args[2], at=args[3])
 def insert_marker(store: Store, action: str, detail: Any, entity_id: int = 1) -> int:
     text = detail if isinstance(detail, str) else json.dumps(detail)
     with store.transaction() as conn:
@@ -456,8 +462,7 @@ def test_matching_greedy_and_current_register(store: Store) -> None:
     with raises_code(StateError, "customer_blocked"):
         bookings.confirm_reservation(store, ACTOR, draft["id"])
     assert by_id(at(days=1))[blocked["id"]]["status"] == "open"
-def test_cli_quote_followup_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_quote_followup_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     sent, start, end = now - timedelta(hours=25), now + timedelta(days=10), now + timedelta(days=12)

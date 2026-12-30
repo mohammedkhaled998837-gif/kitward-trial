@@ -28,10 +28,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from kitward import markers
 from kitward.blocks import asset_by_code, require_serviceable
 from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.maintenance import schedule_maintenance
-from kitward.markers import stored_moment
 from kitward.service_plans_support import checked_plan_id as _checked_plan_id
 from kitward.service_plans_support import due_entry as _due_entry
 from kitward.service_plans_support import open_covering_order as _open_covering_order
@@ -49,14 +49,14 @@ SERVICE_WINDOW = timedelta(days=1)
 def _checked_instant(value: datetime | None, *, field: str) -> datetime:
     if value is None:
         return utc_now()
-    if not isinstance(value, datetime):
-        # Text is not accepted here, and the value is never rendered:
-        # an absurd magnitude must refuse typed, not crash on formatting.
-        raise ValidationError(f"{field} must be a timezone-aware datetime", code="bad_time")
-    # stored_moment refuses offset-less/broken/wide tzinfo, fractional
-    # seconds and unrepresentable instants typed, instead of reading an
-    # offset-less wall time as local or crashing raw.
-    return stored_moment(value, field=field)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        type_message=f"{field} must be a timezone-aware datetime",
+        allow_text=False,
+    )
+    assert result is not None  # a required instant never defaults
+    return result
 
 
 def create_plan(

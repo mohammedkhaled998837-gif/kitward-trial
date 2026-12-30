@@ -4,19 +4,21 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from conftest import at, confirm_ok, raises_code, seed_fleet, set_asset_status
+from conftest import (
+    at,
+    audit_count,
+    confirm_ok,
+    raises_code,
+    seed_fleet,
+    set_asset_status,
+    unchanged,
+)
 from kitward import bookings, quote_followup
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
 ACTOR = "tester"
 WINDOW = (at(days=7), at(days=9))
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def send(
@@ -91,40 +93,35 @@ def test_sent_quote_without_entered_validity_reads_not_set(store: Store) -> None
 def test_record_refusals_write_nothing(store: Store) -> None:
     seed_fleet(store)
     set_asset_status(store, "SAW-1", "retired")
-    before = audit_count(store)
-    cases = [
-        (NotFoundError, "not_found", lambda: send(store, customer="NOPE")),
-        (NotFoundError, "asset_not_found", lambda: send(store, assets=["NOPE"])),
-        (StateError, "asset_unavailable", lambda: send(store, assets=["SAW-1"])),
-        (ValidationError, "duplicate_asset", lambda: send(store, assets=["GEN-1", "GEN-1"])),
-        (ValidationError, "bad_code", lambda: send(store, assets="GEN-1")),  # type: ignore[arg-type]
-        (ValidationError, "empty_selection", lambda: send(store, assets=[])),
-        (
-            ValidationError,
-            "bad_window",
-            lambda: send(store, window=(at(days=9), at(days=7))),
-        ),
-        (
-            ValidationError,
-            "bad_time",
-            lambda: send(store, window=(at(days=7) + timedelta(microseconds=1), at(days=9))),
-        ),
-        (ValidationError, "bad_money", lambda: send(store, total=-1)),
-        (ValidationError, "bad_money", lambda: send(store, total=10**30)),
-        (ValidationError, "bad_money", lambda: send(store, total=True)),  # type: ignore[arg-type]
-        (ValidationError, "bad_time", lambda: send(store, sent_at=at(days=7))),
-        (
-            ValidationError,
-            "blank",
-            lambda: quote_followup.record_quote_sent(
-                store, " ", "CUST-1", ["GEN-1"], WINDOW, 20000, sent_at=at()
+    with unchanged(store, audit_count):
+        cases = [
+            (NotFoundError, "not_found", lambda: send(store, customer="NOPE")),
+            (NotFoundError, "asset_not_found", lambda: send(store, assets=["NOPE"])),
+            (StateError, "asset_unavailable", lambda: send(store, assets=["SAW-1"])),
+            (ValidationError, "duplicate_asset", lambda: send(store, assets=["GEN-1", "GEN-1"])),
+            (ValidationError, "bad_code", lambda: send(store, assets="GEN-1")),  # type: ignore[arg-type]
+            (ValidationError, "empty_selection", lambda: send(store, assets=[])),
+            (ValidationError, "bad_window", lambda: send(store, window=(at(days=9), at(days=7)))),
+            (
+                ValidationError,
+                "bad_time",
+                lambda: send(store, window=(at(days=7) + timedelta(microseconds=1), at(days=9))),
             ),
-        ),
-    ]
-    for error, code, attempt in cases:
-        with raises_code(error, code):
-            attempt()
-    assert audit_count(store) == before
+            (ValidationError, "bad_money", lambda: send(store, total=-1)),
+            (ValidationError, "bad_money", lambda: send(store, total=10**30)),
+            (ValidationError, "bad_money", lambda: send(store, total=True)),  # type: ignore[arg-type]
+            (ValidationError, "bad_time", lambda: send(store, sent_at=at(days=7))),
+            (
+                ValidationError,
+                "blank",
+                lambda: quote_followup.record_quote_sent(
+                    store, " ", "CUST-1", ["GEN-1"], WINDOW, 20000, sent_at=at()
+                ),
+            ),
+        ]
+        for error, code, attempt in cases:
+            with raises_code(error, code):
+                attempt()
 
 
 def test_conversion_on_confirm_and_survives_cancel(store: Store) -> None:
@@ -246,16 +243,15 @@ def test_followup_list_exact_order_ages_and_exclusions(store: Store) -> None:
 def test_mark_lost_terminal_and_refusals(store: Store) -> None:
     seed_fleet(store)
     quote = send(store)
-    before = audit_count(store)
-    with raises_code(ValidationError, "bad_int"):
-        quote_followup.mark_quote_lost(store, ACTOR, 10**30, "x")
-    with raises_code(NotFoundError, "quote_not_found"):
-        quote_followup.mark_quote_lost(store, ACTOR, 999999, "x")
-    with raises_code(ValidationError, "blank"):
-        quote_followup.mark_quote_lost(store, ACTOR, quote["id"], "  ")
-    with raises_code(ValidationError, "bad_time"):
-        quote_followup.mark_quote_lost(store, ACTOR, quote["id"], "x", at=at(hours=-1))
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        with raises_code(ValidationError, "bad_int"):
+            quote_followup.mark_quote_lost(store, ACTOR, 10**30, "x")
+        with raises_code(NotFoundError, "quote_not_found"):
+            quote_followup.mark_quote_lost(store, ACTOR, 999999, "x")
+        with raises_code(ValidationError, "blank"):
+            quote_followup.mark_quote_lost(store, ACTOR, quote["id"], "  ")
+        with raises_code(ValidationError, "bad_time"):
+            quote_followup.mark_quote_lost(store, ACTOR, quote["id"], "x", at=at(hours=-1))
 
     lost = quote_followup.mark_quote_lost(
         store, ACTOR, quote["id"], "price too high", at=at(days=1)
@@ -317,11 +313,10 @@ def test_empty_log_and_read_only_proof(store: Store) -> None:
     assert summary["quote_count"] == 0
     assert summary["conversion_rate_percent"] is None
     send(store)
-    before = audit_count(store)
-    quote_followup.list_quotes(store, as_of=at(days=1))
-    quote_followup.followup_list(store, as_of=at(days=1, hours=12))
-    quote_followup.conversion_summary(store, as_of=at(days=1))
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        quote_followup.list_quotes(store, as_of=at(days=1))
+        quote_followup.followup_list(store, as_of=at(days=1, hours=12))
+        quote_followup.conversion_summary(store, as_of=at(days=1))
 
 
 def test_corrupt_marker_counted_and_refused(store: Store) -> None:

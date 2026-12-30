@@ -33,10 +33,10 @@ import pytest
 from conftest import (
     audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_charge,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_payment,
     insert_reservation,
@@ -70,10 +70,8 @@ DAY = 86_400
 
 
 def seed_world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     acme = insert_customer(store, "ACME")
     beta = insert_customer(store, "BETA")
     insert_customer(store, "GAMMA")

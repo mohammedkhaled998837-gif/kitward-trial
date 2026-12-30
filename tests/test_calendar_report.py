@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import pytest
-
-from conftest import at, insert_asset, insert_depot, seed_fleet, stamp
+from conftest import assert_refusals, at, insert_asset, insert_depot, seed_fleet, stamp
 from kitward.calendar_report import asset_calendar, depot_occupancy, fleet_calendar
 from kitward.errors import KitwardError
 from kitward.store import Store
@@ -114,11 +112,7 @@ def test_asset_calendar_merges_clips_and_leaves_exact_free_gap(store: Store) -> 
         },
     ]
     assert result["free"] == [
-        {
-            "starts_at": "2026-02-04T09:00:00Z",
-            "ends_at": "2026-02-05T09:00:00Z",
-            "seconds": 86400,
-        }
+        {"starts_at": "2026-02-04T09:00:00Z", "ends_at": "2026-02-05T09:00:00Z", "seconds": 86400}
     ]
     assert result["busy_seconds"] == 3 * 86400
     assert result["free_seconds"] == 86400
@@ -127,9 +121,7 @@ def test_asset_calendar_merges_clips_and_leaves_exact_free_gap(store: Store) -> 
     assert result["free_block_count"] == 1
 
 
-def test_asset_calendar_ignores_non_holding_statuses_and_edge_touches(
-    store: Store,
-) -> None:
+def test_asset_calendar_ignores_non_holding_statuses_and_edge_touches(store: Store) -> None:
     seed_fleet(store)
     # None of these hold the asset: draft, cancelled and expired
     # reservations, done and cancelled maintenance, a received transfer.
@@ -189,21 +181,14 @@ def test_asset_calendar_accepts_offset_text_instants(store: Store) -> None:
 
 def test_calendar_rejects_unknown_codes_and_bad_windows(store: Store) -> None:
     seed_fleet(store)
-    with pytest.raises(KitwardError) as caught:
-        asset_calendar(store, "NOPE-1", at(0), at(1))
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(KitwardError) as caught:
-        depot_occupancy(store, "EAST", at(0), at(1))
-    assert caught.value.code == "depot_not_found"
-    with pytest.raises(KitwardError) as caught:
-        asset_calendar(store, "GEN-1", at(1), at(1))
-    assert caught.value.code == "bad_window"
-    with pytest.raises(KitwardError) as caught:
-        fleet_calendar(store, "2026-02-02T09:00:00", at(1))
-    assert caught.value.code == "bad_time"
-    with pytest.raises(KitwardError) as caught:
-        asset_calendar(store, "GEN-1", datetime(2026, 2, 2, 9, 0), at(1))
-    assert caught.value.code == "bad_time"
+    assert_refusals(
+        KitwardError,
+        ("asset_not_found", lambda: asset_calendar(store, "NOPE-1", at(0), at(1))),
+        ("depot_not_found", lambda: depot_occupancy(store, "EAST", at(0), at(1))),
+        ("bad_window", lambda: asset_calendar(store, "GEN-1", at(1), at(1))),
+        ("bad_time", lambda: fleet_calendar(store, "2026-02-02T09:00:00", at(1))),
+        ("bad_time", lambda: asset_calendar(store, "GEN-1", datetime(2026, 2, 2, 9, 0), at(1))),
+    )
 
 
 def seed_occupancy(store: Store) -> None:

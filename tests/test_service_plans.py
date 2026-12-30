@@ -7,7 +7,15 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import at, audit_actions, insert_asset, insert_category, insert_depot
+from conftest import (
+    assert_validation_refusals,
+    at,
+    audit_actions,
+    insert_asset,
+    insert_category,
+    insert_depot,
+    raises_code,
+)
 from kitward import service_plans
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.maintenance import cancel_maintenance, list_maintenance, schedule_maintenance
@@ -90,28 +98,22 @@ def test_create_plan_records_past_service_but_meter_counts_from_now(
 
 
 def test_create_plan_refusals(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         create_plan(store, actor, "NOPE", "oil change", 90)
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_retired"):
         create_plan(store, actor, "OLD-1", "oil change", 90)
-    assert caught.value.code == "asset_retired"
     for interval in (0, -1, True):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             create_plan(store, actor, "GEN-1", "oil change", interval)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_int"
     with pytest.raises(ValidationError):
         create_plan(store, actor, "GEN-1", "oil change", 90, interval_meter=0)
-    with pytest.raises(ValidationError) as caught:
-        create_plan(store, actor, "GEN-1", "  ", 90)
-    assert caught.value.code == "blank"
-    with pytest.raises(ValidationError) as caught:
-        create_plan(store, " ", "GEN-1", "oil change", 90)
-    assert caught.value.code == "blank"
+    assert_validation_refusals(
+        ("blank", lambda: create_plan(store, actor, "GEN-1", "  ", 90)),
+        ("blank", lambda: create_plan(store, " ", "GEN-1", "oil change", 90)),
+    )
     naive = datetime(2026, 1, 1, 9, 0)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         create_plan(store, actor, "GEN-1", "oil change", 90, last_done_at=naive)
-    assert caught.value.code == "bad_time"
     assert list_plans(store, active_only=False) == []
 
 
@@ -120,9 +122,8 @@ def test_duplicate_active_name_refused_until_deactivated(
 ) -> None:
     first = create_plan(store, actor, "GEN-1", "oil change", 90)
     create_plan(store, actor, "EXC-1", "oil change", 90)  # same name, other asset: fine
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "duplicate_plan"):
         create_plan(store, actor, "GEN-1", "oil change", 30)
-    assert caught.value.code == "duplicate_plan"
     deactivate_plan(store, actor, int(first["id"]))
     replacement = create_plan(store, actor, "GEN-1", "oil change", 30)
     assert replacement["interval_days"] == 30
@@ -147,9 +148,8 @@ def test_list_and_deactivate(store: Store, actor: str, yard: dict[str, int]) -> 
     ]
     assert [plan["id"] for plan in list_plans(store)] == [filters["id"], 3]
     assert len(list_plans(store, active_only=False)) == 3
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "service_plan_not_found"):
         deactivate_plan(store, actor, 999)
-    assert caught.value.code == "service_plan_not_found"
 
 
 def test_due_by_time_boundary_and_overdue_days(
@@ -197,9 +197,8 @@ def test_due_by_both_and_inactive_never_due(store: Store, actor: str, yard: dict
 
 
 def test_due_plans_rejects_naive_as_of(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         due_plans(store, datetime(2026, 2, 2, 9, 0))
-    assert caught.value.code == "bad_time"
 
 
 def test_generate_creates_order_resets_clock_and_is_idempotent(
@@ -328,12 +327,10 @@ def test_generate_leaves_not_due_plans_alone(
     assert result["generated"] == []
     assert result["skipped"] == []
     assert get_plan(store, int(plan["id"]))["last_done_at"] == "2026-01-23T09:00:00Z"
-    with pytest.raises(ValidationError) as caught:
-        generate_due_orders(store, " ", at())
-    assert caught.value.code == "blank"
-    with pytest.raises(ValidationError) as caught:
-        generate_due_orders(store, actor, datetime(2026, 2, 2, 9, 0))
-    assert caught.value.code == "bad_time"
+    assert_validation_refusals(
+        ("blank", lambda: generate_due_orders(store, " ", at())),
+        ("bad_time", lambda: generate_due_orders(store, actor, datetime(2026, 2, 2, 9, 0))),
+    )
 
 
 def test_generate_defaults_as_of_to_now(
@@ -353,34 +350,25 @@ def test_generate_defaults_as_of_to_now(
 def test_create_plan_huge_meter_interval_is_typed(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         create_plan(store, actor, "GEN-1", "oil", 30, interval_meter=10**30)
-    assert caught.value.code == "bad_int"
     assert list_plans(store) == []
 
 
 def test_plan_id_huge_is_typed(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(ValidationError) as caught:
-        get_plan(store, 10**30)
-    assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
-        deactivate_plan(store, actor, 10**30)
-    assert caught.value.code == "bad_int"
+    assert_validation_refusals(
+        ("bad_int", lambda: get_plan(store, 10**30)),
+        ("bad_int", lambda: deactivate_plan(store, actor, 10**30)),
+    )
 
 
 def test_create_plan_fractional_last_done_refused(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         create_plan(
-            store,
-            actor,
-            "GEN-1",
-            "oil",
-            30,
-            last_done_at=at() + timedelta(microseconds=500_000),
+            store, actor, "GEN-1", "oil", 30, last_done_at=at() + timedelta(microseconds=500_000)
         )
-    assert caught.value.code == "bad_time"
     assert list_plans(store) == []
 
 
@@ -388,12 +376,7 @@ def test_due_plans_last_representable_day_no_overflow(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     create_plan(
-        store,
-        actor,
-        "GEN-1",
-        "oil",
-        30,
-        last_done_at=datetime(9999, 12, 20, tzinfo=timezone.utc),
+        store, actor, "GEN-1", "oil", 30, last_done_at=datetime(9999, 12, 20, tzinfo=timezone.utc)
     )
     assert due_plans(store, datetime(9999, 12, 31, tzinfo=timezone.utc)) == []
 
@@ -402,12 +385,7 @@ def test_generate_last_representable_day_skips_typed(
     store: Store, actor: str, yard: dict[str, int]
 ) -> None:
     create_plan(
-        store,
-        actor,
-        "GEN-1",
-        "oil",
-        30,
-        last_done_at=datetime(9999, 11, 1, tzinfo=timezone.utc),
+        store, actor, "GEN-1", "oil", 30, last_done_at=datetime(9999, 11, 1, tzinfo=timezone.utc)
     )
     result = generate_due_orders(store, actor, datetime(9999, 12, 31, 12, 0, tzinfo=timezone.utc))
     assert result["generated"] == []

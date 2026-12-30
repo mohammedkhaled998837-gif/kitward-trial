@@ -6,22 +6,16 @@ at the same position so command order and help are unchanged.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
-from functools import partial
 
-from kitward.cli_parser_support import Option, add_command, add_group, add_options
+from kitward.cli_parser_support import Option, SubParsers, add_options, register_helpers
 
 
 def register_booking(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _money: Callable[[str], int],
-    _instant: Callable[[str], datetime],
+    sub: SubParsers, *, _money: Callable[[str], int], _instant: Callable[[str], datetime]
 ) -> None:
-    group = partial(add_group, sub)
-    add = partial(add_command, instant=_instant, money=_money)
+    group, add = register_helpers(sub, money=_money, instant=_instant)
 
     # Pricing options shared by reservation create and quote, in order.
     pricing: tuple[Option, ...] = (
@@ -161,14 +155,7 @@ def register_booking(
         ("level-percent", "required-int"),
         ("refill-price-per-percent", "required-money"),
     )
-    add(
-        rental,
-        "fuel-in",
-        "@id:int",
-        "asset!",
-        ("level-percent", "required-int"),
-        "waive-reason=",
-    )
+    add(rental, "fuel-in", "@id:int", "asset!", ("level-percent", "required-int"), "waive-reason=")
     add(rental, "fuel-waive", "@id:int", "asset!", "reason!")
     add(rental, "fuel-list", "@id:int")
     add(rental, "show", "@id:int")
@@ -179,6 +166,7 @@ def register_booking(
         "@id:int",
         ("kind", "choices", ["rental", "late", "damage", "cleaning", "delivery", "other"]),
         ("amount", "required-money"),
+        "instant:at",
         "note=",
     )
     add(
@@ -189,6 +177,7 @@ def register_booking(
         ("kind", "choices", ["payment", "refund", "writeoff"], "payment"),
         ("rental", None),
         "method=",
+        "instant:at",
         "note=",
     )
     add(rental, "refund-deposit", "@id:int", ("amount", "required-money"), "method=")
@@ -245,13 +234,7 @@ def register_booking(
     )
     add(spare_part, "list", "flag:low")
     add(spare_part, "restock", "@code", ("quantity", "required-int"), ("unit-cost", "money", None))
-    add(
-        spare_part,
-        "issue",
-        ("order", "required-int"),
-        "part!",
-        ("quantity", "required-int"),
-    )
+    add(spare_part, "issue", ("order", "required-int"), "part!", ("quantity", "required-int"))
     add(spare_part, "issues", ("order", "required-int"))
 
     inspection = group("inspection", "asset inspections")

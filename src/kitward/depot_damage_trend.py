@@ -42,153 +42,105 @@ from typing import Any
 
 from kitward.asset_cancellation_trend import _total
 from kitward.asset_damage_trend import _SEVERE_NET_CENTS, DIRECTIONS, _trend
-from kitward.category_demand_trend import (
-    _checked_limit,
-    _percent,
-)
+from kitward.category_demand_trend import _percent
 from kitward.depot_damage_trend_cohort import blank as _blank
 from kitward.depot_damage_trend_cohort import cohort as _cohort
 from kitward.depot_damage_trend_cohort import open_damage as _open_damage
 from kitward.depot_damage_trend_entry import depot_entries as _depot_entries
-from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
-from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
-from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
-from kitward.scoped_trend_support import month_head as _month_head
+from kitward.depot_trend_report import depot_rate_report_fn, rate_totals_tail
 from kitward.scoped_trend_support import month_ints as _month_ints
-from kitward.scoped_trend_support import rate_window as _rate_window
-from kitward.scoped_trend_support import require_category_code as _require_category_code
-from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
-from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
-from kitward.timeparse import format_instant
-from kitward.validation import require_code
 
-__all__ = [
-    "Instant",
-    "depot_damage_trend",
-    "depot_damage_trend_report",
-    "depot_damage_trend_rows",
-]
+__all__ = ["Instant", "depot_damage_trend", "depot_damage_trend_report", "depot_damage_trend_rows"]
 
 Instant = datetime | str
 
 
-def depot_damage_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Damage trend per depot; read-only, zero-filled, ranked by damaged."""
-    starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
-    category = require_code(category_code, field="category_code") if category_code else None
-    _require_category_code(store, category)
-    cap = _checked_limit(limit)
-    cohort = _cohort(store, starts, ends, category, month_index)
-    open_damage = _open_damage(store, ends, category)
-    fleet_months = _cohort_fleet_months(
-        _blank,
-        cohort.values(),
-        segments,
-        union_keys=("customers", "assets"),
-        max_keys=("max_net_cents",),
+def _entries(
+    depots: Any,
+    shapes: Any,
+    cohort: Any,
+    extra: Any,
+    labels: Any,
+    fleet_trend: Any,
+    fleet_months: Any,
+    segments: Any,
+) -> list[dict[str, Any]]:
+    return _depot_entries(
+        shapes,
+        cohort,
+        extra,
+        labels,
+        int(fleet_trend["damaged"]),
+        _total(fleet_months, "net_cents"),
     )
-    fleet_trend = _trend(fleet_months, labels)
-    fleet_net = _total(fleet_months, "net_cents")
-    depots = _depot_register(store, "fleet")
-    shapes: list[dict[str, Any]] = [
-        dict(
-            **_depot_entry_head(depot),
-            fleet_assets=int(depot["fleet_assets"]),
-            rentable_assets=int(depot["rentable_assets"]),
-        )
-        for depot in depots
-    ]
-    if "unattributed" in cohort or "unattributed" in open_damage:
-        shapes.append(
-            dict(
-                depot_code="unattributed",
-                name="Unattributed",
-                active=True,
-                fleet_assets=0,
-                rentable_assets=0,
-            )
-        )
-    entries = _depot_entries(
-        shapes, cohort, open_damage, labels, int(fleet_trend["damaged"]), fleet_net
+
+
+def _month(_pos: int, fleet: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        **_month_ints(fleet, ("returns", "damaged")),
+        damage_rate_percent=_percent(int(fleet["damaged"]), int(fleet["returns"])),
+        **_month_ints(fleet, ("gross_cents", "credits_cents", "net_cents")),
     )
-    fastest, worst = _finish_exact(
-        entries,
-        slope_key="_exact_slope",
-        rate_key="_exact_rate",
-        event_key="damaged",
-        eligible=lambda e: e["depot_code"] != "unattributed",
-    )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
-    complete = _complete_flags(segments)
+
+
+def _totals(ctx: dict[str, Any]) -> dict[str, Any]:
+    entries, cohort, fleet_trend = ctx["entries"], ctx["cohort"], ctx["fleet_trend"]
+    worst = ctx["worst"]
     return {
-        "starts_at": format_instant(starts),
-        "ends_at": format_instant(ends),
-        "category_code": category,
-        "severe_net_cents": _SEVERE_NET_CENTS,
-        "months": [
-            {
-                **_month_head(year, month, labels, exposure, pos, complete[pos]),
-                **_month_ints(fleet_months[pos], ("returns", "damaged")),
-                "damage_rate_percent": _percent(
-                    int(fleet_months[pos]["damaged"]), int(fleet_months[pos]["returns"])
-                ),
-                **_month_ints(fleet_months[pos], ("gross_cents", "credits_cents", "net_cents")),
-            }
-            for pos, (year, month, _) in enumerate(segments)
-        ],
-        "depots": _select_entries(entries, code_key="depot_code", wanted=None, limit=cap)[0],
-        "totals": {
-            "returns": fleet_trend["returns"],
-            "damaged": fleet_trend["damaged"],
-            "clean": fleet_trend["clean"],
-            "damage_rate_percent": fleet_trend["damage_rate_percent"],
-            "charges": _total(entries, "charges"),
-            "gross_cents": _total(entries, "gross_cents"),
-            "credits_cents": _total(entries, "credits_cents"),
-            "net_cents": _total(entries, "net_cents"),
-            "severe": _total(entries, "severe"),
-            "open_damaged": _total(entries, "open_damaged"),
-            "open_net_cents": _total(entries, "open_net_cents"),
-            "months_touched": len(segments),
-            "complete_months": sum(complete),
-            "depots": len(depots),
-            "active_depots": sum(1 for depot in depots if depot["active"]),
-            "depots_with_damage": sum(
+        "returns": fleet_trend["returns"],
+        "damaged": fleet_trend["damaged"],
+        "clean": fleet_trend["clean"],
+        "damage_rate_percent": fleet_trend["damage_rate_percent"],
+        "charges": _total(entries, "charges"),
+        "gross_cents": _total(entries, "gross_cents"),
+        "credits_cents": _total(entries, "credits_cents"),
+        "net_cents": _total(entries, "net_cents"),
+        "severe": _total(entries, "severe"),
+        "open_damaged": _total(entries, "open_damaged"),
+        "open_net_cents": _total(entries, "open_net_cents"),
+        **rate_totals_tail(
+            ctx,
+            with_key="depots_with_damage",
+            with_count=sum(
                 1 for e in entries if int(e["damaged"]) > 0 and e["depot_code"] != "unattributed"
             ),
-            "unattributed_returns": (
+            unattributed_key="unattributed_returns",
+            unattributed_value=(
                 _total(cohort["unattributed"], "returns") if "unattributed" in cohort else 0
             ),
-            "fleet_direction": fleet_trend["direction"],
-            "fleet_slope_points_per_month": fleet_trend["slope_points_per_month"],
-            "direction_counts": direction_counts,
-            "fastest_worsening_depot": str(fastest["depot_code"]) if fastest else None,
-            "highest_rate_depot": str(worst["depot_code"]) if worst else None,
-        },
+            slope_name="fleet_slope_points_per_month",
+            highest_name="highest_rate_depot",
+            highest_value=str(worst["depot_code"]) if worst else None,
+        ),
     }
 
 
-depot_damage_trend = _rate_single_fn(
-    depot_damage_trend_report, {"fleet_damaged": "damaged"}, head=("category_code",), pick=True
-)
-
-
-depot_damage_trend_rows = _scoped_rows_fn(
-    "depot",
-    "report is not a depot damage trend report",
-    (
+depot_damage_trend_report, depot_damage_trend, depot_damage_trend_rows = depot_rate_report_fn(
+    name="depot_damage_trend_report",
+    doc="Damage trend per depot; read-only, zero-filled, ranked by damaged.",
+    blank=_blank,
+    cohort_fn=_cohort,
+    extra_fn=_open_damage,
+    fleet_kwargs=dict(union_keys=("customers", "assets"), max_keys=("max_net_cents",)),
+    trend_fn=_trend,
+    entries_fn=lambda depots, shapes, cohort, extra, labels, fleet_trend, fleet_months, segments: (
+        _depot_entries(
+            shapes,
+            cohort,
+            extra,
+            labels,
+            int(fleet_trend["damaged"]),
+            _total(fleet_months, "net_cents"),
+        )
+    ),
+    event_key="damaged",
+    directions=DIRECTIONS,
+    head_extra={"severe_net_cents": _SEVERE_NET_CENTS},
+    month_fn=_month,
+    totals_fn=_totals,
+    single_map={"fleet_damaged": "damaged"},
+    rows_message="report is not a depot damage trend report",
+    rows_keys=(
         "label",
         "returns",
         "damaged",

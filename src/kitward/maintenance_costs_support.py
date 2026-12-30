@@ -11,10 +11,9 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant, parse_instant
 from kitward.trend_support import percent as percent
-
-Instant = datetime | str
 
 # Default span within which a same-kind failure counts as a repeat.
 DEFAULT_REPEAT_WINDOW_DAYS = 90

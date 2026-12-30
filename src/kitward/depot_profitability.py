@@ -38,7 +38,7 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
-from kitward.depot_profitability_data import DAY as _DAY
+from kitward.asset_report_support import DAY_SECONDS as _DAY
 from kitward.depot_profitability_data import UNATTRIBUTED as _UNATTRIBUTED
 from kitward.depot_profitability_data import Instant
 from kitward.depot_profitability_data import band as _band
@@ -48,11 +48,11 @@ from kitward.depot_profitability_data import margin as _margin
 from kitward.depot_profitability_data import moment as _moment
 from kitward.depot_profitability_data import percent as _percent
 from kitward.depot_profitability_data import window_rows as _window_rows
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, depot_single_fn, trend_report
 from kitward.trend_support import rounded as _two_decimals
-from kitward.validation import require_code
 
 __all__ = [
     "Instant",
@@ -64,13 +64,26 @@ __all__ = [
 _MAX_LIMIT = 1000
 _MAX_LIFE_YEARS = 100
 _SUM_FIELDS = (
-    "gross_billed_revenue_cents", "credits_cents", "net_revenue_cents", "charge_count",
-    "maintenance_cost_cents", "maintenance_orders", "committed_maintenance_cents",
-    "gross_profit_cents", "writeoff_cents", "writeoff_count", "operating_profit_cents",
-    "depreciation_cents", "economic_profit_cents", "fleet_asset_count",
-    "fleet_replacement_cents", "excluded_asset_count", "excluded_replacement_cents",
-    "break_even_net_revenue_cents", "break_even_shortfall_cents",
-)  # fmt: skip
+    "gross_billed_revenue_cents",
+    "credits_cents",
+    "net_revenue_cents",
+    "charge_count",
+    "maintenance_cost_cents",
+    "maintenance_orders",
+    "committed_maintenance_cents",
+    "gross_profit_cents",
+    "writeoff_cents",
+    "writeoff_count",
+    "operating_profit_cents",
+    "depreciation_cents",
+    "economic_profit_cents",
+    "fleet_asset_count",
+    "fleet_replacement_cents",
+    "excluded_asset_count",
+    "excluded_replacement_cents",
+    "break_even_net_revenue_cents",
+    "break_even_shortfall_cents",
+)
 
 
 def _entry(
@@ -112,75 +125,95 @@ def _entry(
     ]
     reasons = [name for applies, name in checks if applies]
     return {
-        "depot_code": str(raw["depot_code"]), "name": str(raw["name"]), "active": raw["active"],
-        "gross_billed_revenue_cents": gross, "credits_cents": credits,
-        "net_revenue_cents": net, "charge_count": int(raw["charge_count"]),
+        "depot_code": str(raw["depot_code"]),
+        "name": str(raw["name"]),
+        "active": raw["active"],
+        "gross_billed_revenue_cents": gross,
+        "credits_cents": credits,
+        "net_revenue_cents": net,
+        "charge_count": int(raw["charge_count"]),
         "rental_count": int(raw["rental_count"]),
         "share_of_net_revenue_percent": _percent(net, fleet_net),
         "maintenance_cost_cents": maintenance_cents,
         "maintenance_orders": int(maintenance["done_orders"]),
         "committed_maintenance_cents": int(maintenance["committed_cents"]),
         "committed_maintenance_orders": int(maintenance["committed_orders"]),
-        "gross_profit_cents": gross_profit, "gross_margin_percent": _percent(gross_profit, net),
-        "writeoff_cents": writeoffs, "writeoff_count": int(raw["writeoff_count"]),
-        "operating_profit_cents": operating, "operating_margin_percent": _percent(operating, net),
-        "depreciation_cents": depreciation, "economic_profit_cents": economic,
+        "gross_profit_cents": gross_profit,
+        "gross_margin_percent": _percent(gross_profit, net),
+        "writeoff_cents": writeoffs,
+        "writeoff_count": int(raw["writeoff_count"]),
+        "operating_profit_cents": operating,
+        "operating_margin_percent": _percent(operating, net),
+        "depreciation_cents": depreciation,
+        "economic_profit_cents": economic,
         "economic_margin_percent": None if margin is None else _two_decimals(margin * 100),
         "share_of_economic_profit_percent": _percent(economic, fleet_economic),
-        "fleet_asset_count": asset_count, "fleet_replacement_cents": replacement,
+        "fleet_asset_count": asset_count,
+        "fleet_replacement_cents": replacement,
         "excluded_asset_count": int(fleet["excluded_count"]),
         "excluded_replacement_cents": int(fleet["excluded_cents"]),
         "exposure_asset_days": _two_decimals(Fraction(exposure, _DAY)),
         "booked_asset_days": _two_decimals(Fraction(booked, _DAY)),
         "utilization_percent": _percent(booked, exposure),
         "net_revenue_per_asset_cents": (
-            None if asset_count == 0 else _two_decimals(Fraction(net, asset_count))),
+            None if asset_count == 0 else _two_decimals(Fraction(net, asset_count))
+        ),
         "economic_profit_per_asset_cents": (
-            None if asset_count == 0 else _two_decimals(Fraction(economic, asset_count))),
+            None if asset_count == 0 else _two_decimals(Fraction(economic, asset_count))
+        ),
         "economic_profit_per_booked_day_cents": (
-            None if booked == 0 else _two_decimals(Fraction(economic * _DAY, booked))),
+            None if booked == 0 else _two_decimals(Fraction(economic * _DAY, booked))
+        ),
         "return_on_fleet_capital_percent": _percent(economic, replacement),
         "annualised_return_percent": (
-            None if replacement <= 0 or window_seconds <= 0 else _two_decimals(
-                Fraction(economic * 100 * 365 * _DAY, replacement * window_seconds))),
-        "break_even_net_revenue_cents": break_even, "break_even_shortfall_cents": shortfall,
+            None
+            if replacement <= 0 or window_seconds <= 0
+            else _two_decimals(Fraction(economic * 100 * 365 * _DAY, replacement * window_seconds))
+        ),
+        "break_even_net_revenue_cents": break_even,
+        "break_even_shortfall_cents": shortfall,
         "required_uplift_percent": _percent(shortfall, net) if shortfall else 0.0,
-        "band": _band(net, economic), "reasons": reasons,
+        "band": _band(net, economic),
+        "reasons": reasons,
         "prior": {
-            "net_revenue_cents": prior_net, "maintenance_cost_cents": prior_maintenance,
-            "gross_profit_cents": prior_gross_profit, "depreciation_cents": prior_depreciation,
+            "net_revenue_cents": prior_net,
+            "maintenance_cost_cents": prior_maintenance,
+            "gross_profit_cents": prior_gross_profit,
+            "depreciation_cents": prior_depreciation,
             "economic_profit_cents": prior_economic,
             "economic_margin_percent": (
-                None if prior_margin is None else _two_decimals(prior_margin * 100)),
+                None if prior_margin is None else _two_decimals(prior_margin * 100)
+            ),
         },
         "net_revenue_change_cents": net - prior_net,
         "net_revenue_change_percent": _percent(net - prior_net, prior_net),
         "economic_profit_change_cents": economic - prior_economic,
         "margin_change_points": (
-            None if margin is None or prior_margin is None
-            else _two_decimals((margin - prior_margin) * 100)),
-    }  # fmt: skip
+            None
+            if margin is None or prior_margin is None
+            else _two_decimals((margin - prior_margin) * 100)
+        ),
+    }
 
 
-def depot_profitability_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    life_years: int = 10,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("life_years", "limit")
+def depot_profitability_report(call: TrendCall) -> dict[str, Any]:
     """Ranked depot profitability for the window against the prior one.
 
     Fractional seconds and offset-less tzinfo are refused rather than
     truncated or read as local time. Read-only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _moment(starts_at, field="starts_at"), _moment(ends_at, field="ends_at")
     if end <= start:
         raise ValidationError("ends_at must be after starts_at", code="bad_window")
-    checked_life = _checked_int(life_years, field="life_years", minimum=1, maximum=_MAX_LIFE_YEARS)
+    checked_life = _checked_int(
+        call.life_years, field="life_years", minimum=1, maximum=_MAX_LIFE_YEARS
+    )
     checked_limit = (
-        None if limit is None else _checked_int(limit, field="limit", minimum=1, maximum=_MAX_LIMIT)
+        None
+        if call.limit is None
+        else _checked_int(call.limit, field="limit", minimum=1, maximum=_MAX_LIMIT)
     )
     try:
         prior_start = start - (end - start)
@@ -229,28 +262,28 @@ def depot_profitability_report(
     if total("writeoff_cents") > 0:
         flags.append("writeoffs_present")
     totals: dict[str, Any] = {field: total(field) for field in _SUM_FIELDS}
-    totals.update({
-        "gross_margin_percent": _percent(gross_profit, net),
-        "operating_margin_percent": _percent(operating, net),
-        "economic_margin_percent": _percent(economic, net),
-        "return_on_fleet_capital_percent": _percent(economic, replacement),
-        "depot_count": len(real),
-        "profitable_depot_count": sum(1 for e in real if e["economic_profit_cents"] > 0),
-        "loss_making_depot_count": sum(1 for e in real if e["economic_profit_cents"] < 0),
-        "best_depot_code": real_ranked[0]["depot_code"] if real_ranked else None,
-        "worst_depot_code": real_ranked[-1]["depot_code"] if real_ranked else None,
-        "prior_net_revenue_cents": prior_net,
-        "prior_economic_profit_cents": prior_economic,
-        "net_revenue_change_cents": net - prior_net,
-        "net_revenue_change_percent": _percent(net - prior_net, prior_net),
-        "economic_profit_change_cents": economic - prior_economic,
-    })  # fmt: skip
-    return {
-        "starts_at": format_instant(start), "ends_at": format_instant(end),
+    totals.update(
+        {
+            "gross_margin_percent": _percent(gross_profit, net),
+            "operating_margin_percent": _percent(operating, net),
+            "economic_margin_percent": _percent(economic, net),
+            "return_on_fleet_capital_percent": _percent(economic, replacement),
+            "depot_count": len(real),
+            "profitable_depot_count": sum(1 for e in real if e["economic_profit_cents"] > 0),
+            "loss_making_depot_count": sum(1 for e in real if e["economic_profit_cents"] < 0),
+            "best_depot_code": real_ranked[0]["depot_code"] if real_ranked else None,
+            "worst_depot_code": real_ranked[-1]["depot_code"] if real_ranked else None,
+            "prior_net_revenue_cents": prior_net,
+            "prior_economic_profit_cents": prior_economic,
+            "net_revenue_change_cents": net - prior_net,
+            "net_revenue_change_percent": _percent(net - prior_net, prior_net),
+            "economic_profit_change_cents": economic - prior_economic,
+        }
+    )
+    return {"starts_at": format_instant(start), "ends_at": format_instant(end),
         "prior_starts_at": format_instant(prior_start), "life_years": checked_life,
         "band": _band(net, economic), "flags": flags,
-        "depots": selected, "depot_count": len(selected), "truncated": truncated,
-        "totals": totals,
+        "depots": selected, "depot_count": len(selected), "truncated": truncated, "totals": totals,
     }  # fmt: skip
 
 
@@ -267,18 +300,23 @@ def depot_profitability(
     The ``unattributed`` row answers only when it holds revenue or
     the window's write-offs.
     """
-    if not isinstance(depot_code, str) or len(depot_code) > 64:
-        raise ValidationError("depot_code must be a short code", code="bad_code")
-    code = require_code(depot_code, field="depot_code")
-    report = depot_profitability_report(store, starts_at, ends_at, life_years=life_years)
-    for entry in report["depots"]:
-        if entry["depot_code"] == code:
-            return {
-                "starts_at": report["starts_at"], "ends_at": report["ends_at"],
-                "life_years": report["life_years"],
-                "fleet_economic_profit_cents": report["totals"]["economic_profit_cents"], **entry,
-            }  # fmt: skip
-    raise NotFoundError(f"no depot with code {code!r}", code="depot_not_found")
+
+    def validate(value: Any) -> None:
+        if not isinstance(value, str) or len(value) > 64:
+            raise ValidationError("depot_code must be a short code", code="bad_code")
+
+    return depot_single_fn(
+        depot_profitability_report,
+        "depots",
+        lambda report, entry: {
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "life_years": report["life_years"],
+            "fleet_economic_profit_cents": report["totals"]["economic_profit_cents"],
+            **entry,
+        },
+        validate=validate,
+    )(store, depot_code, starts_at, ends_at, life_years=life_years)
 
 
 def depot_profitability_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:

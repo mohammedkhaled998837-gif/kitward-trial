@@ -84,10 +84,7 @@ def record_reading(
         None
         if fuel_millilitres is None
         else require_int(
-            fuel_millilitres,
-            field="fuel_millilitres",
-            minimum=0,
-            maximum=MAX_FUEL_MILLILITRES,
+            fuel_millilitres, field="fuel_millilitres", minimum=0, maximum=MAX_FUEL_MILLILITRES
         )
     )
     cleaned_source = require_choice(source, READING_SOURCES, field="source")

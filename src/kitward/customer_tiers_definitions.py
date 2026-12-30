@@ -19,13 +19,7 @@ from kitward.ledger import require_storable_cents
 from kitward.money import require_cents
 from kitward.validation import _shown_value, reject_unknown_fields, require_code, require_int
 
-__all__ = [
-    "MAX_MIN_RENTALS",
-    "MAX_TIERS",
-    "TIER_FIELDS",
-    "percent",
-    "validate_tiers",
-]
+__all__ = ["MAX_MIN_RENTALS", "MAX_TIERS", "TIER_FIELDS", "percent", "validate_tiers"]
 
 MAX_TIERS = 20
 MAX_MIN_RENTALS = 1_000_000

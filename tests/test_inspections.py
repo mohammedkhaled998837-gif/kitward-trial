@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import assert_validation_refusals, raises_code
 from kitward.errors import NotFoundError, ValidationError
 from kitward.inspections import list_inspections, record_inspection
 from kitward.store import Store
@@ -59,18 +60,14 @@ def test_inspection_fail_keeps_retired_and_lost_status(
 
 
 def test_inspection_validation(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_choice"):
         record_inspection(store, actor, "EXC-1", "maybe")
-    assert caught.value.code == "bad_choice"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money"):
         record_inspection(store, actor, "EXC-1", "fail", damage_cents=-1)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         record_inspection(store, actor, "NOPE", "pass")
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "rental_not_found"):
         record_inspection(store, actor, "EXC-1", "pass", rental_id=9999)
-    assert caught.value.code == "rental_not_found"
 
 
 def test_inspection_linked_to_rental(store: Store, actor: str, yard: dict[str, int]) -> None:
@@ -88,9 +85,8 @@ def test_inspection_rental_must_include_asset(
 ) -> None:
     reservation_id = seed_booking(store, yard["generator"], at(2), at(4), status="fulfilled")
     rental_id = seed_rental(store, reservation_id)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "rental_asset_mismatch"):
         record_inspection(store, actor, "EXC-1", "pass", rental_id=rental_id)
-    assert caught.value.code == "rental_asset_mismatch"
     assert list_inspections(store) == []
 
 
@@ -108,37 +104,18 @@ def test_list_inspections_filters(store: Store, actor: str, yard: dict[str, int]
         third["id"],
     ]
     assert list_inspections(store, rental_id=4242) == []
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         list_inspections(store, asset_code="NOPE")
-    assert caught.value.code == "asset_not_found"
 
 
-def test_inspection_huge_inputs_refused(store: Store, actor: str, yard: dict[str, int]) -> None:
-    with pytest.raises(ValidationError) as caught:
-        record_inspection(store, actor, "EXC-1", "fail", damage_cents=10**30)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
-        record_inspection(store, actor, "EXC-1", "pass", rental_id=10**30)
-    assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
-        list_inspections(store, rental_id=10**30)
-    assert caught.value.code == "bad_int"
-    assert list_inspections(store) == []
-    assert asset_row(store, "EXC-1")["status"] == "available"
-
-
-def test_inspection_absurd_digit_counts_refused_typed(
-    store: Store, actor: str, yard: dict[str, int]
+@pytest.mark.parametrize("huge", [10**30, -(10**5000)], ids=["huge", "absurd-digits"])
+def test_inspection_huge_inputs_refused(
+    store: Store, actor: str, yard: dict[str, int], huge: int
 ) -> None:
-    huge = 10**5000
-    with pytest.raises(ValidationError) as caught:
-        record_inspection(store, actor, "EXC-1", "fail", damage_cents=-huge)
-    assert caught.value.code == "bad_money"
-    with pytest.raises(ValidationError) as caught:
-        record_inspection(store, actor, "EXC-1", "pass", rental_id=huge)
-    assert caught.value.code == "bad_int"
-    with pytest.raises(ValidationError) as caught:
-        list_inspections(store, rental_id=huge)
-    assert caught.value.code == "bad_int"
+    assert_validation_refusals(
+        ("bad_money", lambda: record_inspection(store, actor, "EXC-1", "fail", damage_cents=huge)),
+        ("bad_int", lambda: record_inspection(store, actor, "EXC-1", "pass", rental_id=abs(huge))),
+        ("bad_int", lambda: list_inspections(store, rental_id=abs(huge))),
+    )
     assert list_inspections(store) == []
     assert asset_row(store, "EXC-1")["status"] == "available"

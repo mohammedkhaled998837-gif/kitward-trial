@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from conftest import (
     START,
     audit_count,
+    count_snapshot,
     insert_asset,
     insert_maintenance,
     insert_reservation,
@@ -44,6 +45,7 @@ from conftest import (
     seed_fleet,
     set_asset_status,
     stamp,
+    unchanged,
 )
 from kitward import bookings, pricing
 from kitward.errors import ConflictError, NotFoundError, ValidationError
@@ -62,12 +64,9 @@ def expected_days(elapsed_seconds: int) -> int:
     return max(-(-(elapsed_seconds - GRACE_SECONDS) // DAY_SECONDS), 1)
 
 
-def snapshot(store: Store) -> tuple[int, int, int]:
+def snapshot(store: Store) -> tuple[int, ...]:
     """(reservations, lines, audit rows): the no-trace yardstick."""
-    reservations = store.fetch_one("SELECT COUNT(*) AS n FROM reservations")
-    lines = store.fetch_one("SELECT COUNT(*) AS n FROM reservation_lines")
-    assert reservations is not None and lines is not None
-    return int(reservations["n"]), int(lines["n"]), audit_count(store)
+    return count_snapshot(store, "reservations", "reservation_lines", "audit_log")
 
 
 def percent_model(cents: int, percent: int) -> int:
@@ -146,10 +145,8 @@ def test_bad_selections_are_refused_without_a_trace(store: Store, actor: str) ->
                 store, actor, "CUST-1", START, ends, asset_codes=assets, kit_codes=kits
             )
         assert snapshot(store) == before, (assets, kits)
-    before = snapshot(store)
-    with raises_code(NotFoundError, "not_found"):
+    with unchanged(store, snapshot), raises_code(NotFoundError, "not_found"):
         bookings.create_reservation(store, actor, "CUST-NOPE", START, ends, asset_codes=["GEN-1"])
-    assert snapshot(store) == before
 
 
 # ---------------------------------------------------------------------------
@@ -300,12 +297,7 @@ def test_every_blocker_kind_and_status_agrees(store: Store, actor: str) -> None:
                 code = f"BLK-{case:03d}"
                 asset_id = insert_asset(store, code, 1, 1)
                 draft = bookings.create_reservation(
-                    store,
-                    actor,
-                    "CUST-1",
-                    START,
-                    START + timedelta(hours=48),
-                    asset_codes=[code],
+                    store, actor, "CUST-1", START, START + timedelta(hours=48), asset_codes=[code]
                 )
                 blocker_start = START + timedelta(hours=offset_start)
                 blocker_end = START + timedelta(hours=offset_end)

@@ -1,21 +1,27 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
-import pytest
-
-from conftest import balance_cents, charge_pairs, cli_ok, hire_cli, raises_code, run_cli, seed_cli
+from conftest import (
+    UTC,
+    Capsys,
+    balance_cents,
+    charge_pairs,
+    cli_ok,
+    hire_cli,
+    raises_code,
+    run_cli,
+    seed_cli,
+)
 from kitward import bookings, extensions, ledger, partial_returns, rentals, turnaround
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 from test_rentals import END, START, seed_customer, two_asset_reservation
 
-UTC = timezone.utc
-
 
 def checked_out_with_line_deposits(
-    store: Store, actor: str, deposit_held_cents: int = 30_000
+    store: Store, actor: str, deposit_held_cents: int = 30000
 ) -> dict:
     """EXC-1 (150.00/day, 300.00 deposit) + BRK-1 (50.00/day, 100.00)."""
     reservation_id = two_asset_reservation(store)
@@ -161,10 +167,7 @@ def test_returned_line_can_check_out_while_rest_still_out(store: Store, actor: s
         rentals.checkout(store, actor, blocked, datetime(2026, 1, 9, 9, 0, tzinfo=UTC))
 
 
-def test_partial_return_cli_shows_local_time_and_decimal_money(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_partial_return_cli_shows_local_time_and_decimal_money(db: str, capsys: Capsys) -> None:
     seed_cli(
         db,
         capsys,

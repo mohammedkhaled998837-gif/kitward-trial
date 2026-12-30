@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import ConflictError, NotFoundError, ValidationError
+from kitward.errors import ConflictError, ValidationError
 from kitward.operator_commands import _ADMIN_COMMANDS as _ADMIN_COMMANDS
 from kitward.operator_commands import _READ_ACTIONS as _READ_ACTIONS
 from kitward.operator_commands import _READ_COMMANDS as _READ_COMMANDS
@@ -32,8 +32,9 @@ from kitward.operators_access import check_cli_access as check_cli_access
 from kitward.operators_access import check_restore_access as check_restore_access
 from kitward.operators_access import require_operator as require_operator
 from kitward.operators_access import strict_mode_enabled as strict_mode_enabled
-from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant
+from kitward.registry_places import check_duplicate
+from kitward.store import Store, coded_row
+from kitward.store import now_text as _now
 from kitward.validation import require_actor, require_code, require_text
 
 __all__ = [
@@ -50,16 +51,14 @@ __all__ = [
 ]
 
 
-def _now() -> str:
-    return format_instant(utc_now())
-
-
 def _operator_row(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="operator code")
-    row = store.fetch_one("SELECT * FROM operators WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no operator with code {cleaned!r}", code="operator_not_found")
-    return row
+    return coded_row(
+        store,
+        "SELECT * FROM operators WHERE code = ?",
+        code,
+        field="operator code",
+        noun="operator",
+    )
 
 
 def create_operator(
@@ -80,10 +79,7 @@ def create_operator(
         raise ValidationError(f"role must be one of {', '.join(ROLES)}", code="bad_choice")
     cleaned_role = role
     with store.transaction() as conn:
-        if store.fetch_one("SELECT id FROM operators WHERE code = ?", (cleaned_code,)):
-            raise ConflictError(
-                f"operator code {cleaned_code!r} is already in use", code="duplicate_code"
-            )
+        check_duplicate(store, "SELECT code FROM operators", cleaned_code, "operator")
         cursor = conn.execute(
             "INSERT INTO operators(code, name, role, active, created_at) VALUES (?, ?, ?, 1, ?)",
             (cleaned_code, cleaned_name, cleaned_role, _now()),

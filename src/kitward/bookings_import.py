@@ -19,21 +19,20 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward import bookings
 from kitward.errors import KitwardError, ValidationError
 from kitward.importing_parse import MAX_IMPORT_ROWS, refuse_empty_row, refuse_lost_letters
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store
-from kitward.timeparse import format_instant
+from kitward.timeparse import format_instant, zone_or_refuse
 from kitward.validation import require_actor, require_code
 
 __all__ = ["import_bookings_csv"]
 
 _COLUMNS = ("customer_code", "asset_code", "starts_on", "ends_on")
-UTC = timezone.utc
 
 
 def _parse_day(text: str, field: str, date_format: str | None) -> date:
@@ -47,8 +46,7 @@ def _parse_day(text: str, field: str, date_format: str | None) -> date:
     except ValueError:
         expected = date_format or "YYYY-MM-DD"
         raise ValidationError(
-            f"{field} {cleaned!r} is not a date in the format {expected}",
-            code="bad_date",
+            f"{field} {cleaned!r} is not a date in the format {expected}", code="bad_date"
         ) from None
 
 
@@ -65,14 +63,11 @@ def _shop_zone(store: Store) -> tzinfo:
     if row is None:
         return UTC
     name = str(row["timezone"]).strip()
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError, KeyError):
-        raise ValidationError(
-            f"configured shop timezone {name!r} is not a known timezone; "
-            "fix the shop setup before importing bookings",
-            code="bad_timezone",
-        ) from None
+    return zone_or_refuse(
+        name,
+        "configured shop timezone {name!r} is not a known timezone; "
+        "fix the shop setup before importing bookings",
+    )
 
 
 def _check_date_format(date_format: str | None) -> None:
@@ -82,8 +77,7 @@ def _check_date_format(date_format: str | None) -> None:
         # A format without a year would invent one; the clerk chooses
         # the format, so it must say the whole date.
         raise ValidationError(
-            "date format must include the year, for example %d/%m/%Y",
-            code="bad_date_format",
+            "date format must include the year, for example %d/%m/%Y", code="bad_date_format"
         )
 
 
@@ -111,8 +105,7 @@ def _read_rows(text: str) -> list[tuple[int, dict[str, str]]]:
         unknown = [name for name in names if name not in _COLUMNS]
         if unknown:
             raise ValidationError(
-                f"bookings file has unknown column(s): {', '.join(unknown)}",
-                code="bad_import",
+                f"bookings file has unknown column(s): {', '.join(unknown)}", code="bad_import"
             )
         if len(set(names)) != len(names):
             raise ValidationError("bookings header has duplicate columns", code="bad_import")
@@ -213,12 +206,7 @@ def _book_one(
 
 
 def import_bookings_csv(
-    store: Store,
-    actor: str,
-    text: str,
-    *,
-    date_format: str | None = None,
-    dry_run: bool = False,
+    store: Store, actor: str, text: str, *, date_format: str | None = None, dry_run: bool = False
 ) -> dict[str, Any]:
     """Book every good row of a bookings CSV; report the rest by row.
 

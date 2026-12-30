@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 import conftest
-from conftest import audit_count, raises_code, run_cli_json, seed_fleet
+from conftest import assert_refusals, audit_count, raises_code, run_cli_json, seed_fleet, unchanged
+from conftest import stamp_utc as stamp
 from kitward import warranty_claims as wc
 from kitward.asset_documents import register_document
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
@@ -31,10 +32,6 @@ EXPIRY: dict[str, datetime | None] = {"GEN-1": datetime(2027, 1, 1, tzinfo=UTC),
 KEYS = ("id", "asset_code", "asset_name", "asset_status", "category_code", "depot_code")
 KEYS += ("description", "claimed_cents", "status", "opened_by", "opened_at")
 KEYS += ("warranty_document", "approved_cents", "resolution_note", "resolved_by", "resolved_at")
-
-
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # fmt: off
@@ -220,16 +217,15 @@ def test_filters_duplicate_law_and_current_register(store: Store) -> None:
     resolve_claim(store, "adjuster", rejected["id"], rejected=True, at=BASE)
     resolved_model(rejected, "rejected", 0, "")
     model = [first, again, other_asset, different_amount, different_case, rejected]
-    before = audit_count(store)
-    for asset in (None, "GEN-1", " GEN-2 ", "DRILL-1", "SAW-1"):
-        code = asset.strip() if asset else None
-        assert claim_summary(store, asset) == summary_model(model, code)
-        for status in (None, "open", "approved", "rejected"):
-            scoped = [c for c in model if code is None or c["asset_code"] == code]
-            if status:
-                scoped = [c for c in scoped if c["status"] == status]
-            assert list_claims(store, asset, status=status) == listing_model(scoped)
-    assert audit_count(store) == before  # reads write nothing
+    with unchanged(store, audit_count):  # reads write nothing
+        for asset in (None, "GEN-1", " GEN-2 ", "DRILL-1", "SAW-1"):
+            code = asset.strip() if asset else None
+            assert claim_summary(store, asset) == summary_model(model, code)
+            for status in (None, "open", "approved", "rejected"):
+                scoped = [c for c in model if code is None or c["asset_code"] == code]
+                if status:
+                    scoped = [c for c in scoped if c["status"] == status]
+                assert list_claims(store, asset, status=status) == listing_model(scoped)
     with raises_code(VE, "bad_choice"):  # status is judged before the asset
         list_claims(store, "NOPE-1", status="Open")
     for bad_status in ("", "pending", 123):
@@ -237,10 +233,11 @@ def test_filters_duplicate_law_and_current_register(store: Store) -> None:
             list_claims(store, status=bad_status)  # type: ignore[arg-type]
     cases = (("  ", VE, "blank"), ("bad code!", VE, "bad_code"), ("NOPE-1", NE, "asset_not_found"))
     for asset, error, code in cases:
-        with raises_code(error, code):
-            list_claims(store, asset)
-        with raises_code(error, code):
-            claim_summary(store, asset)
+        assert_refusals(
+            error,
+            (code, lambda asset=asset: list_claims(store, asset)),
+            (code, lambda asset=asset: claim_summary(store, asset)),
+        )
     # Renewal supersedes the paper, never a snapshot; context is current.
     register(store, "GEN-1", "Extended", "WAR-GEN1-EXT", datetime(2028, 1, 1, tzinfo=UTC))
     renewed = open_claim(store, "tester", "GEN-1", "Fuel pump", 300, at=BASE)
@@ -330,12 +327,10 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
     for error, code, args, kwargs in resolve_cases:
         with raises_code(error, code):
             resolve_claim(store, *args, **{"at": BASE, **kwargs})
-    with raises_code(VE, "bad_int") as caught:
+    with raises_code(VE, "bad_int", short=True):
         resolve_claim(store, "adjuster", 10**5000, 1, at=BASE)
-    assert len(str(caught.value)) < 300  # absurd ids are described, never rendered
-    with raises_code(VE, "bad_choice") as caught:
+    with raises_code(VE, "bad_choice", short=True):
         list_claims(store, status="x" * 5000)
-    assert len(str(caught.value)) < 300  # huge statuses likewise
     assert audit_count(store) == before
     # Boundaries: longest actor/description/note, largest amount, offset text.
     big = open_claim(store, "a" * 120, "GEN-2", "d" * 500, 10**14, at="2026-06-01T11:00:00+02:00")

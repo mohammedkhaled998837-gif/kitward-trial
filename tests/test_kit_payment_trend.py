@@ -2,53 +2,65 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
+    assert_direction_counts,
+    assert_payment_partial_offset_empty,
     assert_payment_totals_reconcile,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     by_code,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
-    insert_kit,
+    entry_codes,
     month_field,
     raises_code,
+    read_only,
     seed_payment_trend_hires,
+    seed_trend_registry,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.kit_payment_trend import (
     kit_payment_trend,
     kit_payment_trend_report,
     kit_payment_trend_rows,
 )
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", south, tool)
-    saw = insert_asset(store, "SAW-1", south, tool)
-    old = insert_asset(store, "OLD-1", north, power, status="retired")
-    idle = insert_asset(store, "IDLE-1", south, tool)
-    insert_kit(store, "KIT-A", [gen, drill])
-    insert_kit(store, "KIT-B", [saw, drill])
-    insert_kit(store, "KIT-EMPTY", [])
-    insert_kit(store, "KIT-OLD", [old])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER", "TOOL"),
+        ("CUST-1",),
+        (
+            ("GEN-1", "NORTH", "POWER"),
+            ("DRILL-1", "SOUTH", "TOOL"),
+            ("SAW-1", "SOUTH", "TOOL"),
+            ("OLD-1", "NORTH", "POWER", "retired"),
+            ("IDLE-1", "SOUTH", "TOOL"),
+        ),
+        (
+            ("KIT-A", ("GEN-1", "DRILL-1")),
+            ("KIT-B", ("SAW-1", "DRILL-1")),
+            ("KIT-EMPTY", ()),
+            ("KIT-OLD", ("OLD-1",)),
+        ),
+    )
+    customer, gen, drill, saw, _old, idle = (
+        ids["CUST-1"],
+        ids["GEN-1"],
+        ids["DRILL-1"],
+        ids["SAW-1"],
+        ids["OLD-1"],
+        ids["IDLE-1"],
+    )
 
     # The first hire is whole KIT-A and partial KIT-B via the shared
     # drill: each line share lands in full in every kit containing
@@ -69,17 +81,11 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = kit_payment_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = kit_payment_trend_report(world, START, END)
     assert month_field(report["months"], "month") == ["2026-01", "2026-02", "2026-03", "2026-04"]
     assert all(month_field(report["months"], "complete"))
-    assert [e["kit_code"] for e in report["kits"]] == [
-        "KIT-B",
-        "KIT-A",
-        "KIT-EMPTY",
-        "KIT-OLD",
-    ]
+    assert [e["kit_code"] for e in report["kits"]] == ["KIT-B", "KIT-A", "KIT-EMPTY", "KIT-OLD"]
     kits = by_code(report["kits"], "kit_code")
 
     kit_a = kits["KIT-A"]
@@ -197,30 +203,40 @@ def test_fleet_months_and_reconciliation(world: Store) -> None:
     assert totals["window_rental_count"] == 4
     assert totals["highest_net_cash_kit"] == "KIT-B"
     assert_payment_totals_reconcile(totals, "distinct_", "unkitted_", "unattributed_")
-    assert totals["direction_counts"] == {
-        "growing": 1,
-        "stable": 1,
-        "declining": 0,
-        "insufficient_data": 2,
-    }
+    assert_direction_counts(totals, growing=1, stable=1, declining=0, insufficient_data=2)
 
 
 def test_filter_limit_single_and_rows(world: Store) -> None:
     kit_a = kit_payment_trend_report(world, START, END, kit_code="KIT-A")
-    assert [e["kit_code"] for e in kit_a["kits"]] == ["KIT-A"]
+    assert entry_codes(kit_a, "kits", "kit_code") == ["KIT-A"]
     assert kit_a["kits"][0]["rank"] == 2  # fleet rank kept
     assert kit_a["totals"]["net_cash_cents"] == 385000  # totals cover all
 
-    limited = kit_payment_trend_report(world, START, END, limit=1)
-    assert [e["kit_code"] for e in limited["kits"]] == ["KIT-B"]
-    assert limited["truncated"] is True
-    assert limited["kit_count"] == 1
-    assert limited["totals"]["net_cash_cents"] == 385000
+    assert_trend_limited(
+        kit_payment_trend_report,
+        world,
+        START,
+        END,
+        "kits",
+        "kit_code",
+        ["KIT-B"],
+        limit=1,
+        count_field="kit_count",
+        count=1,
+        totals={"net_cash_cents": 385000},
+    )
 
-    single = kit_payment_trend(world, "KIT-A", START, END)
-    assert single["kit"]["kit_code"] == "KIT-A"
-    assert single["kit"]["rank"] == 2
-    assert single["totals"]["net_cash_cents"] == 385000
+    assert_trend_single(
+        kit_payment_trend,
+        world,
+        "KIT-A",
+        START,
+        END,
+        "kit",
+        "kit_code",
+        2,
+        totals={"net_cash_cents": 385000},
+    )
     with raises_code(NotFoundError, "kit_not_found"):
         kit_payment_trend(world, "KIT-NOWHERE", START, END)
 
@@ -230,38 +246,30 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["month"] == "2026-01"
     assert rows[0]["net_cash_cents"] == 50000
     assert sum(r["net_cash_cents"] for r in rows) == 385000
-    with raises_code(ValidationError, "bad_report"):
-        kit_payment_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_payment_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_payment_trend_rows, "kits", "kit_code", "X")
 
 
 def test_partial_months_offset_and_empty(world: Store, tmp_path: Path) -> None:
-    partial = kit_payment_trend_report(world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z")
-    assert month_field(partial["months"], "month") == ["2026-01", "2026-02"]
-    assert month_field(partial["months"], "complete") == [False, False]
     # January settlements on the 5th fall before the window; February's count.
-    assert partial["totals"]["window_payments_cents"] == 77777
-    assert partial["totals"]["window_net_cash_cents"] == 67777
-    offset = kit_payment_trend_report(
-        world, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00"
+    empty = assert_payment_partial_offset_empty(
+        tmp_path,
+        world,
+        kit_payment_trend_report,
+        START,
+        END,
+        "kits",
+        partial_payments=77777,
+        partial_net=67777,
+        offset_net=310334,
     )
-    assert offset["totals"]["window_net_cash_cents"] == 310334
-    fresh = Store.open(tmp_path / "empty.db")
-    try:
-        empty = kit_payment_trend_report(fresh, START, END)
-    finally:
-        fresh.close()
-    assert empty["kits"] == []
-    assert empty["totals"]["net_cash_cents"] == 0
-    assert empty["totals"]["window_net_cash_cents"] == 0
     assert empty["totals"]["highest_net_cash_kit"] is None
-    assert month_field(empty["fleet_months"], "net_cash_cents") == [0, 0, 0, 0]
 
 
 def test_validation(world: Store) -> None:
     assert_trend_validation(
-        kit_payment_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
+        kit_payment_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+        filters={"kit_code": "KIT-NOWHERE"},
     )
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_payment_trend_report(world, START, END, kit_code="KIT-NOWHERE")

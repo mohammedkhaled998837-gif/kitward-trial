@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.procurement_queries import COMMITTED as COMMITTED_ORDER_STATUSES
 from kitward.store import Store
 
 # Purchase-order statuses that commit spend; drafts and cancellations
 # do not. Mirrors the budget report's recognition rule.
-COMMITTED_ORDER_STATUSES = ("placed", "partially_received", "received")
 # Maintenance statuses booked but not yet a cost.
 COMMITTED_MAINTENANCE_STATUSES = ("scheduled", "in_progress")
 
@@ -71,11 +71,7 @@ def writeoffs(store: Store, start_text: str, end_text: str) -> tuple[int, int, d
         (start_text, end_text),
     )
     by_month = {str(row["month"]): int(row["total_cents"]) for row in rows}
-    return (
-        sum(by_month.values()),
-        sum(int(row["writeoff_count"]) for row in rows),
-        by_month,
-    )
+    return (sum(by_month.values()), sum(int(row["writeoff_count"]) for row in rows), by_month)
 
 
 def memo(store: Store, start_text: str, end_text: str) -> dict[str, Any]:

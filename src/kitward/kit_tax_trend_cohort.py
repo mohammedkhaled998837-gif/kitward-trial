@@ -25,15 +25,14 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 __all__ = ["PREFIXES", "aggregates"]
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     components: dict[int, list[dict[str, Any]]],
     kits_of_asset: dict[int, list[int]],
     tax_percent: int,
@@ -46,6 +45,7 @@ def aggregates(
     charges per rental-month, so the three beside parts sum to the
     window exactly whatever the kits overlap.
     """
+    start_text, end_text, segments = cohort
     blank, monthly, _scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     asset_cells: dict[tuple[int, str], dict[str, Any]] = {}
     stray_cells: dict[tuple[int, str], dict[str, Any]] = {}

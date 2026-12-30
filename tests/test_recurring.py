@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import START, UTC, seed_registry_fleet
+from conftest import START, UTC, raises_code, seed_registry_fleet
 from kitward import bookings, recurring, registry
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -132,24 +132,20 @@ def test_preview_at_the_bounds() -> None:
 def test_preview_refuses_bad_shape(
     duration_hours: int, occurrences: int, interval_days: int
 ) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_int"):
         recurring.series_preview(FIRST, duration_hours, occurrences, interval_days)
-    assert raised.value.code == "bad_int"
 
 
 def test_preview_refuses_naive_and_non_datetime_starts() -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         recurring.series_preview(datetime(2026, 2, 2, 9, 0), 24, 2, 7)
-    assert raised.value.code == "bad_time"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         recurring.series_preview("2026-02-02T09:00:00Z", 24, 2, 7)  # type: ignore[arg-type]
-    assert raised.value.code == "bad_time"
 
 
 def test_preview_refuses_series_past_last_instant() -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_window"):
         recurring.series_preview(datetime(9999, 12, 25, 9, 0, tzinfo=UTC), 24, 4, 7)
-    assert raised.value.code == "bad_window"
 
 
 # -- expanding -------------------------------------------------------------
@@ -193,11 +189,7 @@ def test_expand_matches_preview_windows(seeded: Store, actor: str) -> None:
 def test_expand_combines_assets_and_kits_and_defaults_note(seeded: Store, actor: str) -> None:
     series = expand(seeded, actor, assets=["SAW-1"], kits=["KIT-A"], occurrences=2)
     for row in series:
-        assert [line["asset_code"] for line in row["lines"]] == [
-            "DRILL-1",
-            "GEN-1",
-            "SAW-1",
-        ]
+        assert [line["asset_code"] for line in row["lines"]] == ["DRILL-1", "GEN-1", "SAW-1"]
         # Two days at (10000 + 4000 + 2500); deposits 50000 + 20000 + 10000.
         assert row["quoted_cents"] == 33000
         assert row["deposit_cents"] == 80000
@@ -245,9 +237,8 @@ def test_expand_records_per_occurrence_and_series_audit(seeded: Store, actor: st
 def test_expand_blocked_customer_drafts_but_cannot_confirm(seeded: Store, actor: str) -> None:
     series = expand(seeded, actor, customer="CUST-BAD", assets=["GEN-1"], occurrences=2)
     assert [row["status"] for row in series] == ["draft", "draft"]
-    with pytest.raises(StateError) as raised:
+    with raises_code(StateError, "customer_blocked"):
         bookings.confirm_reservation(seeded, actor, series[0]["id"])
-    assert raised.value.code == "customer_blocked"
 
 
 def test_expand_hire_longer_than_interval_overlaps_and_conflicts_at_confirm(
@@ -261,9 +252,8 @@ def test_expand_hire_longer_than_interval_overlaps_and_conflicts_at_confirm(
     assert series[0]["ends_at"] == "2026-02-12T09:00:00Z"
     assert series[1]["starts_at"] == "2026-02-09T09:00:00Z"
     bookings.confirm_reservation(seeded, actor, series[0]["id"])
-    with pytest.raises(ConflictError) as raised:
+    with raises_code(ConflictError, "booking_conflict"):
         bookings.confirm_reservation(seeded, actor, series[1]["id"])
-    assert raised.value.code == "booking_conflict"
 
 
 # -- atomicity -------------------------------------------------------------
@@ -310,9 +300,8 @@ def test_expand_refusal_names_the_occurrence(seeded: Store, actor: str) -> None:
 
 def test_expand_retired_asset_refuses_whole_series(seeded: Store, actor: str) -> None:
     registry.set_asset_status(seeded, actor, "GEN-1", "retired")
-    with pytest.raises(StateError) as raised:
+    with raises_code(StateError, "asset_unavailable"):
         expand(seeded, actor, kits=["KIT-A"])
-    assert raised.value.code == "asset_unavailable"
     assert reservation_count(seeded) == 0
 
 
@@ -353,7 +342,7 @@ def test_expand_rolls_back_earlier_occurrences_on_mid_series_failure(
 def test_expand_bad_shape_creates_nothing(
     seeded: Store, actor: str, duration_hours: int, occurrences: int, interval_days: int
 ) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_int"):
         expand(
             seeded,
             actor,
@@ -362,12 +351,11 @@ def test_expand_bad_shape_creates_nothing(
             occurrences=occurrences,
             interval_days=interval_days,
         )
-    assert raised.value.code == "bad_int"
     assert reservation_count(seeded) == 0
 
 
 def test_expand_refuses_bare_string_codes_and_blank_actor(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_code"):
         recurring.expand_series(
             seeded,
             actor,
@@ -378,19 +366,16 @@ def test_expand_refuses_bare_string_codes_and_blank_actor(seeded: Store, actor: 
             48,
             4,  # type: ignore[arg-type]
         )
-    assert raised.value.code == "bad_code"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "blank"):
         expand(seeded, "  ", assets=["GEN-1"])
-    assert raised.value.code == "blank"
     assert reservation_count(seeded) == 0
 
 
 def test_expand_refuses_note_too_long_for_suffix(seeded: Store, actor: str) -> None:
     # 480 characters plus " (series occurrence 1 of 4)" exceeds the
     # 500-character note limit; the series is refused, not truncated.
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "too_long"):
         expand(seeded, actor, assets=["GEN-1"], note="x" * 480)
-    assert raised.value.code == "too_long"
     assert reservation_count(seeded) == 0
     fits = expand(seeded, actor, assets=["GEN-1"], occurrences=1, note="x" * 470)
     assert len(fits[0]["note"]) <= 500
@@ -446,25 +431,31 @@ def test_cancel_series_empty_list_is_a_noop(seeded: Store, actor: str) -> None:
     assert recurring.cancel_series(seeded, actor, []) == []
 
 
-@pytest.mark.parametrize("bad_ids", [[0], [-1], [True], ["3"], [1.5]])
+@pytest.mark.parametrize(
+    ("bad", "code"),
+    [
+        ([0], "bad_int"),
+        ([-1], "bad_int"),
+        ([True], "bad_int"),
+        (["3"], "bad_int"),
+        ([1.5], "bad_int"),
+        ([10**30], "bad_int"),
+        ("bare-string", "bad_int"),
+        ("blank-actor", "blank"),
+    ],
+)
 def test_cancel_series_malformed_ids_cancel_nothing(
-    seeded: Store, actor: str, bad_ids: list
+    seeded: Store, actor: str, bad: list | str, code: str
 ) -> None:
     series = expand(seeded, actor, assets=["GEN-1"], occurrences=1)
-    with pytest.raises(ValidationError) as raised:
-        recurring.cancel_series(seeded, actor, [series[0]["id"], *bad_ids])
-    assert raised.value.code == "bad_int"
-    assert bookings.get_reservation(seeded, series[0]["id"])["status"] == "draft"
-
-
-def test_cancel_series_refuses_bare_string_and_blank_actor(seeded: Store, actor: str) -> None:
-    series = expand(seeded, actor, assets=["GEN-1"], occurrences=1)
-    with pytest.raises(ValidationError) as raised:
-        recurring.cancel_series(seeded, actor, str(series[0]["id"]))  # type: ignore[arg-type]
-    assert raised.value.code == "bad_int"
-    with pytest.raises(ValidationError) as raised:
-        recurring.cancel_series(seeded, "  ", [series[0]["id"]])
-    assert raised.value.code == "blank"
+    if bad == "bare-string":
+        ids: list | str = str(series[0]["id"])
+    elif bad == "blank-actor":
+        ids, actor = [series[0]["id"]], "  "
+    else:
+        ids = [series[0]["id"], *bad]  # type: ignore[list-item]
+    with raises_code(ValidationError, code):
+        recurring.cancel_series(seeded, actor, ids)  # type: ignore[arg-type]
     assert bookings.get_reservation(seeded, series[0]["id"])["status"] == "draft"
 
 
@@ -481,20 +472,10 @@ def test_cancel_series_rerun_after_partial_is_safe(seeded: Store, actor: str) ->
 
 
 def test_preview_huge_duration_is_typed() -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         recurring.series_preview(FIRST, 10**30, 2, 7)
-    assert caught.value.code == "bad_int"
-
-
-def test_cancel_series_huge_id_cancels_nothing(seeded: Store, actor: str) -> None:
-    series = expand(seeded, actor, assets=["GEN-1"], occurrences=1)
-    with pytest.raises(ValidationError) as caught:
-        recurring.cancel_series(seeded, actor, [series[0]["id"], 10**30])
-    assert caught.value.code == "bad_int"
-    assert bookings.get_reservation(seeded, series[0]["id"])["status"] == "draft"
 
 
 def test_cancel_series_unbounded_batch_refused(seeded: Store, actor: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "too_many_ids"):
         recurring.cancel_series(seeded, actor, list(range(1, 1002)))
-    assert caught.value.code == "too_many_ids"

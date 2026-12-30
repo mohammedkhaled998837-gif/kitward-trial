@@ -13,19 +13,14 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.timeparse import MAX_MONTHS as MAX_MONTHS
+from kitward.timeparse import WEEKDAYS as WEEKDAYS
+from kitward.timeparse import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
-from kitward.trend_support import guarded_moment
+from kitward.trend_support import clipped_months
 from kitward.trend_support import median_values as median
 from kitward.trend_support import percent as percent
-from kitward.validation import require_code
-
-Instant = datetime | str
-
-DAY_SECONDS = 86400
-MAX_MONTHS = 600
-WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 # (name, minimum billable late days inclusive, maximum exclusive or None)
 BUCKETS: tuple[tuple[str, int, int | None], ...] = (
@@ -38,9 +33,6 @@ BUCKETS: tuple[tuple[str, int, int | None], ...] = (
 )
 
 
-moment = guarded_moment
-
-
 def mean(total: int, count: int) -> float | None:
     if count <= 0:
         return None
@@ -51,32 +43,12 @@ def mean(total: int, count: int) -> float | None:
 
 def months(start: datetime, end: datetime) -> list[tuple[str, datetime, datetime]]:
     """UTC calendar months intersecting ``[start, end)``, clipped."""
-    result: list[tuple[str, datetime, datetime]] = []
-    cursor = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    while cursor < end:
-        if cursor.month == 12:
-            following = cursor.replace(year=cursor.year + 1, month=1)
-        else:
-            following = cursor.replace(month=cursor.month + 1)
-        result.append((cursor.strftime("%Y-%m"), max(cursor, start), min(following, end)))
-        if len(result) > MAX_MONTHS:
-            raise ValidationError(f"window spans more than {MAX_MONTHS} months", code="bad_window")
-        cursor = following
-    return result
-
-
-def known_code(store: Store, table: str, code: str | None, *, field: str) -> str | None:
-    if code is None:
-        return None
-    cleaned = require_code(code, field=field)
-    # Table names are fixed literals chosen by the caller in this module.
-    row = store.connection.execute(
-        f"SELECT code FROM {table} WHERE code = ?",  # noqa: S608
-        (cleaned,),
-    ).fetchone()
-    if row is None:
-        raise NotFoundError(f"{field} {cleaned} does not exist", code=f"{field}_not_found")
-    return cleaned
+    return clipped_months(
+        start,
+        end,
+        max_months=MAX_MONTHS,
+        limit_message=f"window spans more than {MAX_MONTHS} months",
+    )
 
 
 def summarise(entries: list[dict[str, Any]]) -> dict[str, Any]:

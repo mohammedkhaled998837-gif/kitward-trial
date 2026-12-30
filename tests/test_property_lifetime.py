@@ -2,18 +2,18 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from statistics import median; from typing import Any; import pytest
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; from statistics import median; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_customer, raises_code,
-    run_cli_json, seed_cli)
+    run_cli_json, seed_cli,
+    UTC,
+    stamp,
+    round_half_away as rc,
+    ymd_h as D,
+    unchanged, percent_2dp as pct,
+)
 from kitward import customer_lifetime as lt
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rc(fr):  # exact fraction of cents to whole cents, half away from zero
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-def pct(part, total): return None if total <= 0 else rc(Fraction(part * 10000, total)) / 100
 def growth(trail, prior):
     return None if prior == 0 else rc(Fraction((trail - prior) * 10000, abs(prior))) / 100
 def avg(total, n): return None if n <= 0 else rc(Fraction(total, n))
@@ -181,23 +181,26 @@ def model(as_of, customer=None, limit=None):
         "customer_count": min(len(selected), limit) if limit else len(selected),
         "truncated": truncated, "cohorts": cohorts, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227); seen = set(); cnt: dict[str, int] = {}
-    cases = [(D(2026, 7, 1), None, None), (D(2023, 7, 1), None, None), (D(2027, 3, 1), None, 2),
-             (D(2026, 7, 1), "ALPHA-1", None), (D(2024, 1, 1), None, 1)]
-    for _ in range(160):
-        as_of = D(2024, 1, 1) + timedelta(days=rng.randrange(0, 1250), seconds=rng.choice((0, 1, 86399)))
-        cases.append((as_of, rng.choice((None, None, "ALPHA-1", "golf-1", "DELTA-1")),
-                      rng.choice((None, 1, 2, 3, 1000))))
-    for as_of, customer, limit in cases:
-        if customer and dict((c, reg) for c, reg, _, _ in CUSTOMERS)[customer] > as_of: continue
-        report = lt.lifetime_report(store, as_of=stamp(as_of), customer_code=customer, limit=limit)
-        assert report == model(as_of, customer, limit), (as_of, customer, limit)
-        seen.update(r["value_band"] for r in report["customers"])
-        for key, hit in (("truncated", report["truncated"]), ("excluded", report["totals"]["excluded_future_customer_count"] > 0),
-                ("negative_total", report["totals"]["historical_value_cents"] < 0),
-                ("out", report["totals"]["rentals_out"] > 0), ("filtered", customer is not None)):
-            cnt[key] = cnt.get(key, 0) + bool(hit)
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = set()
+        cnt: dict[str, int] = {}
+        cases = [(D(2026, 7, 1), None, None), (D(2023, 7, 1), None, None), (D(2027, 3, 1), None, 2),
+                 (D(2026, 7, 1), "ALPHA-1", None), (D(2024, 1, 1), None, 1)]
+        for _ in range(160):
+            as_of = D(2024, 1, 1) + timedelta(days=rng.randrange(0, 1250), seconds=rng.choice((0, 1, 86399)))
+            cases.append((as_of, rng.choice((None, None, "ALPHA-1", "golf-1", "DELTA-1")),
+                          rng.choice((None, 1, 2, 3, 1000))))
+        for as_of, customer, limit in cases:
+            if customer and dict((c, reg) for c, reg, _, _ in CUSTOMERS)[customer] > as_of: continue
+            report = lt.lifetime_report(store, as_of=stamp(as_of), customer_code=customer, limit=limit)
+            assert report == model(as_of, customer, limit), (as_of, customer, limit)
+            seen.update(r["value_band"] for r in report["customers"])
+            for key, hit in (("truncated", report["truncated"]), ("excluded", report["totals"]["excluded_future_customer_count"] > 0),
+                    ("negative_total", report["totals"]["historical_value_cents"] < 0),
+                    ("out", report["totals"]["rentals_out"] > 0), ("filtered", customer is not None)):
+                cnt[key] = cnt.get(key, 0) + bool(hit)
     assert {"champion", "never_rented", "negative_value", "zero_value"} <= seen
     assert all(cnt.get(k, 0) >= 3 for k in ("truncated", "excluded", "out", "filtered")), cnt
 def test_boundaries_validation_rows_single(store: Store) -> None:
@@ -226,12 +229,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             datetime(2026, 7, 1, 9), datetime(2026, 7, 1, 9, tzinfo=OffsetlessTz()),
             datetime(2026, 7, 1, 9, tzinfo=BrokenTz()), datetime(2026, 7, 1, 9, tzinfo=WideTz()),
             datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             lt.lifetime_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     assert lt.lifetime_report(store, as_of=D(2026, 7, 1), limit=1000) == model(D(2026, 7, 1), limit=1000)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     code, doc = run_cli_json(db, capsys, "report", "customer-lifetime", "--at", "2028-01-01T09:00:00Z")
     assert code == 0 and doc["customer_count"] == 1 and doc["truncated"] is False
     assert doc["customers"][0]["customer_code"] == "CUST-1"

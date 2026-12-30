@@ -8,11 +8,10 @@ here.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
 
-from kitward.cli_parser_support import add_trend_pair
+from kitward.cli_parser_support import SubParsers, add_trend_pair
 
 # (command, filters in help order, takes --tax-percent)
 _TRENDS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
@@ -56,10 +55,6 @@ _TRENDS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
 )
 
 
-def register_report4(
-    report: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _instant: Callable[[str], datetime],
-) -> None:
+def register_report4(report: SubParsers, *, _instant: Callable[[str], datetime]) -> None:
     for name, filters, tax in _TRENDS:
         add_trend_pair(report, name, _instant, *filters, tax=tax)

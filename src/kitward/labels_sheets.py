@@ -24,10 +24,7 @@ from kitward.money import format_money
 from kitward.store import Store
 from kitward.validation import require_int
 
-__all__ = [
-    "kit_packing_list",
-    "rental_handover_sheet",
-]
+__all__ = ["kit_packing_list", "rental_handover_sheet"]
 
 
 def kit_packing_list(store: Store, kit_code: str, width: int = 72) -> str:

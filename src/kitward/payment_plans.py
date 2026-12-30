@@ -32,14 +32,14 @@ from datetime import datetime
 from typing import Any
 
 from kitward import ledger
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
+from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.money import format_money
 from kitward.payment_plans_schedule import checked_schedule as _checked_schedule
 from kitward.payment_plans_schedule import plan_schedule
 from kitward.payment_plans_schedule import require_instant as _require_instant
-from kitward.store import Store, utc_now
+from kitward.store import Store, coded_row, utc_now
 from kitward.timeparse import format_instant
-from kitward.validation import optional_text, require_actor, require_code
+from kitward.validation import optional_text, require_actor
 
 __all__ = [
     "PAYMENT_PLAN_MARKER",
@@ -54,10 +54,15 @@ PAYMENT_PLAN_MARKER = "payment plan instalment"
 
 
 def _customer_id(store: Store, customer_code: str) -> tuple[int, str]:
-    code = require_code(customer_code, field="customer_code")
-    row = store.fetch_one("SELECT id, code FROM customers WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"customer {code!r} does not exist", code="not_found")
+    row = coded_row(
+        store,
+        "customers",
+        customer_code,
+        field="customer_code",
+        noun="customer",
+        columns="id, code",
+        exists_message=True,
+    )
     return int(row["id"]), str(row["code"])
 
 

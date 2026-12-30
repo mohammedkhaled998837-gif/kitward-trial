@@ -5,9 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import pytest
-
-from conftest import run_cli_json, seed_cli
+from conftest import Capsys, run_cli_json, seed_cli, write_import_file
 from kitward import bookings
 from kitward.bookings_import import import_bookings_csv
 from kitward.importing import import_records, parse_import_rows
@@ -16,14 +14,14 @@ from kitward.store import Store
 HEADER = "customer_code,asset_code,starts_on,ends_on\n"
 
 
-def _seeded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> str:
+def _seeded(tmp_path: Path, capsys: Capsys) -> str:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys)
     return db
 
 
 def test_import_books_good_rows_and_reports_mistakes_by_spreadsheet_row(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: Capsys
 ) -> None:
     db = _seeded(tmp_path, capsys)
     path = tmp_path / "bookings.csv"
@@ -58,23 +56,25 @@ def test_import_books_good_rows_and_reports_mistakes_by_spreadsheet_row(
 
 
 def test_import_reimport_is_duplicate_and_overlap_is_refused(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: Capsys
 ) -> None:
     db = _seeded(tmp_path, capsys)
-    path = tmp_path / "bookings.csv"
-    path.write_text(HEADER + "CUST-1,DRILL-1,2026-12-27,2026-12-29\n", encoding="utf-8")
-    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", str(path))
+    path = write_import_file(
+        tmp_path, "bookings.csv", HEADER + "CUST-1,DRILL-1,2026-12-27,2026-12-29\n"
+    )
+    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", path)
     assert code == 0
     assert document["booked"] == 1
 
-    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", str(path))
+    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", path)
     assert code == 1
     assert document["booked"] == 0
     assert document["errors"][0]["code"] == "duplicate_booking"
 
-    overlap = tmp_path / "overlap.csv"
-    overlap.write_text(HEADER + "CUST-1,DRILL-1,2026-12-28,2026-12-30\n", encoding="utf-8")
-    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", str(overlap))
+    overlap = write_import_file(
+        tmp_path, "overlap.csv", HEADER + "CUST-1,DRILL-1,2026-12-28,2026-12-30\n"
+    )
+    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", overlap)
     assert code == 1
     assert document["booked"] == 0
     with Store.open(db) as store:
@@ -82,30 +82,27 @@ def test_import_reimport_is_duplicate_and_overlap_is_refused(
 
 
 def test_import_date_format_is_the_users_choice_never_guessed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: Capsys
 ) -> None:
     db = _seeded(tmp_path, capsys)
-    path = tmp_path / "bookings.csv"
-    path.write_text(HEADER + "CUST-1,DRILL-1,27/12/2026,29/12/2026\n", encoding="utf-8")
-    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", str(path))
+    path = write_import_file(
+        tmp_path, "bookings.csv", HEADER + "CUST-1,DRILL-1,27/12/2026,29/12/2026\n"
+    )
+    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", path)
     assert code == 1
     assert document["errors"][0]["code"] == "bad_date"
     with Store.open(db) as store:
         assert bookings.list_reservations(store) == []
 
 
-def test_import_dry_run_writes_nothing_and_semicolons_work(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_import_dry_run_writes_nothing_and_semicolons_work(tmp_path: Path, capsys: Capsys) -> None:
     db = _seeded(tmp_path, capsys)
-    path = tmp_path / "bookings.csv"
-    path.write_text(
+    path = write_import_file(
+        tmp_path,
+        "bookings.csv",
         "customer_code;asset_code;starts_on;ends_on\nCUST-1;DRILL-1;2026-12-27;2026-12-29\n",
-        encoding="utf-8",
     )
-    code, document = run_cli_json(
-        db, capsys, "bookings", "import", "--file", str(path), "--dry-run"
-    )
+    code, document = run_cli_json(db, capsys, "bookings", "import", "--file", path, "--dry-run")
     assert code == 0
     assert document["booked"] == 1
     assert document["dry_run"] is True
@@ -148,9 +145,7 @@ def test_import_bookings_csv_service_shape(store: Store, actor: str) -> None:
     }
 
 
-def test_ends_on_is_return_by_day_not_midnight_deadline(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_ends_on_is_return_by_day_not_midnight_deadline(tmp_path: Path, capsys: Capsys) -> None:
     db = _seeded(tmp_path, capsys)
     path = tmp_path / "bookings.csv"
     path.write_text(HEADER + "CUST-1,DRILL-1,2027-12-27,2027-12-29\n", encoding="utf-8")

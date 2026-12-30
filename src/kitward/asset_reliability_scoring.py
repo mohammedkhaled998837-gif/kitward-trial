@@ -14,6 +14,7 @@ from fractions import Fraction
 from itertools import pairwise
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.asset_report_support import merged_seconds, score_band
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import percent as percent
@@ -21,7 +22,6 @@ from kitward.trend_support import percent as percent
 BANDS = ("excellent", "good", "watch", "poor", "critical", "insufficient_data")
 MIN_EXPOSURE_DAYS = 7
 REPEAT_GAP = timedelta(days=30)
-DAY_SECONDS = 86_400
 
 
 def round2(value: Fraction) -> float:
@@ -129,8 +129,7 @@ def entry(
             Fraction(failure_count * 1000 * DAY_SECONDS, exposure)
         ),
         "longest_repair_seconds": max(
-            (int((ends - begins).total_seconds()) for begins, ends in repair_intervals),
-            default=0,
+            (int((ends - begins).total_seconds()) for begins, ends in repair_intervals), default=0
         ),
         "maintenance_cost_cents": cost,
         "cost_per_failure_cents": (

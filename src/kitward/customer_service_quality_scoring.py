@@ -60,9 +60,7 @@ def delivery_figures(rentals: list[dict[str, Any]]) -> tuple[int, int, int]:
 
 
 def entry(
-    customer: dict[str, Any],
-    rentals: list[dict[str, Any]],
-    scores: dict[int, int],
+    customer: dict[str, Any], rentals: list[dict[str, Any]], scores: dict[int, int]
 ) -> dict[str, Any]:
     quoted = sum(rental["quoted_cents"] for rental in rentals)
     rental_charges = sum(rental["rental_cents"] for rental in rentals)

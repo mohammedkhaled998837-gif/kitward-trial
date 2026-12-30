@@ -13,9 +13,8 @@ from typing import Any
 
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import required_moment as moment  # noqa: F401  (re-exported)
-
-Instant = datetime | str
 
 STAGES = ("created", "confirmed", "checked_out", "returned")
 

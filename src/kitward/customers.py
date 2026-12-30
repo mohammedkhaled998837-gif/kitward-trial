@@ -15,10 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import NotFoundError
 from kitward.money import require_cents
 from kitward.registry import _check_duplicate, _now, _require_bool
-from kitward.store import Store
+from kitward.store import Store, coded_row
 from kitward.validation import (
     optional_text,
     refuse_nameless_name,
@@ -29,11 +28,7 @@ from kitward.validation import (
 
 
 def _customer_row(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="customer code")
-    row = store.fetch_one("SELECT * FROM customers WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no customer with code {cleaned!r}", code="customer_not_found")
-    return row
+    return coded_row(store, "customers", code, field="customer code", noun="customer")
 
 
 def add_customer(
@@ -56,7 +51,7 @@ def add_customer(
     cleaned_contact = optional_text(contact, field="customer contact")
     limit = require_cents(credit_limit_cents, field="credit limit", minimum=0)
     with store.transaction() as conn:
-        _check_duplicate(store, "SELECT id FROM customers WHERE code = ?", cleaned_code, "customer")
+        _check_duplicate(store, "SELECT code FROM customers", cleaned_code, "customer")
         cursor = conn.execute(
             "INSERT INTO customers(code, name, contact, credit_limit_cents, blocked, "
             "created_at) VALUES (?, ?, ?, ?, 0, ?)",

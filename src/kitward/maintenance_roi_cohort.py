@@ -69,8 +69,7 @@ def load(
 
     def month_bucket(moment: datetime) -> dict[str, int]:
         return month_buckets.setdefault(
-            moment.strftime("%Y-%m"),
-            {"maintenance_cost_cents": 0, "revenue_cents": 0, "orders": 0},
+            moment.strftime("%Y-%m"), {"maintenance_cost_cents": 0, "revenue_cents": 0, "orders": 0}
         )
 
     cursor = start.replace(day=1, hour=0, minute=0, second=0)
@@ -108,7 +107,7 @@ def load(
                 kind = kind_buckets.setdefault(
                     str(order["kind"]).casefold(),
                     {"kind": "", "orders": 0, "cost_cents": 0, "preventive_orders": 0,
-                     "recorded_downtime_seconds": 0},
+                     "recorded_downtime_seconds": 0}
                 )  # fmt: skip
                 kind["kind"] = str(order["kind"])
                 kind["orders"] += 1

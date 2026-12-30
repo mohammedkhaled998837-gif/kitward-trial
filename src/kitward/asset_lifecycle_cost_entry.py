@@ -12,20 +12,14 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.asset_report_support import score_band
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
+from kitward.trend_support import rounded_cents as round_cents
 
-SECONDS_PER_DAY = 86_400
 DAYS_PER_YEAR = 365
-
-
-def round_cents(value: Fraction) -> int:
-    """An exact fraction of cents rounded half away from zero."""
-    sign = -1 if value < 0 else 1
-    magnitude = abs(value)
-    return sign * ((2 * magnitude.numerator + magnitude.denominator) // (2 * magnitude.denominator))
 
 
 def band(revenue: int, lifecycle_cost: int) -> tuple[str, Fraction | None]:

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import ConflictError, NotFoundError, ValidationError
-from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant
+from kitward.errors import ValidationError
+from kitward.registry_places import check_duplicate
+from kitward.store import Store, coded_row
+from kitward.store import now_text as _now
 from kitward.validation import checked_optional_text as _checked_optional_text
 from kitward.validation import (
     require_actor,
@@ -21,16 +22,10 @@ from kitward.validation import (
 )
 
 
-def _now() -> str:
-    return format_instant(utc_now())
-
-
 def _vendor_row(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="vendor code")
-    row = store.fetch_one("SELECT * FROM vendors WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no vendor with code {cleaned!r}", code="vendor_not_found")
-    return row
+    return coded_row(
+        store, "SELECT * FROM vendors WHERE code = ?", code, field="vendor code", noun="vendor"
+    )
 
 
 def create_vendor(
@@ -80,10 +75,7 @@ def create_vendor(
         )
     lead = lead_time_days
     with store.transaction() as conn:
-        if store.fetch_one("SELECT id FROM vendors WHERE code = ?", (cleaned_code,)):
-            raise ConflictError(
-                f"vendor code {cleaned_code!r} is already in use", code="duplicate_code"
-            )
+        check_duplicate(store, "SELECT code FROM vendors", cleaned_code, "vendor")
         cursor = conn.execute(
             "INSERT INTO vendors(code, name, contact_email, lead_time_days, active, created_at) "
             "VALUES (?, ?, ?, ?, 1, ?)",

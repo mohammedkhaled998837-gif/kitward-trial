@@ -45,8 +45,8 @@ from kitward.asset_photos_markers import MAX_ID as _MAX_ID
 from kitward.asset_photos_markers import PHOTO_KINDS, REGISTERED_ACTION
 from kitward.asset_photos_markers import RENTAL_KINDS as _RENTAL_KINDS
 from kitward.asset_photos_markers import photos as _photos
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
-from kitward.store import Store
+from kitward.errors import ConflictError, StateError, ValidationError
+from kitward.store import Store, row_or_refuse
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import (
     checked_optional_text,
@@ -82,16 +82,18 @@ def _asset_row(store: Store, asset_code: str) -> dict[str, Any]:
 
 
 def _rental_row(store: Store, rental_id: int) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT r.id, r.reservation_id, r.checked_out_at, r.due_at, "
-        "r.returned_at, r.status, cu.code AS customer_code "
-        "FROM rentals r JOIN reservations rv ON rv.id = r.reservation_id "
-        "JOIN customers cu ON cu.id = rv.customer_id WHERE r.id = ?",
+    return row_or_refuse(
+        store,
+        (
+            "SELECT r.id, r.reservation_id, r.checked_out_at, r.due_at, "
+            "r.returned_at, r.status, cu.code AS customer_code "
+            "FROM rentals r JOIN reservations rv ON rv.id = r.reservation_id "
+            "JOIN customers cu ON cu.id = rv.customer_id WHERE r.id = ?"
+        ),
         (rental_id,),
+        f"no rental with id {rental_id}",
+        error_code="rental_not_found",
     )
-    if row is None:
-        raise NotFoundError(f"no rental with id {rental_id}", code="rental_not_found")
-    return row
 
 
 def register_photo(

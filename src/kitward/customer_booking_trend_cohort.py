@@ -12,11 +12,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
 from kitward.scoped_trend_support import cohort_blank_fn
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-
-STATUSES = ("draft", "confirmed", "fulfilled", "cancelled", "expired")
 
 blank = cohort_blank_fn(
     ("zero", "bookings quoted_cents converted_quoted_cents deposit_cents lines"),

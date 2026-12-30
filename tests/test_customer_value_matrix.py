@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import audit_count, raises_code
+from conftest import OffsetlessTz as _Offsetless
+from conftest import assert_validation_refusals, audit_count, raises_code, unchanged
 from kitward.customer_value_matrix import (
     customer_value_cell,
     value_matrix_report,
@@ -147,15 +148,11 @@ def _seed_matrix(store: Store) -> None:
 
 def test_matrix_cells_exact(store: Store) -> None:
     _seed_matrix(store)
-    before = audit_count(store)
-    report = value_matrix_report(store, as_of=AS_OF)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = value_matrix_report(store, as_of=AS_OF)
 
     assert report["thresholds"] == {"high_value_cents": 54_000, "medium_value_cents": 10_800}
-    assert report["recent_window"] == {
-        "starts_after": "2025-07-01T00:00:00Z",
-        "ends_at": AS_OF,
-    }
+    assert report["recent_window"] == {"starts_after": "2025-07-01T00:00:00Z", "ends_at": AS_OF}
     assert report["prior_window"] == {
         "starts_after": "2024-07-01T00:00:00Z",
         "ends_at": "2025-07-01T00:00:00Z",
@@ -347,17 +344,11 @@ def test_single_lookup_errors(store: Store) -> None:
     _seed_matrix(store)
     with raises_code(NotFoundError, "customer_not_found"):
         customer_value_cell(store, "NOPE", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        customer_value_cell(store, "FUTURE", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_report"):
-        value_matrix_rows({"customers": [{"customer_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        value_matrix_rows({})
-
-
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
+    assert_validation_refusals(
+        ("bad_time", lambda: customer_value_cell(store, "FUTURE", as_of=AS_OF)),
+        ("bad_report", lambda: value_matrix_rows({"customers": [{"customer_code": "X"}]})),
+        ("bad_report", lambda: value_matrix_rows({})),
+    )
 
 
 @pytest.mark.parametrize(

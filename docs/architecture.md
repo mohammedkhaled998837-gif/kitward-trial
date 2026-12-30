@@ -499,6 +499,7 @@ whole package; if a module is not named here it does not exist.
 | `asset_revenue_trend_cohort` | Asset revenue trend cohort |
 | `scoped_trend_support` | Shared report scaffolding for the customer, depot and kit trend reports |
 | `trend_support` | Shared support for the monthly trend reports |
+| `trend_engine` | One trend engine: each trend report is a small definition (metric, scope, explicit attribution rule) calling the shared engine |
 | `category_trend_support` | Shared scaffolding for per-category trend reports |
 | `asset_revenue_trend_reading` | Asset revenue trend reading |
 | `customer_revenue_trend` | Customer revenue trend |
@@ -661,9 +662,11 @@ whole package; if a module is not named here it does not exist.
 | `asset_balance_trend_cohort` | Asset balance trend cohort |
 | `asset_balance_trend_reading` | Asset balance trend reading |
 | `depot_balance_trend` | Depot balance trend |
+| `depot_trend_report` | Depot trend report |
 | `depot_balance_trend_cohort` | Depot balance trend cohort |
 | `kit_balance_trend` | Kit balance trend |
 | `kit_balance_trend_cohort` | Kit balance trend cohort |
+| `kit_trend_report` | Kit trend report |
 | `category_balance_trend` | Category balance trend |
 | `category_balance_trend_cohort` | Category balance trend cohort |
 | `asset_invoice_trend` | Asset invoice trend |

@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import ConflictError, NotFoundError, ValidationError
-from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant
+from kitward.errors import ConflictError, ValidationError
+from kitward.store import Store
+from kitward.store import coded_row as _coded_row
+from kitward.store import now_text as now
 from kitward.validation import (
     optional_text,
     refuse_nameless_name,
@@ -24,10 +25,6 @@ from kitward.validation import (
 )
 
 
-def now() -> str:
-    return format_instant(utc_now())
-
-
 def require_bool(value: bool, *, field: str) -> bool:
     if not isinstance(value, bool):
         raise ValidationError(f"{field} must be true or false, got {value!r}", code="bad_bool")
@@ -35,29 +32,35 @@ def require_bool(value: bool, *, field: str) -> bool:
 
 
 def check_duplicate(store: Store, sql: str, code: str, kind: str) -> None:
-    if store.fetch_one(sql, (code,)) is not None:
-        raise ConflictError(f"{kind} code {code!r} is already in use", code="duplicate_code")
+    """Refuse a code already registered, letter case aside.
+
+    ``sql`` selects the stored codes of one kind. The import path
+    already treats codes differing only by letter case as the same
+    code; registering by hand must not open a second row under the
+    other spelling, splitting one identity -- a customer's debt,
+    credit limit and block, a vendor's orders, an operator's role,
+    a stocked item's price and shelf -- across two rows. Every
+    registered kind (customer, asset, depot, category, kit, vendor,
+    operator, consumable, spare part) checks through here.
+    """
+    for row in store.fetch_all(sql):
+        stored = str(row["code"])
+        if stored.casefold() == code.casefold():
+            if stored != code:
+                raise ConflictError(
+                    f"{kind} code {code!r} already exists as {stored!r}; "
+                    "codes that differ only by letter case are the same code",
+                    code="duplicate_code",
+                )
+            raise ConflictError(f"{kind} code {code!r} is already in use", code="duplicate_code")
 
 
 def depot_row(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="depot code")
-    row = store.fetch_one("SELECT * FROM depots WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no depot with code {cleaned!r}", code="depot_not_found")
-    return row
+    return _coded_row(store, "depots", code, field="depot code", noun="depot")
 
 
 def category_row(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="category code")
-    row = store.fetch_one("SELECT * FROM categories WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no category with code {cleaned!r}", code="category_not_found")
-    return row
-
-
-# --------------------------------------------------------------------------
-# Depots
-# --------------------------------------------------------------------------
+    return _coded_row(store, "categories", code, field="category code", noun="category")
 
 
 def add_depot(store: Store, actor: str, code: str, name: str, address: str = "") -> dict[str, Any]:
@@ -68,7 +71,7 @@ def add_depot(store: Store, actor: str, code: str, name: str, address: str = "")
     cleaned_name = require_text(name, field="depot name")
     cleaned_address = optional_text(address, field="depot address")
     with store.transaction() as conn:
-        check_duplicate(store, "SELECT id FROM depots WHERE code = ?", cleaned_code, "depot")
+        check_duplicate(store, "SELECT code FROM depots", cleaned_code, "depot")
         cursor = conn.execute(
             "INSERT INTO depots(code, name, address, active, created_at) VALUES (?, ?, ?, 1, ?)",
             (cleaned_code, cleaned_name, cleaned_address, now()),
@@ -113,7 +116,7 @@ def add_category(store: Store, actor: str, code: str, name: str) -> dict[str, An
     refuse_nameless_name(name, field="category name")
     cleaned_name = require_text(name, field="category name")
     with store.transaction() as conn:
-        check_duplicate(store, "SELECT id FROM categories WHERE code = ?", cleaned_code, "category")
+        check_duplicate(store, "SELECT code FROM categories", cleaned_code, "category")
         cursor = conn.execute(
             "INSERT INTO categories(code, name, created_at) VALUES (?, ?, ?)",
             (cleaned_code, cleaned_name, now()),

@@ -37,12 +37,12 @@ from typing import Any
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant
+from kitward.validation import MAX_ID as _MAX_ID
 from kitward.validation import require_actor, require_code, require_int, require_text
 
 # A digest is a working list, not a bulk-import channel; the same cap
 # the other id selections in the codebase use.
 MAX_DIGEST_IDS = 1000
-_MAX_ID = 2**63 - 1
 
 _UNREAD_SELECT = (
     "SELECT n.id, c.code AS customer_code, c.name AS customer_name, "
@@ -122,10 +122,7 @@ def _kind_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def unread_digest(
-    store: Store,
-    *,
-    customer_code: str | None = None,
-    kind: str | None = None,
+    store: Store, *, customer_code: str | None = None, kind: str | None = None
 ) -> dict[str, Any]:
     """All unread notifications, grouped by customer and by kind.
 
@@ -246,8 +243,7 @@ def _checked_ids(ids: Sequence[int]) -> list[int]:
     if duplicates:
         named = ", ".join(str(value) for value in duplicates)
         raise ValidationError(
-            f"ids names notification(s) more than once: {named}",
-            code="duplicate_notification",
+            f"ids names notification(s) more than once: {named}", code="duplicate_notification"
         )
     return checked
 

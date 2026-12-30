@@ -14,7 +14,9 @@ from datetime import timedelta
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     at,
+    audit_count,
     insert_maintenance,
     insert_reservation,
     insert_transfer,
@@ -22,6 +24,7 @@ from conftest import (
     seed_fleet,
     set_asset_status,
     stamp,
+    unchanged,
 )
 from kitward import maintenance_scheduling
 from kitward.errors import NotFoundError, StateError, ValidationError
@@ -32,12 +35,7 @@ def seed_world(store: Store) -> int:
     """Seed the fleet and GEN-1 holds; return the maintenance order id."""
     seed_fleet(store)
     insert_reservation(
-        store,
-        1,
-        [(1, 10000)],
-        starts_at=stamp(at(1)),
-        ends_at=stamp(at(3)),
-        quoted_cents=20000,
+        store, 1, [(1, 10000)], starts_at=stamp(at(1)), ends_at=stamp(at(3)), quoted_cents=20000
     )
     insert_maintenance(store, 1, at(4), at(4, hours=8), "scheduled")
     insert_transfer(store, 1, at(5), at(6), "planned")
@@ -61,19 +59,12 @@ def seed_world(store: Store) -> int:
     return int(row["id"])
 
 
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
-
-
 def test_proposals_avoid_bookings_exactly(store: Store) -> None:
     seed_world(store)
-    before = audit_count(store)
-    report = maintenance_scheduling.propose_maintenance_windows(
-        store, "GEN-1", duration_hours=16, earliest=at(1), latest=at(6), count=2
-    )
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = maintenance_scheduling.propose_maintenance_windows(
+            store, "GEN-1", duration_hours=16, earliest=at(1), latest=at(6), count=2
+        )
     assert report["proposal_count"] == 2
     assert report["hold_count"] == 3
     assert report["free_gap_count"] == 2
@@ -98,13 +89,7 @@ def test_proposals_avoid_bookings_exactly(store: Store) -> None:
 def test_buffer_keeps_clear_space_from_holds(store: Store) -> None:
     seed_world(store)
     report = maintenance_scheduling.propose_maintenance_windows(
-        store,
-        "GEN-1",
-        duration_hours=24,
-        earliest=at(1),
-        latest=at(6),
-        count=3,
-        buffer_hours=12,
+        store, "GEN-1", duration_hours=24, earliest=at(1), latest=at(6), count=3, buffer_hours=12
     )
     # Booking buffer runs to Thu 21:00, maintenance buffer Fri 21:00 to
     # Sat 05:00 and the transfer buffer starts Fri 21:00, so the first
@@ -112,13 +97,7 @@ def test_buffer_keeps_clear_space_from_holds(store: Store) -> None:
     assert report["proposal_count"] == 0
     assert report["largest_free_gap_seconds"] == 0
     relaxed = maintenance_scheduling.propose_maintenance_windows(
-        store,
-        "GEN-1",
-        duration_hours=8,
-        earliest=at(3),
-        latest=at(4),
-        count=1,
-        buffer_hours=4,
+        store, "GEN-1", duration_hours=8, earliest=at(3), latest=at(4), count=1, buffer_hours=4
     )
     proposal = relaxed["proposals"][0]
     assert proposal["starts_at"] == "2026-02-05T13:00:00Z"
@@ -270,14 +249,8 @@ def test_proposal_rows_flatten(store: Store) -> None:
         ({"duration_hours": 8, "count": 21}, "bad_int"),
         ({"duration_hours": 8, "buffer_hours": -1}, "bad_int"),
         ({"duration_hours": 8, "workday_start_hour": 8}, "bad_workday"),
-        (
-            {"duration_hours": 8, "workday_start_hour": 17, "workday_end_hour": 8},
-            "bad_workday",
-        ),
-        (
-            {"duration_hours": 8, "workday_start_hour": 24, "workday_end_hour": 24},
-            "bad_int",
-        ),
+        ({"duration_hours": 8, "workday_start_hour": 17, "workday_end_hour": 8}, "bad_workday"),
+        ({"duration_hours": 8, "workday_start_hour": 24, "workday_end_hour": 24}, "bad_int"),
     ],
 )
 def test_proposal_validation_matrix(store: Store, kwargs: dict[str, object], code: str) -> None:
@@ -294,22 +267,30 @@ def test_proposal_validation_matrix(store: Store, kwargs: dict[str, object], cod
 
 def test_bad_instants_and_unknown_asset(store: Store) -> None:
     seed_fleet(store)
-    with raises_code(ValidationError, "bad_window"):
-        maintenance_scheduling.propose_maintenance_windows(
-            store, "GEN-1", duration_hours=8, earliest=at(2), latest=at(1)
-        )
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_scheduling.propose_maintenance_windows(
-            store,
-            "GEN-1",
-            duration_hours=8,
-            earliest=at() + timedelta(microseconds=500000),
-            latest=at(7),
-        )
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_scheduling.check_maintenance_window(
-            store, "GEN-1", "2026-02-02T09:00:00.5Z", at(1)
-        )
+    assert_validation_refusals(
+        (
+            "bad_window",
+            lambda: maintenance_scheduling.propose_maintenance_windows(
+                store, "GEN-1", duration_hours=8, earliest=at(2), latest=at(1)
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_scheduling.propose_maintenance_windows(
+                store,
+                "GEN-1",
+                duration_hours=8,
+                earliest=at() + timedelta(microseconds=500000),
+                latest=at(7),
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: maintenance_scheduling.check_maintenance_window(
+                store, "GEN-1", "2026-02-02T09:00:00.5Z", at(1)
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "asset_not_found"):
         maintenance_scheduling.propose_maintenance_windows(
             store, "NOPE-1", duration_hours=8, earliest=at(), latest=at(7)

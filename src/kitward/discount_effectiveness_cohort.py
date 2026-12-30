@@ -9,61 +9,42 @@ from kitward.discount_effectiveness_scoring import percent as _percent
 from kitward.pricing import GRACE
 from kitward.store import Store
 from kitward.timeparse import billable_days, parse_instant
+from kitward.trend_support import booking_cohort
 from kitward.trend_support import discount_band as _band
+
+_QUERIES = (
+    "SELECT r.id, r.status, r.starts_at, r.ends_at, r.created_at, r.quoted_cents, "
+    "c.code AS customer_code, EXISTS (SELECT 1 FROM rentals rt "
+    "WHERE rt.reservation_id = r.id) AS has_rental, EXISTS (SELECT 1 FROM rentals rt "
+    "WHERE rt.reservation_id = r.id AND rt.returned_at IS NOT NULL) AS any_returned "
+    "FROM reservations r JOIN customers c ON c.id = r.customer_id "
+    "WHERE {condition} ORDER BY r.created_at, r.id",
+    "SELECT l.reservation_id, l.daily_rate_cents, a.code AS asset_code, d.code AS "
+    "depot_code, g.code AS category_code FROM reservation_lines l "
+    "JOIN assets a ON a.id = l.asset_id JOIN depots d ON d.id = a.depot_id "
+    "JOIN categories g ON g.id = a.category_id "
+    "WHERE l.reservation_id IN ({marks}) ORDER BY d.code, a.code",
+    "SELECT rt.reservation_id, COALESCE(ch.billed, 0) AS billed_cents, "
+    "COALESCE(ch.rental, 0) AS rental_cents, COALESCE(pay.cash, 0) AS cash_cents, "
+    "COALESCE(pay.writeoff, 0) AS writeoff_cents FROM "
+    "(SELECT DISTINCT reservation_id FROM rentals) rt LEFT JOIN "
+    "(SELECT r2.reservation_id AS reservation_id, SUM(ch2.amount_cents) AS billed, "
+    "SUM(CASE WHEN ch2.kind = 'rental' THEN ch2.amount_cents ELSE 0 END) AS rental "
+    "FROM charges ch2 JOIN rentals r2 ON r2.id = ch2.rental_id GROUP BY r2.reservation_id) "
+    "ch ON ch.reservation_id = rt.reservation_id LEFT JOIN "
+    "(SELECT r3.reservation_id AS reservation_id, SUM(CASE WHEN p.kind = 'payment' "
+    "THEN p.amount_cents WHEN p.kind = 'refund' AND lower(p.note) NOT LIKE "
+    "'deposit refund%' THEN -p.amount_cents ELSE 0 END) AS cash, "
+    "SUM(CASE WHEN p.kind = 'writeoff' THEN p.amount_cents ELSE 0 END) AS writeoff "
+    "FROM payments p JOIN rentals r3 ON r3.id = p.rental_id GROUP BY r3.reservation_id) "
+    "pay ON pay.reservation_id = rt.reservation_id WHERE rt.reservation_id IN ({marks})",
+)
 
 
 def cohort(store: Store, condition: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
     """Bookings with lines, audit and money; condition is a fixed
     literal from the report module, values bound parameters."""
-    reservations = store.fetch_all(
-        "SELECT r.id, r.status, r.starts_at, r.ends_at, r.created_at, r.quoted_cents, "  # noqa: S608
-        "c.code AS customer_code, EXISTS (SELECT 1 FROM rentals rt "
-        "WHERE rt.reservation_id = r.id) AS has_rental, EXISTS (SELECT 1 FROM rentals rt "
-        "WHERE rt.reservation_id = r.id AND rt.returned_at IS NOT NULL) AS any_returned "
-        "FROM reservations r JOIN customers c ON c.id = r.customer_id "
-        f"WHERE {condition} ORDER BY r.created_at, r.id",
-        params,
-    )
-    if not reservations:
-        return []
-    ids = [int(row["id"]) for row in reservations]
-    marks = ", ".join("?" for _ in ids)
-    lines = store.fetch_all(
-        "SELECT l.reservation_id, l.daily_rate_cents, a.code AS asset_code, d.code AS "  # noqa: S608
-        "depot_code, g.code AS category_code FROM reservation_lines l "
-        "JOIN assets a ON a.id = l.asset_id JOIN depots d ON d.id = a.depot_id "
-        "JOIN categories g ON g.id = a.category_id "
-        f"WHERE l.reservation_id IN ({marks}) ORDER BY d.code, a.code",
-        tuple(ids),
-    )
-    audits = store.fetch_all(
-        "SELECT entity_id FROM audit_log WHERE entity = 'reservation' AND "  # noqa: S608
-        f"action = 'reservation.confirmed' AND entity_id IN ({marks})",
-        tuple(ids),
-    )
-    money = store.fetch_all(
-        "SELECT rt.reservation_id, COALESCE(ch.billed, 0) AS billed_cents, "  # noqa: S608
-        "COALESCE(ch.rental, 0) AS rental_cents, COALESCE(pay.cash, 0) AS cash_cents, "
-        "COALESCE(pay.writeoff, 0) AS writeoff_cents FROM "
-        "(SELECT DISTINCT reservation_id FROM rentals) rt LEFT JOIN "
-        "(SELECT r2.reservation_id AS reservation_id, SUM(ch2.amount_cents) AS billed, "
-        "SUM(CASE WHEN ch2.kind = 'rental' THEN ch2.amount_cents ELSE 0 END) AS rental "
-        "FROM charges ch2 JOIN rentals r2 ON r2.id = ch2.rental_id GROUP BY r2.reservation_id) "
-        "ch ON ch.reservation_id = rt.reservation_id LEFT JOIN "
-        "(SELECT r3.reservation_id AS reservation_id, SUM(CASE WHEN p.kind = 'payment' "
-        "THEN p.amount_cents WHEN p.kind = 'refund' AND lower(p.note) NOT LIKE "
-        "'deposit refund%' THEN -p.amount_cents ELSE 0 END) AS cash, "
-        "SUM(CASE WHEN p.kind = 'writeoff' THEN p.amount_cents ELSE 0 END) AS writeoff "
-        "FROM payments p JOIN rentals r3 ON r3.id = p.rental_id GROUP BY r3.reservation_id) "
-        f"pay ON pay.reservation_id = rt.reservation_id WHERE rt.reservation_id IN ({marks})",
-        tuple(ids),
-    )
-    lines_by: dict[int, list[Any]] = {}
-    for line in lines:
-        lines_by.setdefault(int(line["reservation_id"]), []).append(line)
-    confirmed = {int(row["entity_id"]) for row in audits}
-    money_by = {int(row["reservation_id"]): row for row in money}
-    return [entry(row, lines_by, confirmed, money_by) for row in reservations]
+    return booking_cohort(store, condition, params, _QUERIES, entry)
 
 
 def entry(

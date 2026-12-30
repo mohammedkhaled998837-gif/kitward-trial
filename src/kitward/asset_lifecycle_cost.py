@@ -26,7 +26,6 @@ are exact rationals rounded half-up at presentation. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_lifecycle_cost_cohort import load as _load
@@ -39,16 +38,11 @@ from kitward.asset_report_support import registered_filter as _filter
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
 
-__all__ = [
-    "Instant",
-    "asset_lifecycle_cost",
-    "lifecycle_cost_report",
-    "lifecycle_cost_rows",
-]
+__all__ = ["Instant", "asset_lifecycle_cost", "lifecycle_cost_report", "lifecycle_cost_rows"]
 
-Instant = datetime | str
 
 _BANDS = ("recovered", "near", "behind", "deep", "no_revenue", "no_cost")
 

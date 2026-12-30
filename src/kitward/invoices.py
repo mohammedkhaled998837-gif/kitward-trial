@@ -22,7 +22,7 @@ tax and is not owed a tax credit by this document.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from kitward.errors import ValidationError
@@ -30,11 +30,12 @@ from kitward.invoices_render import render_invoice_csv, render_invoice_text
 from kitward.ledger import CHARGE_KINDS, rental_statement
 from kitward.money import percent_of
 from kitward.store import Store, utc_now
+from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant, parse_instant
+from kitward.validation import require_aware
 
 __all__ = ["build_invoice", "render_invoice_csv", "render_invoice_text"]
 
-UTC = timezone.utc
 
 _KIND_LABELS = {
     "rental": "Rental",
@@ -47,30 +48,11 @@ _KIND_LABELS = {
 
 
 def _require_aware(moment: datetime, *, field: str) -> datetime:
-    refusal = f"{field} must be an aware datetime with an explicit offset"
-    if not isinstance(moment, datetime) or moment.tzinfo is None:
-        raise ValidationError(refusal, code="bad_time")
-    try:
-        offset = moment.utcoffset()
-    except Exception as exc:  # a broken tzinfo must not crash raw
-        raise ValidationError(refusal, code="bad_time") from exc
-    if not isinstance(offset, timedelta) or not -timedelta(hours=24) < offset < timedelta(hours=24):
-        # No offset is naive in effect, and a non-timedelta or day-wide
-        # offset is broken; converting either crashes raw (or silently
-        # reads local time) instead of refusing typed.
-        raise ValidationError(refusal, code="bad_time")
-    if moment.microsecond:
-        # Stored instants are second-precision; truncating would move
-        # the issued instant (and possibly its year) silently.
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    try:
-        return moment.astimezone(UTC)
-    except OverflowError as exc:
-        # The UTC equivalent leaves the representable range, so the
-        # issued instant (and its invoice year) could never be stated.
-        raise ValidationError(
-            f"{field} is outside the representable range", code="bad_time"
-        ) from exc
+    # Fractional seconds are refused before the range check, as they
+    # always were here: truncating would move the issued instant (and
+    # possibly its year) silently.
+    checked = require_aware(moment, field=field, fractional_before_range=True)
+    return checked.astimezone(UTC)
 
 
 def _checked_int(value: int, *, field: str, minimum: int, maximum: int | None = None) -> int:

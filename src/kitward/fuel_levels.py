@@ -174,14 +174,7 @@ def record_fuel_out(
             "INSERT INTO rental_fuel_levels(rental_id, asset_id, checkout_level_percent, "
             "return_level_percent, refill_price_cents_per_percent, charge_id, waived_reason, "
             "recorded_by, created_at, returned_at) VALUES (?, ?, ?, NULL, ?, NULL, '', ?, ?, NULL)",
-            (
-                rental_id,
-                line["asset_id"],
-                level,
-                price,
-                actor,
-                format_instant(utc_now()),
-            ),
+            (rental_id, line["asset_id"], level, price, actor, format_instant(utc_now())),
         )
         store.audit(
             actor,
@@ -289,8 +282,7 @@ def waive_fuel_charge(
         charge = store.fetch_one("SELECT * FROM charges WHERE id = ?", (row["charge_id"],))
         if charge is None:
             raise EnvironmentError_(
-                "the posted fuel charge could not be read back",
-                code="fuel_level_read_failed",
+                "the posted fuel charge could not be read back", code="fuel_level_read_failed"
             )
         reversal = insert_charge(
             store,
@@ -300,8 +292,7 @@ def waive_fuel_charge(
             f"fuel refill waived {line['asset_code']}: {reason}",
         )
         store.connection.execute(
-            "UPDATE rental_fuel_levels SET waived_reason = ? WHERE id = ?",
-            (reason, row["id"]),
+            "UPDATE rental_fuel_levels SET waived_reason = ? WHERE id = ?", (reason, row["id"])
         )
         store.audit(
             actor,

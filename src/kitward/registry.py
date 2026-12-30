@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.asset_report_support import asset_row
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
+from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.money import require_cents
 from kitward.pricing import RateBands
 from kitward.registry_places import (
@@ -33,9 +33,9 @@ from kitward.registry_places import (
 from kitward.registry_places import category_row as _category_row
 from kitward.registry_places import check_duplicate as _check_duplicate
 from kitward.registry_places import depot_row as _depot_row
-from kitward.registry_places import now as _now
 from kitward.registry_places import require_bool as _require_bool
-from kitward.store import Store
+from kitward.store import Store, coded_row
+from kitward.store import now_text as _now
 from kitward.validation import (
     cleaned_identifier,
     optional_text,
@@ -173,7 +173,7 @@ def add_asset(
     with store.transaction() as conn:
         category = _category_row(store, category_code)
         depot = _depot_row(store, depot_code)
-        _check_duplicate(store, "SELECT id FROM assets WHERE code = ?", cleaned_code, "asset")
+        _check_duplicate(store, "SELECT code FROM assets", cleaned_code, "asset")
         if cleaned_serial:
             # One serial is one machine, case aside, as on import; a
             # serial stored with a hidden character before that
@@ -215,11 +215,7 @@ def add_asset(
             ),
         )
         store.audit(
-            actor,
-            "asset.create",
-            "asset",
-            cursor.lastrowid,
-            f"{cleaned_code} at {depot['code']}",
+            actor, "asset.create", "asset", cursor.lastrowid, f"{cleaned_code} at {depot['code']}"
         )
         return _asset_row(store, cleaned_code)
 
@@ -327,7 +323,7 @@ def create_kit(
     if len(set(cleaned_assets)) != len(cleaned_assets):
         raise ValidationError("a kit cannot contain the same asset twice", code="duplicate_asset")
     with store.transaction() as conn:
-        _check_duplicate(store, "SELECT id FROM kits WHERE code = ?", cleaned_code, "kit")
+        _check_duplicate(store, "SELECT code FROM kits", cleaned_code, "kit")
         assets = [_asset_row(store, item) for item in cleaned_assets]
         cursor = conn.execute(
             "INSERT INTO kits(code, name, created_at) VALUES (?, ?, ?)",
@@ -336,8 +332,7 @@ def create_kit(
         kit_id = cursor.lastrowid
         for asset in assets:
             conn.execute(
-                "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)",
-                (kit_id, asset["id"]),
+                "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit_id, asset["id"])
             )
         store.audit(
             actor,
@@ -350,10 +345,7 @@ def create_kit(
 
 
 def get_kit(store: Store, code: str) -> dict[str, Any]:
-    cleaned = require_code(code, field="kit code")
-    row = store.fetch_one("SELECT * FROM kits WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no kit with code {cleaned!r}", code="kit_not_found")
+    row = coded_row(store, "SELECT * FROM kits WHERE code = ?", code, field="kit code", noun="kit")
     return _kit_dict(store, row)
 
 

@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import insert_asset, insert_category, insert_depot, raises_code, set_asset_status
+from conftest import (
+    UTC,
+    assert_validation_refusals,
+    insert_asset,
+    insert_category,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    set_asset_status,
+)
 from kitward.errors import NotFoundError, ValidationError
 from kitward.maintenance import complete_maintenance, schedule_maintenance
 from kitward.maintenance_forecast import forecast_rows, maintenance_forecast
@@ -14,7 +23,6 @@ from kitward.meter_log import record_reading
 from kitward.service_plans import create_plan, deactivate_plan
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 
 
@@ -33,8 +41,7 @@ def done_order(
 
 @pytest.fixture()
 def world(store: Store, actor: str) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     category = insert_category(store, "POWER")
     insert_asset(store, "GEN-1", north, category)
     insert_asset(store, "GEN-2", north, category)
@@ -229,13 +236,7 @@ def test_unforecastable_plan_counted(store: Store, actor: str) -> None:
     category = insert_category(store, "PLANT")
     insert_asset(store, "GEN-1", depot, category)
     create_plan(
-        store,
-        actor,
-        "GEN-1",
-        "oil service",
-        30,
-        None,
-        datetime(9999, 12, 20, 9, 0, tzinfo=UTC),
+        store, actor, "GEN-1", "oil service", 30, None, datetime(9999, 12, 20, 9, 0, tzinfo=UTC)
     )
     report = maintenance_forecast(store, as_of=AS_OF, within_days=30)
     assert report["count"] == 0
@@ -259,18 +260,14 @@ def test_projection_rounds_up_to_whole_second(store: Store, actor: str) -> None:
 
 
 def test_validation_matrix(world: Store) -> None:
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_forecast(world, as_of=AS_OF, within_days=-1)
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_forecast(world, as_of=AS_OF, within_days=True)
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_forecast(world, as_of=AS_OF, within_days=3651)
-    with raises_code(ValidationError, "bad_int"):
-        maintenance_forecast(world, as_of=AS_OF, trend_window_days=0)
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_forecast(world, as_of=datetime(2026, 3, 1, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        maintenance_forecast(world, as_of="2026-03-01T09:00:00.500Z")
+    assert_validation_refusals(
+        ("bad_int", lambda: maintenance_forecast(world, as_of=AS_OF, within_days=-1)),
+        ("bad_int", lambda: maintenance_forecast(world, as_of=AS_OF, within_days=True)),
+        ("bad_int", lambda: maintenance_forecast(world, as_of=AS_OF, within_days=3651)),
+        ("bad_int", lambda: maintenance_forecast(world, as_of=AS_OF, trend_window_days=0)),
+        ("bad_time", lambda: maintenance_forecast(world, as_of=datetime(2026, 3, 1, 9, 0))),
+        ("bad_time", lambda: maintenance_forecast(world, as_of="2026-03-01T09:00:00.500Z")),
+    )
     with raises_code(NotFoundError, "asset_not_found"):
         maintenance_forecast(world, as_of=AS_OF, asset_code="NOPE-1")
 

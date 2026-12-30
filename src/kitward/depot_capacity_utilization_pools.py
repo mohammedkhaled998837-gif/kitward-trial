@@ -7,39 +7,36 @@ presence intervals, never sum cell peaks. Read-only."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward import depot_capacity, markers
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import DAY_SECONDS as DAY
+from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import require_registered as require_registered
+from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 from kitward.trend_support import threshold_band
-from kitward.validation import require_code
 
-Instant = datetime | str
 Interval = tuple[datetime, datetime]
-DAY = 86_400
-RENTABLE = ("available", "maintenance")
 BANDS = ("over_capacity", "critical", "high", "moderate", "low", "zero_limit", "unlimited")
 
 
 def moment(value: Instant, *, field: str) -> datetime:
-    if isinstance(value, str):
-        if "." in value:
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return markers.stored_moment(value, field=field)
-    if not isinstance(value, datetime):
-        # Never render the value: absurd digit counts crash formatting.
-        raise ValidationError(f"{field} must be an aware datetime", code="bad_time")
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValidationError(f"{field} must carry a UTC offset", code="bad_time")
-    if value.microsecond:
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    return value.astimezone(timezone.utc)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        naive_message=f"{field} must carry a UTC offset",
+        type_message=f"{field} must be an aware datetime",
+        micro_message=f"{field} must not carry fractional seconds",
+    )
+    assert result is not None  # a required instant never defaults
+    return result
 
 
 def checked_limits(
@@ -62,16 +59,6 @@ def checked_limits(
 
 def days(seconds: int) -> float:
     return rounded(Fraction(seconds, DAY))
-
-
-def require_registered(store: Store, table: str, code: str, *, field: str) -> str:
-    cleaned = require_code(code, field=field)
-    found = store.fetch_one(f"SELECT code FROM {table} WHERE code = ?", (cleaned,))  # noqa: S608
-    if found is None:
-        raise NotFoundError(
-            f"no {field[:-5]} with code {cleaned!r}", code=f"{field[:-5]}_not_found"
-        )
-    return cleaned
 
 
 def clip(interval: Interval, start: datetime, end: datetime) -> Interval | None:

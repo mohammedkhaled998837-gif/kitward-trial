@@ -2,32 +2,35 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+from datetime import datetime
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
+from conftest import asset_entry as entry
 from kitward import asset_roi_ranking
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2027-01-01T00:00:00Z"
 
 
 def seed_world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     customer = insert_customer(store, "CUST-1")
 
     star = insert_asset(store, "STAR-1", north, power, replacement_cents=100_000)
@@ -116,10 +119,6 @@ def seed_world(store: Store) -> None:
         deposit_held_cents=50_000,
     )
     insert_charge(store, 5, "rental", 7_000, "2026-03-01T00:00:00Z")
-
-
-def entry(report: dict[str, Any], code: str) -> dict[str, Any]:
-    return next(asset for asset in report["assets"] if asset["asset_code"] == code)
 
 
 def test_ranking_exact_payback_crossing_and_projection(store: Store) -> None:
@@ -264,11 +263,7 @@ def test_ranking_exact_payback_crossing_and_projection(store: Store) -> None:
 def test_filters_limit_single_and_rows(store: Store) -> None:
     seed_world(store)
     north = asset_roi_ranking.roi_ranking(store, as_of=AS_OF, depot_code="NORTH")
-    assert [asset["asset_code"] for asset in north["assets"]] == [
-        "STAR-1",
-        "HALF-1",
-        "IDLE-1",
-    ]
+    assert [asset["asset_code"] for asset in north["assets"]] == ["STAR-1", "HALF-1", "IDLE-1"]
     assert [asset["rank"] for asset in north["assets"]] == [1, 2, 3]
     assert north["totals"]["net_cents"] == 130_001
 
@@ -308,8 +303,7 @@ def test_ties_break_on_net_then_code(store: Store) -> None:
     category = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     for rental_id, (code, replacement, revenue) in enumerate(
-        [("A-1", 100_000, 50_000), ("B-1", 200_000, 100_000), ("C-1", 100_000, 50_000)],
-        start=1,
+        [("A-1", 100_000, 50_000), ("B-1", 200_000, 100_000), ("C-1", 100_000, 50_000)], start=1
     ):
         asset = insert_asset(store, code, depot, category, replacement_cents=replacement)
         insert_returned_rental(
@@ -351,13 +345,10 @@ def test_band_uses_exact_fraction_not_display(store: Store) -> None:
 
 def test_offset_as_of_and_read_only(store: Store) -> None:
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = asset_roi_ranking.roi_ranking(store, as_of="2027-01-01T02:00:00+02:00")
-    assert report["as_of"] == AS_OF
-    assert report["totals"]["net_cents"] == 222_001
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        report = asset_roi_ranking.roi_ranking(store, as_of="2027-01-01T02:00:00+02:00")
+        assert report["as_of"] == AS_OF
+        assert report["totals"]["net_cents"] == 222_001
 
 
 def test_empty_store(store: Store) -> None:
@@ -371,14 +362,19 @@ def test_empty_store(store: Store) -> None:
 
 def test_refusals(store: Store) -> None:
     seed_world(store)
-    with raises_code(ValidationError, "bad_time"):
-        asset_roi_ranking.roi_ranking(store, as_of="2027-01-01T00:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        asset_roi_ranking.roi_ranking(store, as_of=datetime(2027, 1, 1))
-    with raises_code(ValidationError, "bad_time"):
-        asset_roi_ranking.roi_ranking(
-            store, as_of=datetime(2027, 1, 1, tzinfo=UTC).replace(microsecond=1)
-        )
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: asset_roi_ranking.roi_ranking(store, as_of="2027-01-01T00:00:00.500Z"),
+        ),
+        ("bad_time", lambda: asset_roi_ranking.roi_ranking(store, as_of=datetime(2027, 1, 1))),
+        (
+            "bad_time",
+            lambda: asset_roi_ranking.roi_ranking(
+                store, as_of=datetime(2027, 1, 1, tzinfo=UTC).replace(microsecond=1)
+            ),
+        ),
+    )
     with raises_code(NotFoundError, "depot_not_found"):
         asset_roi_ranking.roi_ranking(store, as_of=AS_OF, depot_code="EAST")
     with raises_code(NotFoundError, "category_not_found"):
@@ -388,9 +384,8 @@ def test_refusals(store: Store) -> None:
             asset_roi_ranking.roi_ranking(store, as_of=AS_OF, limit=bad_limit)  # type: ignore[arg-type]
     with raises_code(NotFoundError, "asset_not_found"):
         asset_roi_ranking.ranked_asset_roi(store, "NOPE-1", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        asset_roi_ranking.ranked_asset_roi(store, "FUTURE-1", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_report"):
-        asset_roi_ranking.roi_rows({"assets": [{"nope": 1}]})
-    with raises_code(ValidationError, "bad_report"):
-        asset_roi_ranking.roi_rows({})
+    assert_validation_refusals(
+        ("bad_time", lambda: asset_roi_ranking.ranked_asset_roi(store, "FUTURE-1", as_of=AS_OF)),
+        ("bad_report", lambda: asset_roi_ranking.roi_rows({"assets": [{"nope": 1}]})),
+        ("bad_report", lambda: asset_roi_ranking.roi_rows({})),
+    )

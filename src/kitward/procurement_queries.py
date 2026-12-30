@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.procurement_checks import checked_po_id as _checked_po_id
-from kitward.store import Store
+from kitward.store import Store, row_or_refuse
 from kitward.vendors import _vendor_row
 
 PURCHASE_ORDER_STATUSES = ("draft", "placed", "partially_received", "received", "cancelled")
@@ -23,10 +23,12 @@ ORDER_SELECT = (
 
 
 def order_row(store: Store, po_id: int) -> dict[str, Any]:
-    row = store.fetch_one(ORDER_SELECT + "WHERE po.id = ?", (po_id,))
-    if row is None:
-        raise NotFoundError(f"purchase order {po_id} does not exist", code="not_found")
-    return row
+    return row_or_refuse(
+        store,
+        ORDER_SELECT + "WHERE po.id = ?",
+        (po_id,),
+        f"purchase order {po_id} does not exist",
+    )
 
 
 def order_dict(store: Store, row: dict[str, Any]) -> dict[str, Any]:

@@ -21,7 +21,16 @@ from typing import Any
 
 import pytest
 
-from conftest import OffsetlessTz, audit_actions, audit_count, charges_for, raises_code
+from conftest import (
+    UTC,
+    OffsetlessTz,
+    audit_actions,
+    audit_count,
+    charges_for,
+    delivery_rental,
+    raises_code,
+    unchanged,
+)
 from kitward.deliveries import (
     cancel_delivery,
     complete_delivery,
@@ -35,7 +44,6 @@ from kitward.errors import ConflictError, NotFoundError, StateError, ValidationE
 from kitward.ledger import MAX_AMOUNT_CENTS
 from kitward.store import Store
 
-UTC = timezone.utc
 CHECKED_OUT = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 DUE = datetime(2026, 1, 8, 9, 0, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
@@ -43,39 +51,9 @@ _counter = 0
 
 
 def seed_rental(store: Store, *, status: str = "out") -> int:
-    """One fresh customer, reservation and rental, straight to the tables."""
     global _counter
     _counter += 1
-    suffix = _counter
-    returned_at = "2026-01-07T09:00:00Z" if status == "returned" else None
-    with store.transaction():
-        customer = store.connection.execute(
-            "INSERT INTO customers(code, name, created_at) VALUES (?, ?, ?)",
-            (f"CUST-{suffix}", f"Customer {suffix}", "2026-01-01T00:00:00Z"),
-        )
-        reservation = store.connection.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, ?, ?, 'fulfilled', ?)",
-            (
-                customer.lastrowid,
-                "2026-01-05T09:00:00Z",
-                "2026-01-08T09:00:00Z",
-                "2026-01-01T00:00:00Z",
-            ),
-        )
-        rental = store.connection.execute(
-            "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-            "status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                reservation.lastrowid,
-                "2026-01-05T09:00:00Z",
-                "2026-01-08T09:00:00Z",
-                returned_at,
-                status,
-                "2026-01-01T00:00:00Z",
-            ),
-        )
-    return int(rental.lastrowid or 0)
+    return delivery_rental(store, _counter, status=status)
 
 
 def snapshot(store: Store) -> tuple[Any, ...]:
@@ -152,15 +130,7 @@ def test_duplicate_law_for_every_status_kind_and_rental(store: Store, actor: str
                 target_rental = rental_id if same_rental else seed_rental(store)
                 kind = "delivery" if same_kind else "collection"
                 when = datetime(2026, 1, 7, 10, tzinfo=UTC)
-                refused = (
-                    same_rental
-                    and same_kind
-                    and existing_status
-                    in (
-                        "scheduled",
-                        "en_route",
-                    )
-                )
+                refused = same_rental and same_kind and existing_status in ("scheduled", "en_route")
                 before = snapshot(store)
                 if refused:
                     with raises_code(ConflictError, "duplicate_delivery"):
@@ -449,10 +419,8 @@ def test_fee_boundaries_are_exact(store: Store, actor: str) -> None:
     assert sum(int(c["amount_cents"]) for c in charges_for(store, max_rental)) == 0
     rental_id = seed_rental(store)
     for fee in (MAX_AMOUNT_CENTS + 1, -1, True, 1.5, "500", None, 10**5000, -(10**5000)):
-        before = snapshot(store)
-        with raises_code(ValidationError, "bad_money"):
+        with unchanged(store, snapshot), raises_code(ValidationError, "bad_money"):
             schedule_delivery(store, actor, rental_id, "delivery", "Site", when, fee_cents=fee)  # type: ignore[arg-type]
-        assert snapshot(store) == before
 
 
 def test_offsets_normalise_and_completion_boundary_is_exact(store: Store, actor: str) -> None:
@@ -464,10 +432,8 @@ def test_offsets_normalise_and_completion_boundary_is_exact(store: Store, actor:
         job = schedule_delivery(store, actor, rental_id, "delivery", "Site", local)
         stored.add(job["scheduled_at"])
         dispatch_delivery(store, actor, int(job["id"]))
-        before = snapshot(store)
-        with raises_code(ValidationError, "bad_time"):
+        with unchanged(store, snapshot), raises_code(ValidationError, "bad_time"):
             complete_delivery(store, actor, int(job["id"]), completed_at=instant_utc - SECOND)
-        assert snapshot(store) == before
         # Completing exactly at the scheduled instant is admitted, and
         # the same instant in another offset stores identically.
         done = complete_delivery(
@@ -557,10 +523,8 @@ def test_validation_and_precedence_leave_no_trace(store: Store, actor: str) -> N
         "scheduled_at": when,
     }
     for overrides, error, code in schedule_cases:
-        before = snapshot(store)
-        with raises_code(error, code):
+        with unchanged(store, snapshot), raises_code(error, code):
             schedule_delivery(store, **{**base, **overrides})
-        assert snapshot(store) == before
     # Precedence: actor, then ids and fields, then existence, then the
     # rental's state, then timing, then the duplicate slot.
     returned = seed_rental(store, status="returned")
@@ -573,11 +537,10 @@ def test_validation_and_precedence_leave_no_trace(store: Store, actor: str) -> N
         ({**base, "scheduled_at": DUE + SECOND}, "delivery_after_due"),
     ]
     for kwargs, code in precedence:
-        before = snapshot(store)
-        with pytest.raises(Exception) as caught:
-            schedule_delivery(store, **kwargs)
-        assert getattr(caught.value, "code", None) == code
-        assert snapshot(store) == before
+        with unchanged(store, snapshot):
+            with pytest.raises(Exception) as caught:
+                schedule_delivery(store, **kwargs)
+            assert getattr(caught.value, "code", None) == code
     assert int(live["id"]) > 0
     # Verb validation precedes existence; existence precedes transition.
     verb_cases = [
@@ -593,10 +556,8 @@ def test_validation_and_precedence_leave_no_trace(store: Store, actor: str) -> N
         (lambda: cancel_delivery(store, actor, True), ValidationError, "bad_int"),  # type: ignore[arg-type]
     ]
     for call, error, code in verb_cases:
-        before = snapshot(store)
-        with raises_code(error, code):
+        with unchanged(store, snapshot), raises_code(error, code):
             call()
-        assert snapshot(store) == before
     # Listing and manifest validation is typed and read-only.
     audits = audit_count(store)
     for call, code in (

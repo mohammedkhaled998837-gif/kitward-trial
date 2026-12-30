@@ -37,11 +37,9 @@ window.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from kitward.asset_charge_trend import _checked_moment
 from kitward.asset_insurance_trend import (
     _SUM_KEYS,
     _blank_month,
@@ -53,83 +51,37 @@ from kitward.asset_insurance_trend import (
 from kitward.asset_revenue_trend import _percent
 from kitward.kit_insurance_trend_cohort import PREFIXES as _PREFIXES
 from kitward.kit_insurance_trend_cohort import aggregates as _aggregates
-from kitward.scoped_trend_support import checked_kit_components as _checked_kit_components
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
-from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
+from kitward.kit_trend_report import MonthRows, TrendData
+from kitward.kit_trend_report import kit_trend_report_fn as _kit_trend_report_fn
+from kitward.scoped_trend_support import kit_entry_fn as _kit_entry_fn
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
-from kitward.scoped_trend_support import money_reasons as _money_reasons
-from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
+from kitward.scoped_trend_support import scoped_money_reasons_fn as _reasons_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
 from kitward.store import Store
+from kitward.trend_support import CohortMoments as _CohortMoments
 
 Instant = datetime | str
 
 
-_fleet_months = _scoped_fleet_months_fn(
-    _blank_month,
-    _SUM_KEYS,
-    "kit",
-    ("policy_count",),
-    bound_extra_keys=("insurer_count", "covered_asset_count", "active_asset_count"),
-    beside_prefixes=_PREFIXES,
-    beside_extra_keys=("insurer_count", "covered_asset_count", "active_asset_count"),
-    active_first=True,
-    beside_counts=(),
+_entry = _kit_entry_fn(
+    pre_ints=(
+        ("covered_asset_count", "covered_assets"),
+        ("covered_at_window_end_count", "covered_at_end"),
+    ),
+    sum_keys=("insurer_count", *_SUM_KEYS),
 )
 
 
-def kit_insurance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Monthly insurance trend per kit; read-only. Bad instants,
-    reversed/empty or >10-year windows refused; a kit filter keeps
-    fleet rank and fleet totals (unknown ``kit_not_found``);
-    ``limit`` caps the list only."""
-    win = _report_window(
-        starts_at, ends_at, limit, kit_code, field="kit_code", moment_fn=_checked_moment
-    )
-    start, end, _checked_limit, wanted, _start_text, _end_text, segments = win
-    kits, components, kits_of_asset = _checked_kit_components(store, wanted)
-    kits_of_code: dict[str, list[int]] = {}
-    for kit_id, members in components.items():
-        for member in members:
-            kits_of_code.setdefault(str(member["asset_code"]), []).append(kit_id)
-    asset_count = int(store.fetch_one("SELECT COUNT(*) AS n FROM assets")["n"])  # type: ignore[index]
-    distinct_assets = len(kits_of_asset)
-    beside_assets = {"distinct": distinct_assets, "unkitted": asset_count - distinct_assets}
-    data = _aggregates(store, start, end, segments, kits_of_code)
-    entries: list[dict[str, Any]] = []
-    for kit, kit_id, months in _entity_month_rows(
-        kits,
-        data,
-        segments,
-        _blank_month,
-        ("covered_asset_count", "active_asset_count"),
-    ):
-        members = components[kit_id]
-        entries.append(
-            dict(
-                **_kit_entry_head(kit, members),
-                covered_asset_count=int(data["covered_assets"].get(kit_id, 0)),
-                covered_at_window_end_count=int(data["covered_at_end"].get(kit_id, 0)),
-                months=months,
-                **_month_sums(months, ("insurer_count", *_SUM_KEYS)),
-            )
-        )
-
-    fleet_months = _fleet_months(entries, data, segments, beside=data["beside"])
+def _finish(
+    entries: MonthRows,
+    fleet_months: MonthRows,
+    data: TrendData,
+    segments: MonthRows,
+    beside_assets: Any,
+) -> tuple[MonthRows, TrendData]:
     attributed_premium = [int(fleet["premium_cents"]) for fleet in fleet_months]
     grand_premium = sum(attributed_premium)
     for entry in entries:
@@ -194,39 +146,74 @@ def kit_insurance_trend_report(
     for prefix in _PREFIXES:
         beside_cell = {key: totals[f"{prefix}_{key}"] for key in (*_SUM_KEYS, "gap_seconds")}
         totals.update({f"{prefix}_{key}": value for key, value in _rates(beside_cell).items()})
-    return _trend_report(ranked, "kit", win, fleet_months, totals, head=dict(kit_code=wanted))
+    return ranked, totals
 
 
-def _reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags, in a fixed order, from exact figures."""
-    return _money_reasons(
-        entry,
-        ("premium_growing", "premium_declining", "policy_count", "no_cover"),
-        (bool(entry["components"]) and bool(entry["gap_seconds"]), "coverage_gap_present"),
-        (bool(entry["expiring_count"]), "expiring_policies_present"),
-        (bool(entry["zero_premium_count"]), "zero_premium_present"),
-        (
-            bool(entry["premium_cents"])
-            and int(entry["excess_cents"]) > int(entry["premium_cents"]),
-            "excess_exceeds_premium",
-        ),
-        (bool(entry["empty"]), "empty"),
-        (bool(entry["unrentable_components"]), "unrentable_component"),
-        empty_check=(
-            bool(entry["components"])
-            and not entry["policy_count"]
-            and not entry["covered_seconds"],
-            "no_cover",
-        ),
-    )
+_reasons = _reasons_fn(
+    ("premium_growing", "premium_declining", "policy_count", "no_cover"),
+    lambda e: (bool(e["components"]) and bool(e["gap_seconds"]), "coverage_gap_present"),
+    lambda e: (bool(e["expiring_count"]), "expiring_policies_present"),
+    lambda e: (bool(e["zero_premium_count"]), "zero_premium_present"),
+    lambda e: (
+        bool(e["premium_cents"]) and int(e["excess_cents"]) > int(e["premium_cents"]),
+        "excess_exceeds_premium",
+    ),
+    lambda e: (bool(e["empty"]), "empty"),
+    lambda e: (bool(e["unrentable_components"]), "unrentable_component"),
+    empty_check=lambda e: (
+        bool(e["components"]) and not e["policy_count"] and not e["covered_seconds"],
+        "no_cover",
+    ),
+)
 
 
-kit_insurance_trend = _scoped_single_fn(kit_insurance_trend_report, "kit", "kit_code")
+def _load(
+    store: Store,
+    win: Any,
+    _kits: Any,
+    components: dict[int, Any],
+    kits_of_asset: dict[int, list[int]],
+) -> tuple[dict[str, Any], dict[str, int]]:
+    start, end, segments = win[0], win[1], win[6]
+    kits_of_code: dict[str, list[int]] = {}
+    for kit_id, members in components.items():
+        for member in members:
+            kits_of_code.setdefault(str(member["asset_code"]), []).append(kit_id)
+    asset_count = int(store.fetch_one("SELECT COUNT(*) AS n FROM assets")["n"])  # type: ignore[index]
+    distinct_assets = len(kits_of_asset)
+    beside_assets = {"distinct": distinct_assets, "unkitted": asset_count - distinct_assets}
+    data = _aggregates(store, _CohortMoments(start, end, segments), kits_of_code)
+    return data, beside_assets
 
 
-kit_insurance_trend_rows = _scoped_rows_fn(
-    "kit",
-    "report did not come from kit_insurance_trend_report",
-    required_entry_keys=("kit_code",),
-    required_period_keys=("month", "premium_cents"),
+_DOC = """Monthly insurance trend per kit; read-only. Bad instants,
+    reversed/empty or >10-year windows refused; a kit filter keeps
+    fleet rank and fleet totals (unknown ``kit_not_found``);
+    ``limit`` caps the list only."""
+
+
+kit_insurance_trend_report, kit_insurance_trend, kit_insurance_trend_rows = _kit_trend_report_fn(
+    "kit_insurance_trend_report",
+    _DOC,
+    _blank_month,
+    _SUM_KEYS,
+    ("policy_count",),
+    _entry,
+    _finish,
+    "",
+    fleet_kwargs=dict(
+        bound_extra_keys=("insurer_count", "covered_asset_count", "active_asset_count"),
+        beside_prefixes=_PREFIXES,
+        beside_extra_keys=("insurer_count", "covered_asset_count", "active_asset_count"),
+        active_first=True,
+        beside_counts=(),
+    ),
+    load=_load,
+    defaults=("covered_asset_count", "active_asset_count"),
+    rows_fn=_scoped_rows_fn(
+        "kit",
+        "report did not come from kit_insurance_trend_report",
+        required_entry_keys=("kit_code",),
+        required_period_keys=("month", "premium_cents"),
+    ),
 )

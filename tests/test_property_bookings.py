@@ -78,11 +78,7 @@ def test_quote_window_matches_the_day_and_grace_law() -> None:
 def test_grace_boundary_is_exact_for_every_day_count() -> None:
     for days in range(1, 31):
         at_grace = days * DAY_SECONDS + GRACE_SECONDS
-        for elapsed, billed in (
-            (at_grace - 1, days),
-            (at_grace, days),
-            (at_grace + 1, days + 1),
-        ):
+        for elapsed, billed in ((at_grace - 1, days), (at_grace, days), (at_grace + 1, days + 1)):
             result = pricing.quote_window(START, START + timedelta(seconds=elapsed), [12345], [999])
             assert result["days"] == billed, (days, elapsed)
             assert result["rental_cents"] == billed * 12345
@@ -252,12 +248,7 @@ def test_random_booking_operations_match_the_model(store: Store, actor: str) -> 
             starts = START + timedelta(hours=rng.randint(-48, 240))
             ends = starts + timedelta(hours=rng.randint(1, 96))
             draft = bookings.create_reservation(
-                store,
-                actor,
-                rng.choice(["CUST-1", "CUST-2"]),
-                starts,
-                ends,
-                asset_codes=[asset],
+                store, actor, rng.choice(["CUST-1", "CUST-2"]), starts, ends, asset_codes=[asset]
             )
             reservation_id = int(draft["id"])
             model.records[reservation_id] = {
@@ -374,12 +365,7 @@ def test_duplicate_selection_is_refused_without_a_trace(store: Store, actor: str
         before_count = len(bookings.list_reservations(store))
         with raises_code(ValidationError, "duplicate_asset"):
             bookings.create_reservation(
-                store,
-                actor,
-                "CUST-1",
-                START,
-                START + timedelta(days=1),
-                asset_codes=duplicated,
+                store, actor, "CUST-1", START, START + timedelta(days=1), asset_codes=duplicated
             )
         assert audit_count(store) == before_audit
         assert len(bookings.list_reservations(store)) == before_count

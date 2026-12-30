@@ -59,7 +59,6 @@ breakdown underneath: reclassifying an asset moves its past revenue.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
@@ -68,8 +67,8 @@ from kitward.errors import ValidationError
 from kitward.revenue_concentration_support import checked_limit as _checked_limit
 from kitward.revenue_concentration_support import dimension as _dimension
 from kitward.store import Store
-
-Instant = datetime | str
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 DIMENSIONS = ("customer", "category", "depot")
 
@@ -116,13 +115,8 @@ def _breakdown_entities(rows: list[dict[str, Any]], code_key: str) -> list[dict[
     return entities
 
 
-def concentration_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def concentration_report(call: TrendCall) -> dict[str, Any]:
     """Revenue concentration by customer, category and depot.
 
     Read-only. See the module docstring for the gross basis, the
@@ -131,7 +125,8 @@ def concentration_report(
     seconds and reversed or empty windows are refused by the
     reports underneath. ``limit`` caps entity rows per dimension.
     """
-    checked_limit = _checked_limit(limit)
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    checked_limit = _checked_limit(call.limit)
     profitability = customer_profitability.customer_profitability(store, starts_at, ends_at)
     breakdown = revenue_by_category.revenue_breakdown(store, starts_at, ends_at)
     totals = breakdown["totals"]

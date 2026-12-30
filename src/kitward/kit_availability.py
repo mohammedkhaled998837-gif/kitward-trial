@@ -72,63 +72,109 @@ def first_blocker_record(
             }
 
 
-def _blockers(store: Store, asset_ids: list[int], at_text: str) -> dict[int, dict[str, Any]]:
-    """First blocker per asset at the instant, in priority order."""
+def blocker_query_rows(
+    store: Store,
+    ids: str,
+    *,
+    rental: tuple[str, str] | None,
+    start_op: str,
+    start_bound: str,
+    end_bound: str,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Blocker rows per kind in priority order, one query each.
+
+    ``rental`` is the (operator, bound) a still-out rental's checkout
+    must satisfy, or ``None`` to skip rentals; the other kinds hold
+    when ``starts_at <start_op> start_bound`` and ``end_bound`` is
+    before their end. Operators are internal constants, never input.
+    """
+    queries: list[tuple[str, list[dict[str, Any]]]] = []
+    if rental is not None:
+        queries.append(
+            (
+                "rental_out",
+                store.fetch_all(
+                    "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "  # noqa: S608
+                    "r.checked_out_at AS starts_at, r.due_at AS ends_at "
+                    "FROM rentals AS r "
+                    "JOIN reservation_lines AS rl ON rl.reservation_id = r.reservation_id "
+                    "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
+                    f"AND r.status = 'out' AND r.checked_out_at {rental[0]} ? "
+                    "ORDER BY rl.asset_id, r.checked_out_at, r.id",
+                    (ids, rental[1]),
+                ),
+            )
+        )
+    queries.append(
+        (
+            "booking",
+            store.fetch_all(
+                "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "  # noqa: S608
+                "r.starts_at AS starts_at, r.ends_at AS ends_at "
+                "FROM reservation_lines AS rl "
+                "JOIN reservations AS r ON r.id = rl.reservation_id "
+                "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
+                f"AND r.status IN (?, ?) AND r.starts_at {start_op} ? AND ? < r.ends_at "
+                "ORDER BY rl.asset_id, r.starts_at, r.id",
+                (ids, *selection.BLOCKING_RESERVATION_STATUSES, start_bound, end_bound),
+            ),
+        )
+    )
+    for kind, table, statuses in (
+        ("maintenance", "maintenance_orders", selection.BLOCKING_MAINTENANCE_STATUSES),
+        ("transfer", "transfers", selection.BLOCKING_TRANSFER_STATUSES),
+    ):
+        queries.append(
+            (
+                kind,
+                store.fetch_all(
+                    "SELECT asset_id, id, status, starts_at, ends_at "  # noqa: S608
+                    f"FROM {table} "
+                    "WHERE asset_id IN (SELECT value FROM json_each(?)) "
+                    f"AND status IN (?, ?) AND starts_at {start_op} ? AND ? < ends_at "
+                    "ORDER BY asset_id, starts_at, id",
+                    (ids, *statuses, start_bound, end_bound),
+                ),
+            )
+        )
+    return queries
+
+
+def first_blockers(
+    store: Store,
+    asset_ids: list[int],
+    *,
+    rental: tuple[str, str],
+    start_op: str,
+    start_bound: str,
+    end_bound: str,
+) -> dict[int, dict[str, Any]]:
+    """First blocker per asset, in priority order, set-based."""
     if not asset_ids:
         return {}
-    ids = json.dumps(asset_ids)
     blocking: dict[int, dict[str, Any]] = {}
-
-    def record(rows: list[dict[str, Any]], kind: str) -> None:
+    for kind, rows in blocker_query_rows(
+        store,
+        json.dumps(asset_ids),
+        rental=rental,
+        start_op=start_op,
+        start_bound=start_bound,
+        end_bound=end_bound,
+    ):
         first_blocker_record(blocking, rows, kind)
-
-    record(
-        store.fetch_all(
-            "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "
-            "r.checked_out_at AS starts_at, r.due_at AS ends_at "
-            "FROM rentals AS r "
-            "JOIN reservation_lines AS rl ON rl.reservation_id = r.reservation_id "
-            "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
-            "AND r.status = 'out' AND r.checked_out_at <= ? "
-            "ORDER BY rl.asset_id, r.checked_out_at, r.id",
-            (ids, at_text),
-        ),
-        "rental_out",
-    )
-    record(
-        store.fetch_all(
-            "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "
-            "r.starts_at AS starts_at, r.ends_at AS ends_at "
-            "FROM reservation_lines AS rl "
-            "JOIN reservations AS r ON r.id = rl.reservation_id "
-            "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
-            "AND r.status IN (?, ?) AND r.starts_at <= ? AND ? < r.ends_at "
-            "ORDER BY rl.asset_id, r.starts_at, r.id",
-            (ids, *selection.BLOCKING_RESERVATION_STATUSES, at_text, at_text),
-        ),
-        "booking",
-    )
-    record(
-        store.fetch_all(
-            "SELECT asset_id, id, status, starts_at, ends_at FROM maintenance_orders "
-            "WHERE asset_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN (?, ?) AND starts_at <= ? AND ? < ends_at "
-            "ORDER BY asset_id, starts_at, id",
-            (ids, *selection.BLOCKING_MAINTENANCE_STATUSES, at_text, at_text),
-        ),
-        "maintenance",
-    )
-    record(
-        store.fetch_all(
-            "SELECT asset_id, id, status, starts_at, ends_at FROM transfers "
-            "WHERE asset_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN (?, ?) AND starts_at <= ? AND ? < ends_at "
-            "ORDER BY asset_id, starts_at, id",
-            (ids, *selection.BLOCKING_TRANSFER_STATUSES, at_text, at_text),
-        ),
-        "transfer",
-    )
     return blocking
+
+
+def _blockers(store: Store, asset_ids: list[int], at_text: str) -> dict[int, dict[str, Any]]:
+    """First blocker per asset at the instant, in priority order."""
+    return first_blockers(
+        store,
+        asset_ids,
+        rental=("<=", at_text),
+        start_op="<=",
+        start_bound=at_text,
+        end_bound=at_text,
+    )
 
 
 def _component(row: dict[str, Any], blocker: dict[str, Any] | None) -> dict[str, Any]:
@@ -154,10 +200,7 @@ def _component(row: dict[str, Any], blocker: dict[str, Any] | None) -> dict[str,
 
 
 def _substitutes(
-    store: Store,
-    missing: list[dict[str, Any]],
-    component_ids: set[int],
-    at_text: str,
+    store: Store, missing: list[dict[str, Any]], component_ids: set[int], at_text: str
 ) -> dict[str, list[dict[str, Any]]]:
     if not missing:
         return {}

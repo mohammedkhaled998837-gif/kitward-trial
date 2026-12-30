@@ -8,9 +8,7 @@ midnight UTC shown back as 02:00 in Africa/Cairo.
 
 from __future__ import annotations
 
-import pytest
-
-from conftest import ensure_depot_category, insert_asset, insert_customer
+from conftest import ensure_depot_category, insert_asset, insert_customer, raises_code
 from kitward import bookings
 from kitward.bookings_import import import_bookings_csv
 from kitward.errors import ValidationError
@@ -48,9 +46,7 @@ def test_import_days_are_shop_days_not_utc_days(store: Store, actor: str) -> Non
     assert shop_time_text(reservation["starts_at"], "Africa/Cairo") == (
         "2027-12-27 00:00 Africa/Cairo"
     )
-    assert shop_time_text(reservation["ends_at"], "Africa/Cairo") == (
-        "2027-12-30 00:00 Africa/Cairo"
-    )
+    assert shop_time_text(reservation["ends_at"], "Africa/Cairo") == "2027-12-30 00:00 Africa/Cairo"
     # Hire is still charged for the days between the two dates.
     assert result["bookings"][0]["quoted_cents"] == 2 * 10000
 
@@ -76,8 +72,7 @@ def test_import_without_shop_setup_keeps_utc_days(store: Store, actor: str) -> N
 
 def test_import_refuses_an_unusable_configured_timezone(store: Store, actor: str) -> None:
     _seed(store, "Not/AZone")
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_timezone") as caught:
         import_bookings_csv(store, actor, FILE)
-    assert caught.value.code == "bad_timezone"
     assert "Not/AZone" in caught.value.message
     assert bookings.list_reservations(store) == []

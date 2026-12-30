@@ -64,22 +64,18 @@ from kitward.operator_activity_breakdown import by_entity as _by_entity
 from kitward.operator_activity_breakdown import distinct as _distinct
 from kitward.operator_activity_breakdown import span as _span
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant, require_window
+from kitward.trend_support import report_rows as _report_rows
 from kitward.validation import require_text
-
-Instant = datetime | str
 
 __all__ = ["Instant", "operator_activity", "operator_activity_rows"]
 
 
 def _bound(value: Instant | None, *, field: str) -> datetime | None:
-    if value is None:
-        return None
-    # parse_instant truncates fractional seconds in text; refuse them
-    # first so the truncation can never move an event across a bound.
-    if isinstance(value, str) and "." in value:
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    # Fractional text is refused first so truncation can never move
+    # an event across a bound.
+    return markers.checked_moment(value, field=field, optional=True)
 
 
 def _filter(value: str | None, *, field: str) -> str | None:
@@ -232,17 +228,10 @@ def operator_activity(
 
 def operator_activity_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat actor/day rows for CSV/table rendering, one per active day."""
-    entries = report.get("by_actor_day") if isinstance(report, Mapping) else None
-    if not isinstance(entries, list) or any(
-        not isinstance(entry, Mapping) or not {"actor", "date", "event_count"} <= set(entry)
-        for entry in entries
-    ):
-        raise ValidationError("expected an operator activity report", code="bad_report")
-    return [
-        {
-            "actor": entry["actor"],
-            "date": entry["date"],
-            "event_count": entry["event_count"],
-        }
-        for entry in entries
-    ]
+    return _report_rows(
+        report,
+        "by_actor_day",
+        "expected an operator activity report",
+        "actor date event_count",
+        "actor date event_count",
+    )

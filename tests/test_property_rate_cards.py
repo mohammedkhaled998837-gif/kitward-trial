@@ -19,10 +19,12 @@ import pytest
 
 # fmt: off
 from conftest import (
-    BrokenTz, OffsetlessTz, WideTz, at, audit_count, cli_ok, insert_asset, insert_category,
-    insert_customer, insert_depot, run_cli_json, seed_cli, write_json_file,
+    raises_code,
+    BrokenTz, OffsetlessTz, WideTz, at, audit_count, cli_ok, run_cli_json, seed_cli,
+    write_json_file,
 )
 # fmt: on
+from conftest import rate_world
 from kitward import rate_cards
 from kitward.errors import KitwardError
 from kitward.store import Store
@@ -43,22 +45,7 @@ PRICEABLE = [code for code, spec in ASSETS.items() if spec[3] in ("available", "
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    depot = insert_depot(store, "NORTH")
-    categories = {code: insert_category(store, code) for code in ("POWER", "TOOL", "EMPTYCAT")}
-    for code, blocked in CUSTOMERS.items():
-        insert_customer(store, code, blocked=blocked)
-    for code, (category, rate, deposit, status) in ASSETS.items():
-        insert_asset(
-            store,
-            code,
-            depot,
-            categories[category],
-            daily_rate_cents=rate,
-            deposit_cents=deposit,
-            status=status,
-        )
-    store.connection.commit()
-    return store
+    return rate_world(store, CUSTOMERS, ASSETS)
 
 
 def _days(seconds: int) -> int:
@@ -232,9 +219,8 @@ def test_validate_normalisation_model() -> None:
 
 
 def _refused(code: str, call: Any) -> KitwardError:
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, code) as caught:
         call()
-    assert caught.value.code == code
     return caught.value
 
 
@@ -314,10 +300,8 @@ def test_validation_precedence_and_boundaries(world: Store) -> None:
     # Customer code, then window, then selection shape, then existence.
     _refused("blank", lambda: preview(customer="  ", start=at(days=1), end=at()))
     _refused("bad_time", lambda: preview(start=datetime(2026, 2, 2, 9), assets=[]))
-    _refused(
-        "bad_time",
-        lambda: preview(start=datetime(2026, 2, 2, 9, tzinfo=OffsetlessTz()), end=at(days=1)),
-    )
+    _refused("bad_time", lambda: preview(start=datetime(2026, 2, 2, 9, tzinfo=OffsetlessTz()),
+        end=at(days=1)),)
     for bad_tz in (BrokenTz(), WideTz()):
         start = datetime(2026, 2, 2, 9, tzinfo=bad_tz)
         _refused("bad_time", lambda start=start: preview(start=start, end=at(days=1)))
@@ -366,35 +350,17 @@ def test_rounding_grace_and_overflow_exact(world: Store) -> None:
         assert result["standard_rental_cents"] == days * 10000
     # An offset spelling of the same window prices identically.
     plus_two = timezone(timedelta(hours=2))
-    shifted = rate_cards.price_preview(
-        world,
-        "ALPHA",
-        ["GEN-1"],
-        at().astimezone(plus_two),
-        at(days=1).astimezone(plus_two),
-        {"customers": {"ALPHA": {"percent": 10}}},
-    )
+    shifted = rate_cards.price_preview(world, "ALPHA", ["GEN-1"], at().astimezone(plus_two),
+        at(days=1).astimezone(plus_two), {"customers": {"ALPHA": {"percent": 10}}},)
     assert (shifted["starts_at"], shifted["card_rental_cents"]) == ("2026-02-02T09:00:00Z", 9000)
     # Totals past the storable cap refuse typed, card side and standard side.
-    _refused(
-        "bad_money",
-        lambda: rate_cards.price_preview(
-            world,
-            "ALPHA",
-            ["GEN-1"],
-            at(),
-            at(days=2),
-            {"customers": {"ALPHA": {"daily_rate_cents": 10**14}}},
-        ),
-    )
-    world.connection.execute(
-        "UPDATE assets SET daily_rate_cents = ? WHERE code = 'GEN-1'", (10**14,)
-    )
+    _refused("bad_money", lambda: rate_cards.price_preview(world, "ALPHA", ["GEN-1"], at(),
+        at(days=2), {"customers": {"ALPHA": {"daily_rate_cents": 10**14}}},),)
+    world.connection.execute("UPDATE assets SET daily_rate_cents = ? WHERE code = 'GEN-1'",
+        (10**14,))
     world.connection.commit()
-    _refused(
-        "bad_money",
-        lambda: rate_cards.price_preview(world, "ALPHA", ["GEN-1"], at(), at(days=2), {}),
-    )
+    _refused("bad_money", lambda: rate_cards.price_preview(world, "ALPHA", ["GEN-1"], at(),
+        at(days=2), {}),)
 
 
 def test_current_register_attribution(world: Store) -> None:

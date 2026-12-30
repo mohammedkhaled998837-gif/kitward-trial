@@ -17,16 +17,16 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from conftest import UTC, Capsys
 from kitward import bookings, claims, customers, ledger, recurring, registry, rentals, transfers
 from kitward.cli import main
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
 TABLES = (
     "reservations",
@@ -87,12 +87,7 @@ def seeded(store: Store) -> Store:
 
 def confirmed_reservation(store: Store) -> int:
     draft = bookings.create_reservation(
-        store,
-        "tester",
-        "CUST-1",
-        START,
-        START + timedelta(days=2),
-        asset_codes=["GEN-1"],
+        store, "tester", "CUST-1", START, START + timedelta(days=2), asset_codes=["GEN-1"]
     )
     bookings.confirm_reservation(store, "tester", int(draft["id"]))
     return int(draft["id"])
@@ -104,9 +99,7 @@ def checked_out_rental(store: Store) -> int:
     return int(rental["id"])
 
 
-def test_checkout_abort_rolls_back_rental_charge_deposit_and_status(
-    seeded: Store,
-) -> None:
+def test_checkout_abort_rolls_back_rental_charge_deposit_and_status(seeded: Store) -> None:
     reservation_id = confirmed_reservation(seeded)
     before = counts(seeded)
     abort_on_audit(seeded, "rental.checkout")
@@ -142,12 +135,7 @@ def test_payment_abort_rolls_back_payment_and_balance(seeded: Store) -> None:
 
 def test_transfer_receive_abort_keeps_asset_at_origin(seeded: Store) -> None:
     planned = transfers.plan_transfer(
-        seeded,
-        "tester",
-        "GEN-1",
-        "EAST",
-        START,
-        START + timedelta(days=1),
+        seeded, "tester", "GEN-1", "EAST", START, START + timedelta(days=1)
     )
     transfers.dispatch_transfer(seeded, "tester", int(planned["id"]))
     before = counts(seeded)
@@ -186,9 +174,7 @@ def test_claim_settle_abort_rolls_back_credit_and_status(seeded: Store) -> None:
     assert ledger.customer_balance_cents(seeded, "CUST-1") == balance_before - 62500
 
 
-def test_series_expand_abort_on_third_occurrence_rolls_back_all(
-    seeded: Store,
-) -> None:
+def test_series_expand_abort_on_third_occurrence_rolls_back_all(seeded: Store) -> None:
     before = counts(seeded)
     # Abort the third occurrence's reservation insert, after the first
     # two occurrences (rows, lines and audit entries) are written.
@@ -233,16 +219,14 @@ def test_series_expand_abort_on_third_occurrence_rolls_back_all(
 # ---------------------------------------------------------------------------
 
 
-def test_database_path_that_is_a_directory_is_a_typed_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_database_path_that_is_a_directory_is_a_typed_error(tmp_path: Path, capsys: Capsys) -> None:
     code = main(["--db", str(tmp_path), "--actor", "tester", "init"])
     assert code == 2
     assert "error [db_open]" in capsys.readouterr().err
 
 
 def test_corrupted_database_file_is_a_typed_error_not_a_traceback(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: Capsys
 ) -> None:
     bad = tmp_path / "corrupt.db"
     bad.write_bytes(b"this is not a sqlite database at all" * 20)
@@ -256,7 +240,7 @@ def test_corrupted_database_file_is_a_typed_error_not_a_traceback(
     reason="root ignores file permission bits, so a read-only file stays writable",
 )
 def test_read_only_database_file_is_a_typed_error_not_a_traceback(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: Capsys
 ) -> None:
     db = tmp_path / "kitward.db"
     with Store.open(db) as store:

@@ -2,34 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
-import pytest
-
-from conftest import raises_code, seed_fleet
+from conftest import audit_count, raises_code, seeded_fleet_store
+from conftest import parse_instant as instant
 from kitward import insurance
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 
 
-def instant(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
+fleet = seeded_fleet_store
 
 
 def record_gen1(store: Store, **overrides: Any) -> dict[str, Any]:

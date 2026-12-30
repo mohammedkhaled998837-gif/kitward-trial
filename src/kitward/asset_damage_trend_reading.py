@@ -11,20 +11,12 @@ never zero percent. Read-only arithmetic, no store access.
 
 from __future__ import annotations
 
+from kitward.trend_support import RETURN_DIRECTIONS, returns_direction
 from kitward.trend_support import pooled_rate_fn as _pooled_rate_fn
 from kitward.trend_support import rate_reasons_fn as _rate_reasons_fn
 from kitward.trend_support import rate_series_trend_fn as _rate_trend_fn
-from kitward.trend_support import returns_direction
 
-DIRECTIONS = (
-    "strong_worsening",
-    "worsening",
-    "stable",
-    "improving",
-    "strong_improvement",
-    "insufficient_data",
-    "no_returns",
-)
+DIRECTIONS = RETURN_DIRECTIONS
 
 
 direction = returns_direction

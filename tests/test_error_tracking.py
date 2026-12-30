@@ -30,11 +30,7 @@ __all__ = ["clean_kitward_logger"]
 def _no_secret_backend_config(monkeypatch: pytest.MonkeyPatch) -> None:
     # DSN resolution goes through kitward.secrets; keep the ambient
     # backend configuration out of these tests unless one sets it.
-    for variable in (
-        "KITWARD_SECRET_BACKEND",
-        "KITWARD_SECRETS_DIR",
-        "KITWARD_KEYRING_SERVICE",
-    ):
+    for variable in ("KITWARD_SECRET_BACKEND", "KITWARD_SECRETS_DIR", "KITWARD_KEYRING_SERVICE"):
         monkeypatch.delenv(variable, raising=False)
 
 
@@ -94,9 +90,7 @@ def test_error_hooks_receive_payload_and_broken_hook_is_skipped() -> None:
     assert seen[0]["error_code"] == "bad_window"
 
 
-def test_init_error_tracking_without_dsn_is_a_noop(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_init_error_tracking_without_dsn_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
     monkeypatch.delenv("KITWARD_SENTRY_DSN_FILE", raising=False)
     assert init_error_tracking() is False
@@ -121,6 +115,26 @@ def _secret_file(tmp_path: Path, content: str, mode: int = 0o600) -> Path:
     path.write_text(content, encoding="utf-8")
     path.chmod(mode)
     return path
+
+
+def _refused_secret_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    content: str,
+    mode: int = 0o600,
+    *,
+    clear_env: bool = True,
+) -> ValidationError:
+    """Init refuses this secret file and never reaches Sentry init."""
+    calls = _fake_sentry(monkeypatch)
+    path = _secret_file(tmp_path, content, mode)
+    if clear_env:
+        monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
+    monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
+    with pytest.raises(ValidationError) as caught:
+        init_error_tracking()
+    assert "init" not in calls
+    return caught.value
 
 
 def test_init_error_tracking_reads_dsn_from_mounted_secret_file(
@@ -170,15 +184,12 @@ def test_init_error_tracking_follows_symlink_to_mounted_secret(
 def test_init_error_tracking_refuses_both_dsn_sources(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    calls = _fake_sentry(monkeypatch)
-    path = _secret_file(tmp_path, "https://filekey@example.invalid/2\n")
     monkeypatch.setenv("KITWARD_SENTRY_DSN", "https://envkey@example.invalid/1")
-    monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
-    with pytest.raises(ValidationError) as caught:
-        init_error_tracking()
-    assert "init" not in calls
-    assert "filekey" not in str(caught.value)
-    assert "envkey" not in str(caught.value)
+    caught = _refused_secret_file(
+        monkeypatch, tmp_path, "https://filekey@example.invalid/2\n", clear_env=False
+    )
+    assert "filekey" not in str(caught)
+    assert "envkey" not in str(caught)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
@@ -186,15 +197,11 @@ def test_init_error_tracking_refuses_both_dsn_sources(
 def test_init_error_tracking_refuses_secret_file_open_to_others(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: int
 ) -> None:
-    calls = _fake_sentry(monkeypatch)
-    path = _secret_file(tmp_path, "https://openkey@example.invalid/4\n", mode)
-    monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
-    monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
-    with pytest.raises(ValidationError) as caught:
-        init_error_tracking()
-    assert "init" not in calls
-    assert "owner-only" in str(caught.value)
-    assert "openkey" not in str(caught.value)
+    caught = _refused_secret_file(
+        monkeypatch, tmp_path, "https://openkey@example.invalid/4\n", mode
+    )
+    assert "owner-only" in str(caught)
+    assert "openkey" not in str(caught)
 
 
 @pytest.mark.parametrize(
@@ -204,15 +211,9 @@ def test_init_error_tracking_refuses_secret_file_open_to_others(
 def test_init_error_tracking_refuses_secret_file_without_one_dsn(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: str
 ) -> None:
-    calls = _fake_sentry(monkeypatch)
-    path = _secret_file(tmp_path, content)
-    monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
-    monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
-    with pytest.raises(ValidationError) as caught:
-        init_error_tracking()
-    assert "init" not in calls
+    caught = _refused_secret_file(monkeypatch, tmp_path, content)
     if content.strip():
-        assert content.strip() not in str(caught.value)
+        assert content.strip() not in str(caught)
 
 
 def test_init_error_tracking_refuses_missing_or_directory_secret_file(
@@ -239,8 +240,12 @@ def test_init_error_tracking_refuses_secret_file_owned_by_someone_else(
             self._info = info
             self.st_mode = info.st_mode
             self.st_uid = info.st_uid + 1
+            self.st_size = info.st_size
 
-    monkeypatch.setattr("kitward.secrets.os.stat", lambda target: ForeignStat(real_stat(target)))
+    def foreign_stat(target: object, *args: object, **kwargs: object) -> ForeignStat:
+        return ForeignStat(real_stat(target, *args, **kwargs))  # type: ignore[arg-type]
+
+    monkeypatch.setattr("kitward.secrets._stat", foreign_stat)
     monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
     monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
     with pytest.raises(ValidationError) as caught:
@@ -401,9 +406,7 @@ def test_capture_error_quiet_suppresses_hook_failure_logging() -> None:
     assert stream.getvalue() == ""
 
 
-def test_sentry_dsn_never_reaches_logs_or_error_payload(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_sentry_dsn_never_reaches_logs_or_error_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     # The DSN is the only secret Kitward reads; it must stay in the
     # environment and out of every log line and captured payload.
     dsn = "https://publickey@o0.ingest.example.invalid/1"

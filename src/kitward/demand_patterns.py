@@ -56,16 +56,15 @@ from kitward.demand_patterns_support import Bucket as _Bucket
 from kitward.demand_patterns_support import average as _average
 from kitward.demand_patterns_support import band_name as _band_name
 from kitward.demand_patterns_support import instant as _instant
-from kitward.demand_patterns_support import median as _median
 from kitward.demand_patterns_support import peak as _peak
 from kitward.demand_patterns_support import percent as _percent
 from kitward.demand_patterns_support import register_rows as _register_rows
 from kitward.demand_patterns_support import rounded as _rounded
 from kitward.errors import ValidationError
-from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import category_depot_filters as _filters
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import median_values as _median
 
 __all__ = [
     "DURATION_BANDS",
@@ -76,14 +75,8 @@ __all__ = [
 ]
 
 
-def demand_pattern_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    depot_code: str | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "depot_code")
+def demand_pattern_report(call: TrendCall) -> dict[str, Any]:
     """Start-time and duration patterns of demand starting in a window.
 
     Read-only. Confirmed and fulfilled reservations starting in the
@@ -92,11 +85,12 @@ def demand_pattern_report(
     reconciles to the same totals. Unknown filter codes are refused,
     never read as empty.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     starts = _instant(starts_at, field="starts_at")
     ends = _instant(ends_at, field="ends_at")
     require_window(starts, ends)
     require_window_cap(starts, ends)
-    category, depot = _filters(store, category_code, depot_code)
+    category, depot = _filters(store, call.category_code, call.depot_code)
     scoped = _scoped(_cohort(store, starts, ends), category, depot)
 
     totals = _Bucket()

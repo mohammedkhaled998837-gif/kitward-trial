@@ -38,8 +38,7 @@ def checked_percent(value: int | None) -> int:
         return 0
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
         raise ValidationError(
-            "damage_waiver_percent must be a whole percent from 1 to 100",
-            code="bad_percent",
+            "damage_waiver_percent must be a whole percent from 1 to 100", code="bad_percent"
         )
     return value
 

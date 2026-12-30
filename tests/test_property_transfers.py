@@ -23,10 +23,11 @@ seed helpers and snapshot proof defined here are imported there.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from conftest import (
+    UTC,
     audit_count,
     insert_asset,
     insert_category,
@@ -36,6 +37,8 @@ from conftest import (
     insert_reservation,
     insert_transfer,
     raises_code,
+    stamp,
+    unchanged,
 )
 from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.store import Store
@@ -47,7 +50,6 @@ from kitward.transfers import (
     receive_transfer,
 )
 
-UTC = timezone.utc
 BASE = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 DAY = timedelta(days=1)
 
@@ -55,10 +57,6 @@ DAY = timedelta(days=1)
 def at(day: int, hour: int = 9) -> datetime:
     """The instant ``day`` days after the base morning, at ``hour`` UTC."""
     return BASE + timedelta(days=day, hours=hour - 9)
-
-
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def make_world(store: Store) -> dict[str, int]:
@@ -142,11 +140,7 @@ def seed_out_rental(store: Store, world: dict[str, int], asset_id: int, *, out: 
         "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
         "status, created_at) VALUES (?, '2025-06-01T09:00:00Z', '2025-06-03T09:00:00Z', "
         "?, ?, '2025-06-01T09:00:00Z')",
-        (
-            reservation,
-            None if out else "2025-06-03T09:00:00Z",
-            "out" if out else "returned",
-        ),
+        (reservation, None if out else "2025-06-03T09:00:00Z", "out" if out else "returned"),
     )
     return int(cursor.lastrowid or 0)
 
@@ -419,22 +413,19 @@ def test_plan_refusal_precedence_is_exact(store: Store, actor: str) -> None:
     store.connection.execute("UPDATE depots SET active = 0 WHERE id = ?", (world["NORTH"],))
     store.connection.execute("UPDATE assets SET status = 'retired' WHERE id = ?", (asset_id,))
     # Serviceable beats same-depot, inactive and conflict.
-    before = snapshot(store)
-    with raises_code(StateError, "asset_retired"):
+    with unchanged(store, snapshot), raises_code(StateError, "asset_retired"):
         plan_transfer(store, actor, "EXC-1", "NORTH", at(10), at(12))
-    assert snapshot(store) == before
     store.connection.execute("UPDATE assets SET status = 'available' WHERE id = ?", (asset_id,))
-    before = snapshot(store)
-    # Same depot beats inactive (the origin itself is inactive here).
-    with raises_code(ValidationError, "same_depot"):
-        plan_transfer(store, actor, "EXC-1", "NORTH", at(10), at(12))
-    # Inactive destination beats conflict.
-    with raises_code(StateError, "depot_inactive"):
-        plan_transfer(store, actor, "EXC-1", "CLOSED", at(10), at(12))
-    # Only then does the overlapping live transfer refuse the window.
-    with raises_code(ConflictError, "transfer_conflict"):
-        plan_transfer(store, actor, "EXC-1", "SOUTH", at(10), at(12))
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        # Same depot beats inactive (the origin itself is inactive here).
+        with raises_code(ValidationError, "same_depot"):
+            plan_transfer(store, actor, "EXC-1", "NORTH", at(10), at(12))
+        # Inactive destination beats conflict.
+        with raises_code(StateError, "depot_inactive"):
+            plan_transfer(store, actor, "EXC-1", "CLOSED", at(10), at(12))
+        # Only then does the overlapping live transfer refuse the window.
+        with raises_code(ConflictError, "transfer_conflict"):
+            plan_transfer(store, actor, "EXC-1", "SOUTH", at(10), at(12))
 
 
 # ---------------------------------------------------------------------------

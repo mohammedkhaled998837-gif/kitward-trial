@@ -2,16 +2,24 @@
 
 # ruff: noqa: S311 -- seeded generators produce test cases, not secrets
 from __future__ import annotations  # noqa: I001 -- packed imports hold the size cap
+from conftest import raises_code
 
 import random
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from cli_drivers import cli_ok, run_cli_json, seed_cli
-from conftest import BrokenTz, OffsetlessTz, WideTz, at, audit_actions, audit_count
+from conftest import (
+    BrokenTz,
+    OffsetlessTz,
+    WideTz,
+    at,
+    audit_actions,
+    audit_count,
+    UTC,
+)
 from conftest import insert_asset, insert_category, insert_customer, insert_depot
 from conftest import insert_reservation
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
@@ -20,7 +28,6 @@ from kitward.service_plans import create_plan, deactivate_plan, due_plans  # fmt
 from kitward.service_plans import generate_due_orders, get_plan, list_plans  # fmt: skip
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 _CODES = ("GEN-1", "GEN-2", "DRILL-1", "EXC-1", "PUMP-1", "MIX-1", "MIX-2")  # yard assets
 _METERS = (500, 1000, 50, 2000, 800, 100, 100)
@@ -123,9 +130,8 @@ def test_seeded_create_deactivate_walk(store: Store, yard: dict[str, int]) -> No
             else:
                 expected = ""
             if expected:
-                with pytest.raises(ERRORS[expected]) as caught:
+                with raises_code(ERRORS[expected], expected):
                     deactivate_plan(store, actor, plan_id)
-                assert caught.value.code == expected
                 bump(expected)
             else:
                 entry = next(p for p in plans if p["id"] == plan_id)
@@ -151,9 +157,8 @@ def test_seeded_create_deactivate_walk(store: Store, yard: dict[str, int]) -> No
                 fields[key] = rng.choice(faults[key])
             expected = predict_create(fields)
             if expected:
-                with pytest.raises(ERRORS[expected]) as caught:
+                with raises_code(ERRORS[expected], expected):
                     make(fields)
-                assert caught.value.code == expected
                 bump(expected)
             else:
                 code = fields["asset"].strip()
@@ -428,9 +433,8 @@ def test_current_register_and_name_reuse(store: Store, yard: dict[str, int]) -> 
         (p["id"], p["asset_code"], p["asset_status"], p["meter_since"], p["reasons"]) for p in due
     ] == [(third["id"], "GEN-9", "maintenance", -50, ["time"])]
     assert list_plans(store, "GEN-9")[0]["meter_hours"] == 450
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         list_plans(store, "GEN-1")
-    assert caught.value.code == "asset_not_found"
     # Generation resets the meter clock to the current (lower) reading.
     result = generate_due_orders(store, ACTOR, at())
     assert [o["plan_id"] for o in result["generated"]] == [third["id"]]
@@ -444,8 +448,7 @@ def test_current_register_and_name_reuse(store: Store, yard: dict[str, int]) -> 
     assert [p["asset_code"] for p in list_plans(store)] == ["GEN-9", "GEN-1"]
 
 
-def test_cli_service_plan_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_service_plan_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys)
 
     def sp(*args: str) -> tuple[int, Any]:

@@ -14,21 +14,13 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.store import Store
+from kitward.timeparse import WEEKDAY_NAMES as WEEKDAY_NAMES
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant
+from kitward.trend_support import median_values as median  # noqa: F401  (re-exported)
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
-Instant = datetime | str
-
-WEEKDAY_NAMES = (
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-)
 # (name, lower bound seconds inclusive, upper bound seconds exclusive)
 DURATION_BANDS = (
     ("under_1d", 0, 86400),
@@ -96,22 +88,8 @@ def peak(buckets: list[Bucket]) -> int | None:
     return max(range(len(buckets)), key=lambda index: (buckets[index].reservations, -index))
 
 
-def median(values: list[int]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return float(ordered[middle])
-    return rounded(Fraction(ordered[middle - 1] + ordered[middle], 2))
-
-
 def register_rows(
-    store: Store,
-    table: str,
-    key: str,
-    buckets: dict[str, Bucket],
-    totals: Bucket,
+    store: Store, table: str, key: str, buckets: dict[str, Bucket], totals: Bucket
 ) -> list[dict[str, Any]]:
     """Every registered category/depot, zero-filled, in code order."""
     rows = store.fetch_all(f"SELECT code FROM {table} ORDER BY code")  # noqa: S608 - fixed names

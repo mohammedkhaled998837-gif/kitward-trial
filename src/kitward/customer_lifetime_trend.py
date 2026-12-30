@@ -39,16 +39,11 @@ from kitward.scoped_trend_support import require_known_code as _require_known_co
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_support import UTILIZATION_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import TrendCall, trend_report
 
-__all__ = [
-    "Instant",
-    "customer_lifetime_trend",
-    "lifetime_trend_report",
-    "lifetime_trend_rows",
-]
+__all__ = ["Instant", "customer_lifetime_trend", "lifetime_trend_report", "lifetime_trend_rows"]
 
-_DIRECTIONS = ("improving", "stable", "declining", "insufficient_data")
 _SNAPSHOT_KEYS = (
     "historical_value_cents",
     "cash_collected_cents",
@@ -57,14 +52,8 @@ _SNAPSHOT_KEYS = (
 )
 
 
-def lifetime_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def lifetime_trend_report(call: TrendCall) -> dict[str, Any]:
     """Cumulative lifetime value trend per customer; read-only.
 
     Fractional, naive or offset-less instants, reversed/empty windows
@@ -74,6 +63,8 @@ def lifetime_trend_report(
     months and totals always cover every customer registered before
     ``ends_at``.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, limit = call.customer_code, call.limit
     win = _report_window(
         starts_at, ends_at, limit, customer_code, field="customer_code", moment_fn=_moment
     )

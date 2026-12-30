@@ -61,13 +61,7 @@ from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.validation import require_actor, require_code
 
-__all__ = [
-    "DISCOUNT_ACTION",
-    "apply_discount",
-    "list_usage",
-    "preview_discount",
-    "validate_codes",
-]
+__all__ = ["DISCOUNT_ACTION", "apply_discount", "list_usage", "preview_discount", "validate_codes"]
 
 
 def validate_codes(codes: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:

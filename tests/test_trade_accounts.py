@@ -3,11 +3,9 @@ reject with a reason, and never read a broken database as empty."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from conftest import audit_actions, cli_ok, run_cli, run_cli_json, seed_cli
+from conftest import Capsys, audit_actions, cli_ok, raises_code, run_cli, run_cli_json, seed_cli
 from kitward import customers, trade_accounts
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, ValidationError
 from kitward.store import Store
@@ -48,9 +46,8 @@ def test_apply_then_approve_sets_the_customer_credit_limit(store: Store, actor: 
 def test_second_waiting_application_is_refused(store: Store, actor: str) -> None:
     _customer(store, actor)
     trade_accounts.apply_trade_account(store, actor, "ACME", 10000, 14)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "trade_application_pending"):
         trade_accounts.apply_trade_account(store, actor, "ACME", 20000, 14)
-    assert caught.value.code == "trade_application_pending"
 
 
 def test_reject_records_reason_and_leaves_limit_alone(store: Store, actor: str) -> None:
@@ -74,9 +71,8 @@ def test_deciding_without_a_submitted_application_is_not_found(store: Store, act
     _customer(store, actor)
     with pytest.raises(NotFoundError):
         trade_accounts.approve_trade_account(store, actor, "ACME", 7500, 30)
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "trade_application_not_found"):
         trade_accounts.show_trade_account(store, "ACME")
-    assert caught.value.code == "trade_application_not_found"
 
 
 def test_application_values_are_validated(store: Store, actor: str) -> None:
@@ -106,16 +102,11 @@ def test_times_render_in_the_user_timezone(store: Store, actor: str) -> None:
 def test_unreadable_table_is_an_error_not_an_empty_list(store: Store, actor: str) -> None:
     _customer(store, actor)
     store.connection.execute("DROP TABLE trade_account_applications")
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "trade_account_read_failed", exit_status=2):
         trade_accounts.list_trade_accounts(store)
-    assert caught.value.code == "trade_account_read_failed"
-    assert caught.value.exit_status == 2
 
 
-def test_cli_trade_account_flow_shows_75_as_75_00(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_trade_account_flow_shows_75_as_75_00(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     applied = cli_ok(
         db,

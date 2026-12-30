@@ -17,6 +17,66 @@ from kitward.timeparse import format_instant, parse_instant
 __all__ = ["anomalies", "attribute_to_rentals"]
 
 
+def elapsed_seconds_of(reading: dict[str, Any], previous: dict[str, Any]) -> int:
+    """Whole clock seconds between two readings' recorded instants."""
+    elapsed = parse_instant(str(reading["recorded_at"])) - parse_instant(
+        str(previous["recorded_at"])
+    )
+    return int(elapsed.total_seconds())
+
+
+def anomalous_readings(
+    readings: list[dict[str, Any]],
+    baseline: dict[str, Any] | None,
+    *,
+    threshold_hours: int | None = None,
+    clock_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Readings whose jump is implausible, judged against the clock.
+
+    With ``threshold_hours`` a jump over it is flagged outright and
+    the reasons are named; ``clock_only`` keeps only the readings
+    that gained more meter hours than the clock allowed, in the
+    fuel report's narrower shape. The first reading is judged
+    against ``baseline`` when there is one.
+    """
+    flagged: list[dict[str, Any]] = []
+    previous = baseline
+    for reading in readings:
+        delta = int(reading["delta_hours"])
+        reasons: list[str] = []
+        if threshold_hours is not None and delta > threshold_hours:
+            reasons.append("jump_over_threshold")
+        elapsed_seconds: int | None = None
+        if previous is not None:
+            elapsed_seconds = elapsed_seconds_of(reading, previous)
+            if delta * 3600 > elapsed_seconds:
+                reasons.append("exceeds_elapsed")
+        if reasons:
+            if clock_only:
+                flagged.append(
+                    {
+                        "reading_id": int(reading["id"]),
+                        "recorded_at": reading["recorded_at"],
+                        "delta_hours": delta,
+                        "elapsed_seconds": elapsed_seconds,
+                    }
+                )
+            else:
+                flagged.append(
+                    {
+                        "reading_id": int(reading["id"]),
+                        "recorded_at": reading["recorded_at"],
+                        "meter_hours": int(reading["meter_hours"]),
+                        "delta_hours": delta,
+                        "elapsed_seconds": elapsed_seconds,
+                        "reasons": reasons,
+                    }
+                )
+        previous = reading
+    return flagged
+
+
 def anomalies(
     readings: list[dict[str, Any]],
     baseline: dict[str, Any] | None,
@@ -31,34 +91,7 @@ def anomalies(
     in the window is judged against the baseline before it when there is
     one; without a predecessor only the threshold can judge it.
     """
-    flagged: list[dict[str, Any]] = []
-    previous = baseline
-    for reading in readings:
-        delta = int(reading["delta_hours"])
-        reasons: list[str] = []
-        if delta > threshold_hours:
-            reasons.append("jump_over_threshold")
-        elapsed_seconds: int | None = None
-        if previous is not None:
-            elapsed = parse_instant(str(reading["recorded_at"])) - parse_instant(
-                str(previous["recorded_at"])
-            )
-            elapsed_seconds = int(elapsed.total_seconds())
-            if delta * 3600 > elapsed_seconds:
-                reasons.append("exceeds_elapsed")
-        if reasons:
-            flagged.append(
-                {
-                    "reading_id": int(reading["id"]),
-                    "recorded_at": reading["recorded_at"],
-                    "meter_hours": int(reading["meter_hours"]),
-                    "delta_hours": delta,
-                    "elapsed_seconds": elapsed_seconds,
-                    "reasons": reasons,
-                }
-            )
-        previous = reading
-    return flagged
+    return anomalous_readings(readings, baseline, threshold_hours=threshold_hours)
 
 
 def attribute_to_rentals(

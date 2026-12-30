@@ -3,20 +3,16 @@
 Three stories over one late, damaged hire: the late-return and damage
 reports must name the same cents the return posted; the churn band
 flips on the exact threshold day; and the money reports window on
-recording time, so a hire in February whose charges were recorded
-later is invisible to a February revenue window yet fully visible to
-the lifetime and ranking reports judged after recording.
+event time, so a February hire typed in later still lands in the
+February revenue window and in the lifetime and ranking reports.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
     GENERATOR_CLI_ASSET,
     WIDE_REPORT_WINDOW,
+    Capsys,
     hire_cli,
     report_cli,
     return_rental_cli,
@@ -29,7 +25,7 @@ FLEET = (GENERATOR_CLI_ASSET,)
 FEBRUARY = window_cli_args("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z")
 
 
-def late_damaged_hire(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+def late_damaged_hire(db: str, capsys: Capsys) -> None:
     """Two days booked, returned two days late with 50.00 of damage.
 
     Charges posted: rental 20000, late 20000, damage 5000; deposit
@@ -49,10 +45,7 @@ def late_damaged_hire(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert returned["late_days"] == 2
 
 
-def test_late_and_damage_reports_name_the_posted_cents(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_late_and_damage_reports_name_the_posted_cents(db: str, capsys: Capsys) -> None:
     late_damaged_hire(db, capsys)
 
     late = report_cli(db, capsys, "late-returns", *FEBRUARY)
@@ -89,10 +82,7 @@ def test_late_and_damage_reports_name_the_posted_cents(
     assert asset["recovery_percent"] is None
 
 
-def test_churn_band_flips_on_the_exact_threshold_day(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_churn_band_flips_on_the_exact_threshold_day(db: str, capsys: Capsys) -> None:
     late_damaged_hire(db, capsys)
 
     # Returned 2026-02-06; 89 days later is still active, 90 is at risk.
@@ -109,17 +99,15 @@ def test_churn_band_flips_on_the_exact_threshold_day(
     assert at_risk["at_risk"][0]["customer_code"] == "CUST-1"
 
 
-def test_recording_time_windows_and_lifetime_totals(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_event_time_windows_and_lifetime_totals(db: str, capsys: Capsys) -> None:
     late_damaged_hire(db, capsys)
 
-    # Charges are stamped when recorded, after February, so the
-    # February revenue window is empty even though the hire was not.
+    # Charges are dated by their event: rental 20000 at the
+    # 2 February checkout, late 20000 and damage 5000 at the
+    # 6 February return, however late they were typed in.
     february = report_cli(db, capsys, "revenue-by-category", *FEBRUARY)
-    assert february["totals"]["total_cents"] == 0
-    assert february["totals"]["charge_count"] == 0
+    assert february["totals"]["total_cents"] == 45000
+    assert february["totals"]["charge_count"] == 3
 
     wide = report_cli(db, capsys, "revenue-by-category", *WIDE_REPORT_WINDOW)
     assert wide["totals"]["total_cents"] == 45000
@@ -131,19 +119,19 @@ def test_recording_time_windows_and_lifetime_totals(
     assert sum(row["total_cents"] for row in wide["by_depot"]) == 45000
     assert sum(row["total_cents"] for row in wide["by_kind"]) == 45000
 
-    # Seasonality windows on booked time instead: two booked days in
-    # February, no February revenue, peak month February.
+    # Seasonality agrees: two booked days and the same 45000 of
+    # February revenue, peak month February.
     seasonality = report_cli(
         db, capsys, "seasonality", *window_cli_args("2026-01-01T00:00:00Z", "2026-04-01T00:00:00Z")
     )
     assert seasonality["totals"]["booked_seconds"] == 172800
-    assert seasonality["totals"]["revenue_cents"] == 0
+    assert seasonality["totals"]["revenue_cents"] == 45000
     assert seasonality["peak_month"] == "February"
 
-    # Judged before the charges were recorded, the customer is
-    # unrated; judged after, lifetime value is the full 45000 with
-    # the deposit still custody, never income.
-    early = report_cli(db, capsys, "credit-score", "--at", "2026-03-01T00:00:00Z")
+    # Judged before the hire, the customer is unrated; judged
+    # after, lifetime value is the full 45000 with the deposit
+    # still custody, never income.
+    early = report_cli(db, capsys, "credit-score", "--at", "2026-02-01T00:00:00Z")
     assert early["totals"]["unrated_count"] == 1
     assert early["totals"]["average_score"] is None
 

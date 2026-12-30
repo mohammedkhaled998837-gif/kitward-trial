@@ -11,23 +11,25 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.markers import stored_moment
-from kitward.store import Store
+from kitward.store import Store, row_or_refuse
 from kitward.timeparse import format_instant
 from kitward.validation import require_int
 
 
 def plan_row(store: Store, plan_id: int) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT p.*, a.code AS asset_code, a.status AS asset_status, "
-        "a.meter_hours AS meter_hours FROM service_plans p "
-        "JOIN assets a ON a.id = p.asset_id WHERE p.id = ?",
+    return row_or_refuse(
+        store,
+        (
+            "SELECT p.*, a.code AS asset_code, a.status AS asset_status, "
+            "a.meter_hours AS meter_hours FROM service_plans p "
+            "JOIN assets a ON a.id = p.asset_id WHERE p.id = ?"
+        ),
         (plan_id,),
+        f"no service plan with id {plan_id}",
+        error_code="service_plan_not_found",
     )
-    if row is None:
-        raise NotFoundError(f"no service plan with id {plan_id}", code="service_plan_not_found")
-    return row
 
 
 def checked_plan_id(plan_id: int) -> int:

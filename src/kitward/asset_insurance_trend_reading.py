@@ -41,9 +41,7 @@ def rates(cell: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def decorate(
-    months: list[dict[str, Any]],
-    segments: list[dict[str, Any]],
-    scope_premium: list[int] | None,
+    months: list[dict[str, Any]], segments: list[dict[str, Any]], scope_premium: list[int] | None
 ) -> None:
     """Gap, cumulative premium, change, rates, trailing average."""
 
@@ -67,14 +65,8 @@ def reasons(entry: Mapping[str, Any]) -> list[str]:
         (entry["direction"] == "growing", "premium_growing"),
         (entry["direction"] == "declining", "premium_declining"),
         (not entry["policy_count"] and not entry["covered_seconds"], "no_cover"),
-        (
-            bool(entry["policy_count"]) and entry["active_month_count"] == 1,
-            "single_active_month",
-        ),
-        (
-            entry["status"] == "available" and bool(entry["gap_seconds"]),
-            "coverage_gap_present",
-        ),
+        (bool(entry["policy_count"]) and entry["active_month_count"] == 1, "single_active_month"),
+        (entry["status"] == "available" and bool(entry["gap_seconds"]), "coverage_gap_present"),
         (bool(entry["expiring_count"]), "expiring_policies_present"),
         (bool(entry["zero_premium_count"]), "zero_premium_present"),
         (

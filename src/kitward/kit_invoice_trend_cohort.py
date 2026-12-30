@@ -7,10 +7,14 @@ unattributed reconciliation figures beside them; see
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from kitward.asset_invoice_trend import _SUM_KEYS, _blank_month, _invoice_figures
+from kitward.asset_invoice_trend import _SUM_KEYS, _blank_month
+from kitward.asset_invoice_trend_cohort import (
+    add_invoice,
+    invoice_entries,
+    invoice_shares,
+)
 from kitward.scoped_trend_support import BESIDE_PREFIXES as PREFIXES
 from kitward.scoped_trend_support import (
     aggregate_setup,
@@ -18,31 +22,28 @@ from kitward.scoped_trend_support import (
     beside_seen,
     finish_beside_counts,
     finish_seen_counts,
-    returned_rentals,
-    returned_reservation_lines,
-    split_parts,
+    invoice_reservation_lines,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 __all__ = ["PREFIXES", "aggregates"]
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     components: dict[int, list[dict[str, Any]]],
     kits_of_asset: dict[int, list[int]],
     tax_percent: int,
 ) -> dict[str, Any]:
     """Per-kit monthly invoice shares, plus reconciliation figures."""
+    start_text, end_text, segments = cohort
     blank, monthly, _scope_rentals_by_month, _window_rentals = aggregate_setup(segments)
-    rentals = returned_rentals(store, start_text, end_text)
-    figures = _invoice_figures(store, start_text, end_text, tax_percent)
+    rentals = invoice_entries(store, start_text, end_text, tax_percent)
     lines_by_reservation = {
         reservation_id: [int(line[0]) for line in lines]
-        for reservation_id, lines in returned_reservation_lines(
+        for reservation_id, lines in invoice_reservation_lines(
             store, start_text, end_text, ("asset_id",)
         ).items()
     }
@@ -54,18 +55,12 @@ def aggregates(
     beside_rentals, beside_customers = beside_seen(blank)
     window = dict.fromkeys(_SUM_KEYS, 0)
 
-    def add(target: dict[str, Any], values: Mapping[str, int]) -> None:
-        for key in _SUM_KEYS:
-            target[key] += values[key]
+    add = add_invoice
 
     for rental in rentals:
         rental_id, month = int(rental["id"]), str(rental["month"])
         customer_id = int(rental["customer_id"])
-        held = int(rental["deposit_held_cents"])
-        whole = dict(figures.get(rental_id, dict.fromkeys(_SUM_KEYS, 0)))
-        whole["deposit_held_cents"] = held
-        whole["deposit_remaining_cents"] = held - whole["deposit_refunded_cents"]
-        whole["invoice_count"] = 1
+        whole = rental["whole"]
         add(window, whole)
         lines = lines_by_reservation.get(int(rental["reservation_id"]), [])
         if not lines:
@@ -73,24 +68,7 @@ def aggregates(
             beside_rentals["unattributed"][month].add(rental_id)
             beside_customers["unattributed"][month].add(customer_id)
             continue
-        shares: list[dict[str, int]] = []
-        for key in _SUM_KEYS:
-            for index, (part, _line) in enumerate(split_parts(whole[key], lines)):
-                if len(shares) == index:
-                    shares.append(dict.fromkeys(_SUM_KEYS, 0))
-                shares[index][key] = part
-        # Counts are incidences, not split money: each component saw
-        # the whole invoice and all its charges. Derived figures
-        # follow their parts per line, so every kit's invoice
-        # identity holds to the cent.
-        for share in shares:
-            share["invoice_count"] = 1
-            share["charge_count"] = whole["charge_count"]
-            share["total_cents"] = share["subtotal_cents"] + share["tax_cents"]
-            share["balance_due_cents"] = share["total_cents"] - share["payments_applied_cents"]
-            share["deposit_remaining_cents"] = (
-                share["deposit_held_cents"] - share["deposit_refunded_cents"]
-            )
+        shares = invoice_shares(whole, len(lines))
         held_assets: dict[int, set[int]] = {}
         for asset_id, share in zip(lines, shares, strict=True):
             kit_ids = kits_of_asset.get(asset_id, [])
@@ -107,6 +85,8 @@ def aggregates(
                 kit_rentals.setdefault(kit_id, set()).add(rental_id)
                 kit_customers.setdefault(kit_id, set()).add(customer_id)
         for kit_id, assets_held in held_assets.items():
+            if not whole["invoice_count"]:
+                continue
             members = {int(member["asset_id"]) for member in components[kit_id]}
             cell = monthly[(kit_id, month)]
             key = "whole_invoice_count" if members <= assets_held else "partial_invoice_count"
@@ -125,6 +105,6 @@ def aggregates(
         kit_customers=kit_customers,
         beside=beside,
         window=window,
-        window_invoice_count=len(rentals),
+        window_invoice_count=sum(int(r["whole"]["invoice_count"]) for r in rentals),
         still_out_rental_count=int(still_out["n"]) if still_out else 0,
     )

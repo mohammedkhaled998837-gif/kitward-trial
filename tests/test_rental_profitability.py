@@ -8,12 +8,13 @@ from typing import Any
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_payment,
     insert_returned_rental,
     raises_code,
@@ -36,8 +37,7 @@ def _inspection(store: Store, asset_id: int, rental_id: int, damage_cents: int) 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     plant = insert_category(store, "PLANT")
     alpha = insert_customer(store, "ALPHA")
     beta = insert_customer(store, "BETA")
@@ -70,9 +70,7 @@ def world(store: Store) -> Store:
     insert_payment(store, alpha, 1, "payment", 90_000, "2026-02-12T09:00:00Z")
     insert_payment(store, alpha, 1, "refund", 3_000, "2026-02-12T09:00:00Z")
     insert_payment(store, alpha, 1, "writeoff", 7_000, "2026-02-20T09:00:00Z")
-    insert_payment(
-        store, alpha, 1, "refund", 100_000, "2026-02-12T09:00:00Z", note="deposit refund"
-    )
+    insert_payment(store, alpha, 1, "refund", 100000, "2026-02-12T09:00:00Z", note="deposit refund")
 
     # Rental 2: mixed depots, delivery reversed, deposit over-refunded,
     # inspection damage never billed.
@@ -318,26 +316,18 @@ def test_empty_store(store: Store) -> None:
 
 def test_validation(world: Store) -> None:
     report = rental_profitability.rental_profitability_report
-    with raises_code(ValidationError, "bad_window"):
-        report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        report(world, START, START + timedelta(days=3661))
-    with raises_code(ValidationError, "bad_time"):
-        report(world, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        report(world, datetime(2026, 2, 1), END)  # naive
-    with raises_code(ValidationError, "bad_time"):
-        report(world, START.replace(microsecond=1), END)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, life_years=True)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, life_years=101)
-    with raises_code(ValidationError, "bad_choice"):
-        report(world, START, END, status="cancelled")
+    assert_validation_refusals(
+        ("bad_window", lambda: report(world, END, START)),
+        ("bad_window", lambda: report(world, START, START + timedelta(days=3661))),
+        ("bad_time", lambda: report(world, "2026-02-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: report(world, datetime(2026, 2, 1), END)),
+        ("bad_time", lambda: report(world, START.replace(microsecond=1), END)),
+        ("bad_int", lambda: report(world, START, END, limit=10**5000)),
+        ("bad_int", lambda: report(world, START, END, limit=0)),
+        ("bad_int", lambda: report(world, START, END, life_years=True)),
+        ("bad_int", lambda: report(world, START, END, life_years=101)),
+        ("bad_choice", lambda: report(world, START, END, status="cancelled")),
+    )
     with raises_code(NotFoundError, "customer_not_found"):
         report(world, START, END, customer_code="NOPE")
     with raises_code(NotFoundError, "depot_not_found"):

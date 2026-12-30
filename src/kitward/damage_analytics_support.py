@@ -14,10 +14,10 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.errors import ValidationError
+from kitward.timeparse import MAX_MONTHS as MAX_MONTHS
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant
 from kitward.trend_support import percent as percent
-
-Instant = datetime | str
 
 # Severity bands over recorded damage-event amounts, in cents.
 SEVERITY_BANDS = (
@@ -26,7 +26,6 @@ SEVERITY_BANDS = (
     ("major", 50_000, 200_000),
     ("severe", 200_000, None),
 )
-MAX_MONTHS = 600
 COUNTERS = [
     "inspections",
     "failed_inspections",

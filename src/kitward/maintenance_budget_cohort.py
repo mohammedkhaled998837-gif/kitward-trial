@@ -55,8 +55,7 @@ def load(store: Store, start_text: str, end_text: str) -> CohortData:
         component = "preventive" if preventive else "corrective"
         buckets = (by_category.setdefault(category, blank()), by_depot.setdefault(depot, blank()))
         asset = by_asset.setdefault(
-            str(order["asset_code"]),
-            {"category_code": category, "depot_code": depot, **blank()},
+            str(order["asset_code"]), {"category_code": category, "depot_code": depot, **blank()}
         )
         kind_row = by_kind.setdefault(
             kind.casefold(), {"kind": kind, "preventive": preventive, **blank()}

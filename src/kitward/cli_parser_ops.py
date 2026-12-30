@@ -12,24 +12,18 @@ place, so command order and behaviour are unchanged.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
-from functools import partial
 
 from kitward.cli_parser_growth import register_growth_ops
-from kitward.cli_parser_support import add_command, add_group
+from kitward.cli_parser_support import SubParsers, register_helpers
 from kitward.cli_parser_system import register_system_ops as register_system_ops
 
 
 def register_ops(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _money: Callable[[str], int],
-    _instant: Callable[[str], datetime],
+    sub: SubParsers, *, _money: Callable[[str], int], _instant: Callable[[str], datetime]
 ) -> None:
-    group = partial(add_group, sub)
-    add = partial(add_command, instant=_instant, money=_money)
+    group, add = register_helpers(sub, money=_money, instant=_instant)
 
     payment_plan = group("payment-plan", "instalment plans")
     add(
@@ -105,11 +99,7 @@ def register_ops(
     stocktake = group("stocktake", "depot asset counts")
     for name in ("show", "record"):
         add(stocktake, name, "@depot", "@codes*")
-    add(
-        stocktake,
-        "fleet",
-        ("file", "required-help", "JSON mapping depot code to seen codes"),
-    )
+    add(stocktake, "fleet", ("file", "required-help", "JSON mapping depot code to seen codes"))
 
     consumable = group("consumable", "counter sale of stocked consumables")
     add(
@@ -144,12 +134,7 @@ def register_ops(
     discount = group("discount-code", "discount codes")
     add(discount, "validate", ("codes-file", "required"))
     add(
-        discount,
-        "preview",
-        "@code",
-        ("codes-file", "required"),
-        ("quoted", "required-money"),
-        "at",
+        discount, "preview", "@code", ("codes-file", "required"), ("quoted", "required-money"), "at"
     )
     add(
         discount,
@@ -191,8 +176,8 @@ def register_ops(
         "reason!",
         ("expected-proceeds", "required-money"),
         ("method", "choices", ["straight_line", "declining_balance"], "straight_line"),
-        ("life-years", 5),
-        ("salvage-percent", 10),
+        ("life-years", "required-int"),
+        ("salvage-percent", "required-int"),
         "at",
     )
     for name in ("approve", "write-off"):
@@ -221,14 +206,7 @@ def register_ops(
     add(handover, "record", "at", "note=")
 
     cash_drawer = group("cash-drawer", "end-of-day cash drawer reconciliation")
-    add(
-        cash_drawer,
-        "reconcile",
-        "date",
-        "timezone",
-        ("opening", "money", 0),
-        "count[]:counts",
-    )
+    add(cash_drawer, "reconcile", "date", "timezone", ("opening", "money", 0), "count[]:counts")
 
     document = group("document", "asset documents register")
     add(
@@ -295,15 +273,7 @@ def register_ops(
         "timezone",
     )
     add(lost_property, "show", "@id:int", "timezone")
-    add(
-        lost_property,
-        "return",
-        "@id:int",
-        ("returned-to", "required"),
-        "note=",
-        "at",
-        "timezone",
-    )
+    add(lost_property, "return", "@id:int", ("returned-to", "required"), "note=", "at", "timezone")
     add(
         lost_property,
         "dispose",

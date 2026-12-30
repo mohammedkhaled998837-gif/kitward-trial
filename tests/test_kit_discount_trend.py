@@ -2,32 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import (
+    DISCOUNT_TREND_MONEY_KEYS,
     assert_discount_trend_validation,
     assert_fields,
     assert_kit_trend_partial_offset,
     assert_kit_trend_rows,
     assert_month_fields,
     assert_payment_totals_reconcile,
-    audit_count,
     book_discount,
     book_monthly_discounts,
     book_reservation,
     by_code,
     empty_trend_report,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
-    insert_kit,
+    entry_codes,
     month_field,
     raises_code,
+    read_only,
+    seed_kit_trend_registry,
 )
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from kitward.errors import NotFoundError, ValidationError
 from kitward.kit_discount_trend import (
     kit_discount_trend,
@@ -35,26 +34,15 @@ from kitward.kit_discount_trend import (
     kit_discount_trend_rows,
 )
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", north, tool, status="retired")
-    lone = insert_asset(store, "LONE-1", north, tool)
     # GEN-1 is shared: it counts in POWER-KIT and in GEN-KIT alike.
-    insert_kit(store, "POWER-KIT", [gen, drill])
-    insert_kit(store, "GEN-KIT", [gen])
-    insert_kit(store, "SAW-KIT", [saw])
-    insert_kit(store, "EMPTY-KIT", [])
+    _power, customer, gen, drill, saw, lone = seed_kit_trend_registry(
+        store, loose_code="LONE-1", drill_category="POWER"
+    )
 
     # Whole POWER-KIT bookings, list 40000; discount grows.
     book_monthly_discounts(
@@ -82,10 +70,9 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = kit_discount_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
-    assert month_field(report["kits"], "kit_code") == [
+    with read_only(world):
+        report = kit_discount_trend_report(world, START, END)
+    assert entry_codes(report, "kits", "kit_code") == [
         "POWER-KIT",
         "GEN-KIT",
         "SAW-KIT",
@@ -167,18 +154,7 @@ def test_fleet_totals_and_reconciliation(world: Store) -> None:
     assert_fields(totals, window_line_days=27, window_reservation_count=11)
     assert_fields(totals, window_converted_count=11, window_completed_count=0)
     assert_payment_totals_reconcile(
-        totals,
-        "distinct_",
-        "unkitted_",
-        "unattributed_",
-        keys=(
-            "list_cents",
-            "quoted_cents",
-            "discount_cents",
-            "gross_discount_cents",
-            "gross_uplift_cents",
-            "line_days",
-        ),
+        totals, "distinct_", "unkitted_", "unattributed_", keys=DISCOUNT_TREND_MONEY_KEYS
     )
     assert_fields(
         totals, direction_counts={"growing": 2, "stable": 0, "declining": 1, "insufficient_data": 1}
@@ -196,10 +172,17 @@ def test_filter_limit_single_and_rows(world: Store) -> None:
     with raises_code(ValidationError, "blank"):
         kit_discount_trend_report(world, START, END, kit_code="  ")
 
-    limited = kit_discount_trend_report(world, START, END, limit=2)
-    assert month_field(limited["kits"], "kit_code") == ["POWER-KIT", "GEN-KIT"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["discount_cents"] == 101998
+    assert_trend_limited(
+        kit_discount_trend_report,
+        world,
+        START,
+        END,
+        "kits",
+        "kit_code",
+        ["POWER-KIT", "GEN-KIT"],
+        limit=2,
+        totals={"discount_cents": 101998},
+    )
 
     single = kit_discount_trend(world, "POWER-KIT", START, END)
     assert single["kit"]["rank"] == 1

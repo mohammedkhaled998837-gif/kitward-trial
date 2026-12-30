@@ -11,12 +11,11 @@ from typing import Any
 import pytest
 from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category,
     insert_charge, insert_customer, insert_depot, insert_maintenance_order,
-    insert_reservation, insert_returned_rental, raises_code, run_cli_json, seed_cli)
+    insert_reservation, insert_returned_rental, raises_code, run_cli_json, seed_cli, stamp)
 from kitward import asset_turnover as turn
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 BORN, DAY = datetime(2026, 1, 1, tzinfo=timezone.utc), 86_400
-def stamp(m: datetime) -> str: return m.strftime("%Y-%m-%dT%H:%M:%SZ")
 def rounded(v: F, places: int = 2) -> float:
     return float((Decimal(v.numerator) / Decimal(v.denominator)).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP))
 def percent(part: int, whole: int) -> float | None: return None if whole <= 0 else rounded(F(part * 100, whole))
@@ -225,9 +224,8 @@ def test_boundaries_validation_and_single(store: Store) -> None:
     for bad_at in ("2026-01-01T00:00:00.500Z", "2026-01-01", "", "x" * 5000,
                    datetime(2026, 1, 1), 20260101,
                    datetime(2026, 1, 1, tzinfo=OffsetlessTz())):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             turn.asset_turnover_report(store, bad_at, end)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     with raises_code(ValidationError, "bad_window"): turn.asset_turnover_report(store, end, BORN, limit=0)
     with raises_code(ValidationError, "bad_int"):  # Limit before depot.
         turn.asset_turnover_report(store, BORN, end, limit=0, depot_code="EAST")
@@ -237,8 +235,7 @@ def test_boundaries_validation_and_single(store: Store) -> None:
     with raises_code(ValidationError, "bad_time"): turn.asset_turnover(store, "F-1", BORN, born_f)
     for foreign in ({}, {"assets": "x"}, {"assets": [{"nope": 1}]}, []):
         with raises_code(ValidationError, "bad_report"): turn.turnover_rows(foreign)  # type: ignore[arg-type]
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys, category=("POWER", "Power"), assets=(("GEN-1", "Generator", "100.00", "500.00", "1000.00"),))
     window = ("--from", "2026-01-01T00:00:00Z", "--to", "2035-01-01T00:00:00Z")
     code, payload = run_cli_json(db, capsys, "report", "asset-turnover", *window)

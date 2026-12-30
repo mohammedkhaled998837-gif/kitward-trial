@@ -14,17 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import START, at, confirm_ok, raises_code, seed_registry_fleet
-from kitward import (
-    bookings,
-    doctor,
-    errors,
-    ledger,
-    price_history,
-    rentals,
-    reports,
-    secrets,
-)
+from conftest import START, at, audit_count, confirm_ok, raises_code, seed_registry_fleet, unchanged
+from kitward import bookings, doctor, errors, ledger, price_history, rentals, reports, secrets
 from kitward.store import MIGRATIONS, Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,13 +181,11 @@ def test_deposit_custody_never_moves_the_balance(store: Store, actor: str) -> No
 
 def test_reports_and_doctor_write_nothing(store: Store, actor: str) -> None:
     seed_registry_fleet(store, actor, ["GEN-1"])
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")["n"]
-    reports.revenue(store, START, at(days=7))
-    reports.customer_balances(store)
-    reports.utilization(store, START, at(days=7))
-    doctor.doctor(store, now=START)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")["n"]
-    assert after == before
+    with unchanged(store, audit_count):
+        reports.revenue(store, START, at(days=7))
+        reports.customer_balances(store)
+        reports.utilization(store, START, at(days=7))
+        doctor.doctor(store, now=START)
 
 
 @pytest.mark.parametrize("code", ["booking_conflict", "customer_blocked", "bad_window"])

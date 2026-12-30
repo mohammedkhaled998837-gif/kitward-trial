@@ -18,10 +18,10 @@ from kitward.ledger import MAX_AMOUNT_CENTS, require_storable_cents
 from kitward.money import parse_money, require_cents
 from kitward.store import utc_now
 from kitward.timeparse import format_instant, parse_instant
+from kitward.validation import MAX_ID as MAX_SQLITE_INT
 from kitward.validation import require_int
 
 ASSET_STATUSES = ("available", "maintenance", "retired", "lost")
-MAX_SQLITE_INT = 2**63 - 1
 
 FRACTIONAL_SECONDS = re.compile(r"[T ]\d{2}:\d{2}:\d{2}[.,]\d")
 
@@ -64,8 +64,7 @@ def _decimal_cents(value: Any, *, field: str) -> int:
         exponent = amount.as_tuple().exponent
         if not amount.is_finite() or not isinstance(exponent, int) or exponent < -2:
             raise ValidationError(
-                f"{field} must be a plain decimal amount with at most two places",
-                code="bad_money",
+                f"{field} must be a plain decimal amount with at most two places", code="bad_money"
             )
         if abs(amount) > MAX_AMOUNT_CENTS // 100:
             raise ValidationError(f"{field} is too large to store", code="bad_money")
@@ -79,10 +78,7 @@ def _decimal_cents(value: Any, *, field: str) -> int:
 
 
 def money_field(
-    record: dict[str, Any],
-    cents_field: str,
-    *aliases: str,
-    required_field: bool = False,
+    record: dict[str, Any], cents_field: str, *aliases: str, required_field: bool = False
 ) -> int:
     """One money value from its cents field or a natural alias.
 
@@ -114,8 +110,7 @@ def money_field(
                 code="bad_money",
             )
         raise ValidationError(
-            f"{name} is null; write an amount rather than leaving it empty",
-            code="bad_money",
+            f"{name} is null; write an amount rather than leaving it empty", code="bad_money"
         )
 
     cents_value = record.get(cents_field)

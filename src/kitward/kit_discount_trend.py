@@ -45,11 +45,9 @@ inside ``quoted_cents``; association only, no causal claim.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from kitward.asset_charge_trend import _checked_moment
 from kitward.asset_discount_trend import (
     _MONEY_KEYS,
     _SUM_KEYS,
@@ -58,28 +56,26 @@ from kitward.asset_discount_trend import (
     _trend,
 )
 from kitward.asset_revenue_trend import _percent
-from kitward.kit_discount_trend_cohort import PREFIXES as _PREFIXES
 from kitward.kit_discount_trend_cohort import aggregates as _aggregates
-from kitward.scoped_trend_support import checked_kit_components as _checked_kit_components
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
-from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
+from kitward.kit_trend_report import MonthRows, TrendData
+from kitward.kit_trend_report import decorate_entries as _decorate_entries
+from kitward.kit_trend_report import kit_trend_report_fn as _kit_trend_report_fn
+from kitward.scoped_trend_support import BESIDE_PREFIXES as _PREFIXES
+from kitward.scoped_trend_support import kit_entry_fn as _kit_entry_fn
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
-from kitward.scoped_trend_support import money_reasons as _money_reasons
-from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import per_unit as _per_unit
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
+from kitward.scoped_trend_support import scoped_money_reasons_fn as _reasons_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_engine import TrendSpec, register, spec_report, spec_rows
+from kitward.trend_support import TrendCall
 
 Instant = datetime | str
 
 __all__ = [
+    "SPEC",
     "Instant",
     "kit_discount_trend",
     "kit_discount_trend_report",
@@ -87,90 +83,40 @@ __all__ = [
 ]
 
 
-_fleet_months = _scoped_fleet_months_fn(
-    _blank_month,
-    _SUM_KEYS,
-    "kit",
-    ("reservation_count",),
-    beside_counts=("customer_count",),
-    beside_prefixes=_PREFIXES,
-    beside_extra_keys=("distinct_reservation_count",),
-    beside_after_counts=("distinct_reservation_count",),
+_reasons = _reasons_fn(
+    ("discount_growing", "discount_declining", "reservation_count", "no_reservations"),
+    lambda e: (bool(e["deep_count"]), "deep_discounts_present"),
+    lambda e: (bool(e["extreme_count"]), "extreme_discounts_present"),
+    lambda e: (bool(e["premium_count"]), "premium_present"),
+    lambda e: (bool(e["no_list_count"]), "no_list_present"),
+    lambda e: (
+        int(e["reservation_count"]) >= 3
+        and int(e["converted_count"]) * 2 < int(e["reservation_count"]),
+        "low_conversion",
+    ),
+    lambda e: (bool(e["reservation_count"]) and not e["whole_reservation_count"], "never_whole"),
+    lambda e: (bool(e["empty"]), "empty"),
+    lambda e: (bool(e["unrentable_components"]), "unrentable_component"),
 )
 
 
-def _reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags, in a fixed order, from exact figures."""
-    return _money_reasons(
-        entry,
-        ("discount_growing", "discount_declining", "reservation_count", "no_reservations"),
-        (bool(entry["deep_count"]), "deep_discounts_present"),
-        (bool(entry["extreme_count"]), "extreme_discounts_present"),
-        (bool(entry["premium_count"]), "premium_present"),
-        (bool(entry["no_list_count"]), "no_list_present"),
-        (
-            int(entry["reservation_count"]) >= 3
-            and int(entry["converted_count"]) * 2 < int(entry["reservation_count"]),
-            "low_conversion",
-        ),
-        (bool(entry["reservation_count"]) and not entry["whole_reservation_count"], "never_whole"),
-        (bool(entry["empty"]), "empty"),
-        (bool(entry["unrentable_components"]), "unrentable_component"),
-    )
+_entry = _kit_entry_fn(
+    counts=(("distinct_reservation_count", "kit_bookings"), ("customer_count", "kit_customers")),
+    whole=("whole_reservation_count", "partial_reservation_count"),
+    sum_keys=_SUM_KEYS,
+)
 
 
-def kit_discount_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Monthly quote-discount trend per kit; read-only. Bad instants,
-    reversed/empty or >10-year windows refused; ``kit_code`` lists
-    only that kit at its fleet rank (unknown ``kit_not_found``);
-    ``limit`` caps the list only."""
-    win = _report_window(
-        starts_at, ends_at, limit, kit_code, field="kit_code", moment_fn=_checked_moment
-    )
-    _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
-    kits, components, kits_of_asset = _checked_kit_components(store, wanted)
-    data = _aggregates(store, start_text, end_text, segments, components, kits_of_asset)
-    entries: list[dict[str, Any]] = []
-    for kit, kit_id, months in _entity_month_rows(
-        kits,
-        data,
-        segments,
-        _blank_month,
-        ("whole_reservation_count", "partial_reservation_count"),
-    ):
-        members = components[kit_id]
-        entries.append(
-            dict(
-                **_kit_entry_head(kit, members),
-                months=months,
-                distinct_reservation_count=len(data["kit_bookings"].get(kit_id, set())),
-                customer_count=len(data["kit_customers"].get(kit_id, set())),
-                whole_reservation_count=sum(int(m["whole_reservation_count"]) for m in months),
-                partial_reservation_count=sum(int(m["partial_reservation_count"]) for m in months),
-                **_month_sums(months, _SUM_KEYS),
-            )
-        )
-
+def _finish(
+    entries: MonthRows, fleet_months: MonthRows, data: TrendData, segments: MonthRows, _extra: Any
+) -> tuple[MonthRows, TrendData]:
     # distinct_reservation_count after the beside sums: bookings
     # touching a kitted asset, not the incidence count the beside
     # loop wrote under the same name.
-    fleet_months = _fleet_months(entries, data, segments, beside=data["beside"])
     attributed_discount = [int(fleet["discount_cents"]) for fleet in fleet_months]
     grand_discount = sum(attributed_discount)
-    for entry in entries:
-        _decorate(entry["months"], attributed_discount)
-        for month in entry["months"]:
-            month["share_of_attributed_discount_percent"] = month.pop(
-                "share_of_scope_discount_percent"
-            )
-        entry.update(_trend(entry["months"]))
+
+    def _fill(entry: TrendData) -> None:
         discount = int(entry["discount_cents"])
         reservations = int(entry["reservation_count"])
         line_days = int(entry["line_days"])
@@ -182,8 +128,10 @@ def kit_discount_trend_report(
         entry["average_discount_per_reservation_cents"] = _per_unit(discount, reservations)
         entry["discount_per_line_day_cents"] = _per_unit(discount, line_days)
         entry["conversion_percent"] = _percent(int(entry["converted_count"]), reservations)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, None)
+
+    _decorate_entries(
+        entries, fleet_months, _decorate, _trend, attributed_discount, "discount", _reasons, _fill
+    )
     ranked = _rank_entries(
         entries,
         key=lambda e: (-int(e["discount_cents"]), -int(e["list_cents"]), e["kit_code"]),
@@ -209,12 +157,62 @@ def kit_discount_trend_report(
         window_completed_count=data["window_completed_count"],
         direction_counts=_money_direction_counts(entries),
     )
-    return _trend_report(ranked, "kit", win, fleet_months, totals, head=dict(kit_code=wanted))
+    return ranked, totals
 
+
+_DOC = """Monthly quote-discount trend per kit; read-only. Bad instants,
+    reversed/empty or >10-year windows refused; ``kit_code`` lists
+    only that kit at its fleet rank (unknown ``kit_not_found``);
+    ``limit`` caps the list only."""
+
+
+_factory_report, _, _factory_rows = _kit_trend_report_fn(
+    "kit_discount_trend_report",
+    _DOC,
+    _blank_month,
+    _SUM_KEYS,
+    ("reservation_count",),
+    _entry,
+    _finish,
+    "discount_cents",
+    fleet_kwargs=dict(
+        beside_counts=("customer_count",),
+        beside_prefixes=_PREFIXES,
+        beside_extra_keys=("distinct_reservation_count",),
+        beside_after_counts=("distinct_reservation_count",),
+    ),
+    aggregates=_aggregates,
+    defaults=("whole_reservation_count", "partial_reservation_count"),
+)
+
+
+def _build(call: TrendCall) -> dict[str, Any]:
+    return _factory_report(
+        call.store,
+        call.starts_at,
+        call.ends_at,
+        kit_code=call.kit_code,
+        limit=call.limit,
+    )
+
+
+# The report definition: metric, scope and the attribution rule --
+# proportional to list share, in full in every kit holding the line.
+SPEC = register(
+    TrendSpec(
+        metric="discount",
+        scope="kit",
+        attribution="proportional_list_full_each_kit",
+        report_name="kit_discount_trend_report",
+        doc=_DOC,
+        options=("kit_code", "limit"),
+        build=_build,
+        rows=_factory_rows,
+    )
+)
+
+kit_discount_trend_report = spec_report(SPEC)
 
 kit_discount_trend = _scoped_single_fn(kit_discount_trend_report, "kit", "kit_code")
 
-
-kit_discount_trend_rows = _scoped_money_rows_fn(
-    "kit", "discount_cents", "kit_discount_trend_report"
-)
+kit_discount_trend_rows = spec_rows(SPEC)

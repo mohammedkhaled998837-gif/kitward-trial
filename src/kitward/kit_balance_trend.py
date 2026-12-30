@@ -50,25 +50,17 @@ from kitward.asset_balance_trend import (
     _decorate,
     _trend,
 )
-from kitward.asset_charge_trend import _checked_moment
-from kitward.kit_balance_trend_cohort import PREFIXES as _PREFIXES
 from kitward.kit_balance_trend_cohort import aggregates as _aggregates
-from kitward.scoped_trend_support import checked_kit_components as _checked_kit_components
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
+from kitward.kit_trend_report import MonthRows, TrendData
+from kitward.kit_trend_report import kit_trend_report_fn as _kit_trend_report_fn
+from kitward.scoped_trend_support import BESIDE_PREFIXES as _PREFIXES
 from kitward.scoped_trend_support import finish_balance_entries as _finish_balance_entries
-from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
+from kitward.scoped_trend_support import kit_entry_fn as _kit_entry_fn
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
-from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
 from kitward.scoped_trend_support import scoped_money_reasons_fn as _reasons_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
 
 __all__ = [
     "Instant",
@@ -78,11 +70,6 @@ __all__ = [
 ]
 
 Instant = datetime | str
-
-
-_fleet_months = _scoped_fleet_months_fn(
-    _blank_month, _SUM_KEYS, "kit", ("event_count",), beside_prefixes=_PREFIXES
-)
 
 
 _reasons = _reasons_fn(
@@ -97,51 +84,17 @@ _reasons = _reasons_fn(
 )
 
 
-def kit_balance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Monthly outstanding-balance trend per kit; read-only.
+_entry = _kit_entry_fn(
+    counts=(("rental_count", "kit_rentals"), ("customer_count", "kit_customers")),
+    whole=("whole_event_count", "partial_event_count"),
+    mid_ints=(("opening_balance_cents", "opening"),),
+    sum_keys=_SUM_KEYS,
+)
 
-    Fractional, naive, offset-less or broken-tzinfo instants and
-    reversed, empty or over-ten-year windows are refused. ``kit_code``
-    lists only that kit at its fleet rank (unknown ``kit_not_found``);
-    fleet months and totals always cover every kit, and ``limit``
-    caps the list only.
-    """
-    win = _report_window(
-        starts_at, ends_at, limit, kit_code, field="kit_code", moment_fn=_checked_moment
-    )
-    _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
-    kits, components, kits_of_asset = _checked_kit_components(store, wanted)
-    data = _aggregates(store, start_text, end_text, segments, components, kits_of_asset)
-    entries: list[dict[str, Any]] = []
-    for kit, kit_id, months in _entity_month_rows(
-        kits,
-        data,
-        segments,
-        _blank_month,
-        ("whole_event_count", "partial_event_count", "customer_count"),
-    ):
-        members = components[kit_id]
-        entries.append(
-            dict(
-                **_kit_entry_head(kit, members),
-                months=months,
-                rental_count=len(data["kit_rentals"].get(kit_id, set())),
-                customer_count=len(data["kit_customers"].get(kit_id, set())),
-                whole_event_count=sum(int(m["whole_event_count"]) for m in months),
-                partial_event_count=sum(int(m["partial_event_count"]) for m in months),
-                opening_balance_cents=int(data["opening"].get(kit_id, 0)),
-                **_month_sums(months, _SUM_KEYS),
-            )
-        )
 
-    fleet_months = _fleet_months(entries, data, segments, beside=data["beside"])
+def _finish(
+    entries: MonthRows, fleet_months: MonthRows, data: TrendData, segments: MonthRows, _extra: Any
+) -> tuple[MonthRows, TrendData]:
     attributed_opening, total_closing = _finish_balance_entries(
         entries,
         fleet_months,
@@ -190,12 +143,29 @@ def kit_balance_trend_report(
         totals[f"{prefix}_closing_balance_cents"] = (
             totals[f"{prefix}_opening_balance_cents"] + totals[f"{prefix}_net_change_cents"]
         )
-    return _trend_report(ranked, "kit", win, fleet_months, totals, head=dict(kit_code=wanted))
+    return ranked, totals
 
 
-kit_balance_trend = _scoped_single_fn(kit_balance_trend_report, "kit", "kit_code")
+_DOC = """Monthly outstanding-balance trend per kit; read-only.
+
+    Fractional, naive, offset-less or broken-tzinfo instants and
+    reversed, empty or over-ten-year windows are refused. ``kit_code``
+    lists only that kit at its fleet rank (unknown ``kit_not_found``);
+    fleet months and totals always cover every kit, and ``limit``
+    caps the list only.
+    """
 
 
-kit_balance_trend_rows = _scoped_money_rows_fn(
-    "kit", "net_change_cents", "kit_balance_trend_report"
+kit_balance_trend_report, kit_balance_trend, kit_balance_trend_rows = _kit_trend_report_fn(
+    "kit_balance_trend_report",
+    _DOC,
+    _blank_month,
+    _SUM_KEYS,
+    ("event_count",),
+    _entry,
+    _finish,
+    "net_change_cents",
+    fleet_kwargs=dict(beside_prefixes=_PREFIXES),
+    aggregates=_aggregates,
+    defaults=("whole_event_count", "partial_event_count", "customer_count"),
 )

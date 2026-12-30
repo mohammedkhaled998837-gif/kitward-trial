@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import re
 from calendar import month_name, monthrange
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol, TypeVar
 
 from kitward import markers
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
+from kitward.store import Store, registered_code
 from kitward.timeparse import format_instant, parse_instant
-from kitward.validation import require_code
+from kitward.validation import bounded_whole, require_code
 
 Instant = datetime | str
 
@@ -25,7 +26,145 @@ MAX_WINDOW_DAYS = 3660
 
 MONEY_DIRECTIONS = ("growing", "stable", "declining", "insufficient_data")
 
+WORSENING_DIRECTIONS = (
+    "strong_worsening",
+    "worsening",
+    "stable",
+    "improving",
+    "strong_improvement",
+    "insufficient_data",
+)
+
+IMPROVING_DIRECTIONS = (
+    "strong_worsening",
+    "worsening",
+    "stable",
+    "improving",
+    "strong_improving",
+    "insufficient_data",
+)
+
+RISING_DIRECTIONS = (
+    "strong_rising",
+    "rising",
+    "stable",
+    "falling",
+    "strong_falling",
+    "insufficient_data",
+)
+
+BOOKING_DIRECTIONS = (
+    "strong_growth",
+    "growing",
+    "stable",
+    "declining",
+    "strong_decline",
+    "insufficient_data",
+    "no_bookings",
+)
+DEMAND_DIRECTIONS = (
+    "strong_growth",
+    "growing",
+    "stable",
+    "declining",
+    "strong_decline",
+    "insufficient_data",
+    "no_demand",
+)
+RETURN_DIRECTIONS = (*WORSENING_DIRECTIONS, "no_returns")
+
 MONTH_NAMES = tuple(month_name[1:])
+
+
+class TrendCall(NamedTuple):
+    """One trend report call: the store, its window and the keyword
+    options that report accepts, each at the report's own default."""
+
+    store: Store
+    starts_at: Instant
+    ends_at: Instant
+    depot_code: str | None = None
+    category_code: str | None = None
+    customer_code: str | None = None
+    kit_code: str | None = None
+    asset_code: str | None = None
+    limit: int | None = None
+    tax_percent: int = 0
+    life_years: int = 10
+
+
+# Keyword option -> (annotation as written, default). One table for
+# every trend report signature; a report names only its own options,
+# in its own order, and the generated function carries exactly those.
+_TREND_OPTION_SPECS: dict[str, tuple[str, Any]] = {
+    "depot_code": ("str | None", None),
+    "category_code": ("str | None", None),
+    "customer_code": ("str | None", None),
+    "kit_code": ("str | None", None),
+    "asset_code": ("str | None", None),
+    "limit": ("int | None", None),
+    "tax_percent": ("int", 0),
+    "life_years": ("int", 10),
+}
+
+
+def trend_report(
+    *options: str,
+) -> Callable[[Callable[[TrendCall], dict[str, Any]]], Callable[..., dict[str, Any]]]:
+    """Generate one trend report from its spec: the keyword ``options``
+    it accepts, in order. The decorated body keeps the report's name
+    and docstring and reads one :class:`TrendCall`; the generated
+    function keeps the written signature (store, window, then those
+    options keyword-only at their defaults)."""
+
+    def decorate(impl: Callable[[TrendCall], dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        name = impl.__name__
+
+        def report(
+            store: Store, starts_at: Instant, ends_at: Instant, **given: Any
+        ) -> dict[str, Any]:
+            for key in given:
+                if key not in options:
+                    raise TypeError(f"{name}() got an unexpected keyword argument {key!r}")
+            return impl(TrendCall(store, starts_at, ends_at, **given))
+
+        parameters = [
+            inspect.Parameter("store", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Store"),
+            inspect.Parameter(
+                "starts_at", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Instant"
+            ),
+            inspect.Parameter(
+                "ends_at", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Instant"
+            ),
+        ]
+        annotations: dict[str, Any] = {
+            "store": "Store",
+            "starts_at": "Instant",
+            "ends_at": "Instant",
+        }
+        for option in options:
+            annotation, default = _TREND_OPTION_SPECS[option]
+            parameters.append(
+                inspect.Parameter(
+                    option,
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=default,
+                    annotation=annotation,
+                )
+            )
+            annotations[option] = annotation
+        annotations["return"] = "dict[str, Any]"
+        report.__name__ = name
+        report.__qualname__ = name
+        report.__module__ = impl.__module__
+        report.__doc__ = impl.__doc__
+        report.__annotations__ = annotations
+        report.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+            parameters, return_annotation="dict[str, Any]"
+        )
+        return report
+
+    return decorate
 
 
 def full_month_seconds(year: int, month: int) -> int:
@@ -37,17 +176,10 @@ def category_depot_filters(
     store: Store, category_code: str | None, depot_code: str | None
 ) -> tuple[str | None, str | None]:
     """Optional category/depot filters, each named code checked to exist."""
-    category = (
-        require_code(category_code, field="category_code") if category_code is not None else None
+    category, depot = known_filter_codes(
+        store,
+        ((category_code, "category_code", "category"), (depot_code, "depot_code", "depot")),
     )
-    depot = require_code(depot_code, field="depot_code") if depot_code is not None else None
-    checks = (
-        (category, "SELECT id FROM categories WHERE code = ?", "category"),
-        (depot, "SELECT id FROM depots WHERE code = ?", "depot"),
-    )
-    for code, query, label in checks:
-        if code is not None and store.fetch_one(query, (code,)) is None:
-            raise NotFoundError(f"no {label} with code {code!r}", code=f"{label}_not_found")
     return category, depot
 
 
@@ -70,28 +202,70 @@ def known_code(store: Store, table: str, code: str | None, *, field: str) -> str
     """An optional filter code that must name an existing row."""
     if code is None:
         return None
-    cleaned = require_code(code, field=field)
-    # Table names are fixed literals chosen by the caller.
-    row = store.fetch_one(f"SELECT code FROM {table} WHERE code = ?", (cleaned,))  # noqa: S608
-    if row is None:
-        raise NotFoundError(f"{field} {cleaned} does not exist", code=f"{field}_not_found")
-    return cleaned
+    return registered_code(
+        store,
+        table,
+        code,
+        field=field,
+        message="{field} {code} does not exist",
+        error_code=f"{field}_not_found",
+    )
+
+
+def maintenance_reasons(
+    entry: Mapping[str, Any],
+    *,
+    head_extra: list[str] | None = None,
+    no_orders_extra: list[str] | None = None,
+    no_orders_tail: bool = True,
+    checks_before_single: list[tuple[bool, str]] | None = None,
+    checks_extra: list[tuple[bool, str]] | None = None,
+    empty_flag: bool = True,
+    tail_extra: list[str] | None = None,
+) -> list[str]:
+    """Deterministic flags beside one scope's maintenance figures.
+
+    The shared checks read direction, cancellation share, severe
+    downtime and single-asset concentration; each scope adds its own
+    head, no-orders, check and tail flags in place.
+    """
+    direction = str(entry["direction"])
+    reasons = list(head_extra or [])
+    if direction == "no_orders":
+        reasons += ["no_orders", *(no_orders_extra or [])]
+        if not no_orders_tail:
+            return reasons
+    else:
+        resolved = int(entry["resolved"])
+        checks = [
+            (direction in ("strong_worsening", "worsening"), "cost_worsening"),
+            (direction in ("strong_improvement", "improving"), "cost_improving"),
+            (direction == "no_done_cost", "no_done_cost"),
+            (resolved >= 4 and int(entry["cancelled"]) * 4 >= resolved, "high_cancellation"),
+            (int(entry["max_downtime_seconds"]) >= 14 * 86_400, "severe_downtime"),
+            *(checks_before_single or []),
+            (int(entry["assets"]) == 1 and int(entry["orders"]) >= 4, "single_asset"),
+            *(checks_extra or []),
+        ]
+        reasons += flags(checks)
+    if int(entry["open_overdue"]) > 0:
+        reasons.append("open_overdue")
+    if empty_flag and entry["empty"]:
+        reasons.append("empty")
+    reasons.extend(tail_extra or [])
+    return reasons
 
 
 def moment(value: Instant, *, field: str) -> datetime:
     """One whole-second aware instant; fractional text refused first."""
-    if value is None:  # a required bound never defaults to now
-        raise ValidationError(f"{field} must be an instant", code="bad_time")
-    if isinstance(value, str) and "." in value:  # parser truncates fractions; refuse first
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        try:
-            offset = value.utcoffset()
-        except Exception:  # a broken tzinfo refuses typed, never crashes raw
-            offset = None
-        if offset is None:
-            raise ValidationError(f"{field} must carry a UTC offset", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    return markers.checked_moment(
+        value,
+        field=field,
+        none="must be an instant",
+        dot="must not carry fractional seconds",
+        offsetless="must carry a UTC offset",
+        broken="refuse",
+    )
 
 
 def guarded_moment(
@@ -103,18 +277,18 @@ def guarded_moment(
     ``"explicit"`` for a naive datetime, ``"real"`` for a tzinfo whose
     offset is missing. ``None`` values fall through to stored_moment.
     """
-    if isinstance(value, str) and "." in value:
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    if offset_check == "explicit" and isinstance(value, datetime) and value.utcoffset() is None:
-        raise ValidationError(f"{field} must carry an explicit offset", code="bad_time")
-    if (
-        offset_check == "real"
-        and isinstance(value, datetime)
-        and value.tzinfo is not None
-        and value.utcoffset() is None
-    ):
-        raise ValidationError(f"{field} must carry a real offset", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    naive = offsetless = None
+    if offset_check == "explicit":
+        naive = offsetless = "must carry an explicit offset"
+    elif offset_check == "real":
+        offsetless = "must carry a real offset"
+    return markers.checked_moment(
+        value,
+        field=field,
+        dot="must not carry fractional seconds",
+        naive=naive,
+        offsetless=offsetless,
+    )
 
 
 def required_moment(value: Instant, *, field: str) -> datetime:
@@ -133,12 +307,16 @@ def required_moment(value: Instant, *, field: str) -> datetime:
 
 def as_of_moment(value: Instant | None) -> datetime:
     """The as-of instant; fractional text refused, never truncated."""
-    if isinstance(value, str) and "." in value:
-        raise ValidationError("as_of must not carry fractional seconds", code="bad_time")
-    return markers.stored_moment(value, field="as_of")
+    return markers.evaluation_instant(value)
 
 
-def moment_fn(offset_check: str):
+class MomentFn(Protocol):
+    """A moment check: one instant, named by its field."""
+
+    def __call__(self, value: Instant, *, field: str) -> datetime: ...
+
+
+def moment_fn(offset_check: str) -> MomentFn:
     """A reading's moment check with its historical offset wording."""
 
     def moment(value: Instant, *, field: str) -> datetime:
@@ -148,21 +326,37 @@ def moment_fn(offset_check: str):
 
 
 _FRACTIONAL = re.compile(r"\.\d")
+_FRACTIONAL_TIME = re.compile(r"[Tt ]\d{2}:\d{2}:\d{2}\.\d+")
 
 
-def aware_moment(value: Instant, *, field: str) -> datetime:
-    """An aware whole-second instant; fractional seconds refused."""
+def aware_moment(
+    value: Instant,
+    *,
+    field: str,
+    utc: bool = True,
+    fractional_message: str | None = None,
+    offset_message: str | None = None,
+    fractional_time_only: bool = False,
+) -> datetime:
+    """An aware whole-second instant; fractional seconds refused.
+
+    Callers whose historical refusal wording differs pass it in; the
+    check itself lives here once.
+    """
+    fractional = fractional_message or f"{field} must not carry fractional seconds"
     if isinstance(value, str):
-        if _FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
+        if (_FRACTIONAL_TIME if fractional_time_only else _FRACTIONAL).search(value):
+            raise ValidationError(fractional, code="bad_time")
         return parse_instant(value, field=field)
     if isinstance(value, datetime):
         # Offset-less tzinfo is naive in effect; refuse, never localise.
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValidationError(f"{field} needs an explicit offset", code="bad_time")
+            raise ValidationError(
+                offset_message or f"{field} needs an explicit offset", code="bad_time"
+            )
         if value.microsecond:
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return value.astimezone(timezone.utc)
+            raise ValidationError(fractional, code="bad_time")
+        return value.astimezone(timezone.utc) if utc else value
     raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
 
 
@@ -180,6 +374,137 @@ def month_second_segments(starts: datetime, ends: datetime) -> list[tuple[int, i
         segments.append((cursor.year, cursor.month, int((segment_end - cursor).total_seconds())))
         cursor = segment_end
     return segments
+
+
+def growth_band(current: int, prior: int) -> str:
+    """Movement band against the prior window: new/lost, then floors."""
+    if prior <= 0:
+        return "new" if current > 0 else "dormant"
+    if current <= 0:
+        return "lost"
+    growth = Fraction(current - prior, prior)
+    if growth >= Fraction(1, 2):
+        return "surging"
+    if growth >= Fraction(1, 10):
+        return "growing"
+    if growth > Fraction(-1, 10):
+        return "steady"
+    if growth > Fraction(-1, 2):
+        return "shrinking"
+    return "collapsing"
+
+
+def demand_cohort(
+    rows: list[dict[str, Any]],
+    starts: datetime,
+    ends: datetime,
+    month_index: dict[tuple[int, int], int],
+    code_key: str,
+    seen_values: tuple[Callable[[dict[str, Any]], Any], ...] = (
+        lambda row: int(row["reservation_id"]),
+    ),
+) -> tuple[dict[str, list[int]], list[dict[str, list[set[Any]]]], list[set[int]]]:
+    """Demand seconds and distinct seen values per code-month.
+
+    Each reservation line is clipped to the window and split at UTC
+    month boundaries; seconds land in the month they fall in, every
+    ``seen_values`` extractor's value is recorded per code-month,
+    and reservation ids are also recorded fleet-wide per month.
+    """
+    count = len(month_index)
+    seconds: dict[str, list[int]] = {}
+    seen: list[dict[str, list[set[Any]]]] = [{} for _ in seen_values]
+    fleet_seen: list[set[int]] = [set() for _ in range(count)]
+    for row in rows:
+        clipped_start = max(parse_instant(str(row["starts_at"])), starts)
+        clipped_end = min(parse_instant(str(row["ends_at"])), ends)
+        if clipped_start >= clipped_end:
+            continue
+        code = str(row[code_key])
+        per_month = seconds.setdefault(code, [0] * count)
+        per_seen = [seen_map.setdefault(code, [set() for _ in range(count)]) for seen_map in seen]
+        values = [extract(row) for extract in seen_values]
+        for year, month, segment in month_second_segments(clipped_start, clipped_end):
+            position = month_index[(year, month)]
+            per_month[position] += segment
+            for seen_list, value in zip(per_seen, values, strict=True):
+                seen_list[position].add(value)
+            fleet_seen[position].add(int(row["reservation_id"]))
+    return seconds, seen, fleet_seen
+
+
+def demand_query(
+    store: Store,
+    starts: datetime,
+    ends: datetime,
+    month_index: dict[tuple[int, int], int],
+    code_expr: str,
+    code_key: str,
+    filters: tuple[tuple[str, str | None], ...],
+) -> tuple[dict[str, list[int]], dict[str, list[set[int]]], list[set[int]]]:
+    """Gross demand seconds and distinct reservations per code-month.
+
+    One set-based query for every scoped demand report: confirmed and
+    fulfilled lines overlapping the half-open window, the code read
+    from ``code_expr`` and each filter column matched when its value
+    is given. Aggregation is order-free, so the one join order here
+    serves every scope.
+    """
+    where = "".join(f"AND (? IS NULL OR {column} = ?) " for column, _ in filters)
+    rows = store.fetch_all(
+        f"SELECT reservations.id AS reservation_id, {code_expr} AS {code_key}, "  # noqa: S608
+        "reservations.starts_at AS starts_at, reservations.ends_at AS ends_at "
+        "FROM reservation_lines AS lines "
+        "JOIN reservations ON reservations.id = lines.reservation_id "
+        "JOIN assets ON assets.id = lines.asset_id "
+        "JOIN categories ON categories.id = assets.category_id "
+        "JOIN depots ON depots.id = assets.depot_id "
+        "WHERE reservations.status IN ('confirmed', 'fulfilled') "
+        "AND reservations.starts_at < ? AND reservations.ends_at > ? " + where,
+        (
+            format_instant(ends),
+            format_instant(starts),
+            *(value for _, value in filters for value in (value, value)),
+        ),
+    )
+    seconds, seen, fleet_seen = demand_cohort(rows, starts, ends, month_index, code_key)
+    return seconds, seen[0], fleet_seen
+
+
+def booking_cohort(
+    store: Store,
+    condition: str,
+    params: tuple[Any, ...],
+    queries: tuple[str, str, str],
+    entry: Callable[[Any, dict[int, list[Any]], set[int], dict[int, Any]], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Bookings with lines, confirmation audit and money, shaped by entry.
+
+    ``queries`` is the report's own (reservations, lines, money) SQL:
+    the reservations query carries ``{condition}``, a fixed literal
+    chosen by the report module, and the lines and money queries
+    carry ``{marks}`` for the reservation ids. Every value travels
+    as a bound parameter.
+    """
+    reservations_sql, lines_sql, money_sql = queries
+    reservations = store.fetch_all(reservations_sql.format(condition=condition), params)
+    if not reservations:
+        return []
+    ids = [int(row["id"]) for row in reservations]
+    marks = ", ".join("?" for _ in ids)
+    lines = store.fetch_all(lines_sql.format(marks=marks), tuple(ids))
+    audits = store.fetch_all(
+        "SELECT entity_id FROM audit_log WHERE entity = 'reservation' "  # noqa: S608
+        f"AND action = 'reservation.confirmed' AND entity_id IN ({marks})",
+        tuple(ids),
+    )
+    money = store.fetch_all(money_sql.format(marks=marks), tuple(ids))
+    lines_by: dict[int, list[Any]] = {}
+    for line in lines:
+        lines_by.setdefault(int(line["reservation_id"]), []).append(line)
+    confirmed = {int(row["entity_id"]) for row in audits}
+    money_by = {int(row["reservation_id"]): row for row in money}
+    return [entry(row, lines_by, confirmed, money_by) for row in reservations]
 
 
 def profit_band(net: int, profit: int) -> str:
@@ -202,6 +527,108 @@ def require_window_cap(start: datetime, end: datetime) -> None:
         raise ValidationError(f"window must not exceed {MAX_WINDOW_DAYS} days", code="bad_window")
 
 
+def trailing_streak(values: Sequence[int], rising: bool) -> int:
+    """Consecutive rises (or falls) ending at the last value."""
+    total = 0
+    for index in range(len(values) - 1, 0, -1):
+        if values[index] == values[index - 1] or (values[index] > values[index - 1]) != rising:
+            break
+        total += 1
+    return total
+
+
+def depot_filter(store: Store, depot_code: str | None) -> str | None:
+    """Cleaned depot code for an optional filter, refused if unknown."""
+    if depot_code is None:
+        return None
+    return registered_code(store, "depots", depot_code, field="depot_code")
+
+
+def depot_single_fn(
+    report_fn: Callable[..., dict[str, Any]],
+    rows_key: str,
+    envelope: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+    *,
+    registered: bool = False,
+    message: str = "no depot with code {code!r}",
+    validate: Callable[[Any], None] | None = None,
+) -> Callable[..., dict[str, Any]]:
+    """One depot's row out of a fleet report, keeping its fleet rank.
+
+    An unknown code is ``depot_not_found``, never a zero-filled row.
+    ``registered`` refuses an unregistered depot before the report
+    runs; otherwise the report's own rows decide, so an
+    ``unattributed`` row answers only when the report carries it.
+    """
+
+    def single(
+        store: Store, depot_code: str, starts_at: Instant, ends_at: Instant, **kwargs: Any
+    ) -> dict[str, Any]:
+        if validate is not None:
+            validate(depot_code)
+        code = require_code(depot_code, field="depot_code")
+        if registered and store.fetch_one("SELECT id FROM depots WHERE code = ?", (code,)) is None:
+            raise NotFoundError(message.format(code=code), code="depot_not_found")
+        report = report_fn(store, starts_at, ends_at, **kwargs)
+        for entry in report[rows_key]:
+            if entry["depot_code"] == code:
+                return envelope(report, entry)
+        raise NotFoundError(message.format(code=code), code="depot_not_found")
+
+    return single
+
+
+def ordered_window(
+    starts_at: Instant,
+    ends_at: Instant,
+    moment_fn: Callable[..., datetime],
+) -> tuple[datetime, datetime]:
+    """Parse a report window with its own parser; end must follow start."""
+    start = moment_fn(starts_at, field="starts_at")
+    end = moment_fn(ends_at, field="ends_at")
+    if end <= start:
+        raise ValidationError("ends_at must be after starts_at", code="bad_window")
+    return start, end
+
+
+def month_windows(
+    start: datetime, end: datetime, *, zero_microseconds: bool = False
+) -> Iterator[tuple[datetime, datetime, datetime, datetime, bool]]:
+    """Months intersecting ``[start, end)``: month start, next month
+    start, the clipped bounds, and whether the month is complete."""
+    cursor = start.replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0 if zero_microseconds else start.microsecond
+    )
+    while cursor < end:
+        following = (
+            cursor.replace(year=cursor.year + 1, month=1)
+            if cursor.month == 12
+            else cursor.replace(month=cursor.month + 1)
+        )
+        yield (
+            cursor,
+            following,
+            max(cursor, start),
+            min(following, end),
+            (cursor >= start and following <= end),
+        )
+        cursor = following
+
+
+def clipped_months(
+    start: datetime, end: datetime, *, max_months: int, limit_message: str
+) -> list[tuple[str, datetime, datetime]]:
+    """UTC calendar months intersecting ``[start, end)``, clipped."""
+    result: list[tuple[str, datetime, datetime]] = []
+    for cursor, _following, low, high, _complete in month_windows(
+        start, end, zero_microseconds=True
+    ):
+        result.append((f"{cursor.year:04d}-{cursor.month:02d}", low, high))
+        if len(result) > max_months:
+            raise ValidationError(limit_message, code="bad_window")
+    return result
+
+
 def checked_limit(limit: int | None) -> int | None:
     """A row cap, refused without rendering an absurd value."""
     if limit is not None and (
@@ -219,10 +646,7 @@ def checked_window(
     moment_fn: Callable[..., datetime] = moment,
 ) -> tuple[datetime, datetime, int | None]:
     """A checked report window: instants, order, cap, then row limit."""
-    start = moment_fn(starts_at, field="starts_at")
-    end = moment_fn(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("ends_at must be after starts_at", code="bad_window")
+    start, end = ordered_window(starts_at, ends_at, moment_fn)
     require_window_cap(start, end)
     return start, end, checked_limit(limit)
 
@@ -260,13 +684,13 @@ def floor_percent(part: int, total: int) -> float | None:
 
 
 def checked_int_between(value: int, *, field: str, minimum: int, maximum: int) -> int:
-    # Hand-checked so an absurd digit count is refused without ever
-    # rendering the value (the int-to-text limit would crash raw).
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(f"{field} must be an integer", code="bad_int")
-    if value < minimum or value > maximum:
-        raise ValidationError(f"{field} must be between {minimum} and {maximum}", code="bad_int")
-    return value
+    return bounded_whole(
+        value,
+        field=field,
+        minimum=minimum,
+        maximum=maximum,
+        type_message=f"{field} must be an integer",
+    )
 
 
 def rounded_cents(value: Fraction) -> int:
@@ -276,11 +700,12 @@ def rounded_cents(value: Fraction) -> int:
     return -rounded_cents(-value)
 
 
-def ratio(numerator: int, denominator: int) -> float | None:
+def ratio(numerator: int, denominator: int, places: str = "0.01") -> float | None:
+    """Numerator over denominator rounded half-up; ``None`` over no base."""
     if denominator <= 0:
         return None
     value = Decimal(numerator) / Decimal(denominator)
-    return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return float(value.quantize(Decimal(places), rounding=ROUND_HALF_UP))
 
 
 def grouped_entries(
@@ -328,15 +753,60 @@ def discount_band(list_cents: int, discount_cents: int) -> str:
     return "extreme"
 
 
-def median_values(values: list[int]) -> float | None:
-    """Median of whole numbers; ``None`` when there are none."""
+def median_fraction(values: list[Fraction]) -> Fraction | None:
+    """Exact median of fractions; ``None`` when there are none."""
     if not values:
         return None
     ordered = sorted(values)
     middle = len(ordered) // 2
     if len(ordered) % 2:
-        return float(ordered[middle])
-    return float(Fraction(ordered[middle - 1] + ordered[middle], 2))
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def median_values(values: list[int]) -> float | None:
+    """Median of whole numbers; ``None`` when there are none."""
+    exact = median_fraction([Fraction(value) for value in values])
+    return None if exact is None else float(exact)
+
+
+def ceil_fraction(value: Fraction) -> int:
+    """Exact ceiling of a fraction."""
+    return -(-value.numerator // value.denominator)
+
+
+def peak_concurrent(intervals: list[tuple[datetime, datetime]]) -> int:
+    """Most intervals covering one instant; touching never overlaps."""
+    events = [(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals]
+    running = highest = 0
+    for _, delta in sorted(events, key=lambda event: (event[0], event[1])):
+        running += delta
+        highest = max(highest, running)
+    return highest
+
+
+def seconds_stats(values: list[int], *, mean_days: bool = False) -> dict[str, Any]:
+    """Count/total/min/max/mean/median/p90 of whole-second spans."""
+    if not values:
+        keys = ["min_seconds", "max_seconds", "mean_seconds"]
+        if mean_days:
+            keys.append("mean_days")
+        keys += ["median_seconds", "p90_seconds"]
+        return dict.fromkeys(keys, None) | {"count": 0, "total_seconds": 0}
+    ordered, count, total = sorted(values), len(values), sum(values)
+    middle = count // 2
+    median = (
+        float(ordered[middle])
+        if count % 2
+        else float(Fraction(ordered[middle - 1] + ordered[middle], 2))
+    )
+    rank = -(-9 * count // 10)  # nearest-rank ceil(0.9 * count)
+    result: dict[str, Any] = dict(count=count, total_seconds=total, min_seconds=ordered[0])
+    result.update(max_seconds=ordered[-1], mean_seconds=ratio(total, count))
+    if mean_days:
+        result.update(mean_days=ratio(total, count * 86_400))
+    result.update(median_seconds=median, p90_seconds=ordered[rank - 1])
+    return result
 
 
 def merged_seconds(intervals: list[tuple[datetime, datetime]]) -> int:
@@ -369,7 +839,7 @@ def per_count(amount: int, count: int) -> float | None:
     return None if not count else rounded(Fraction(amount, count))
 
 
-def trailing_3m_average(seen: list[int]) -> int | None:
+def trailing_3m_average(seen: list[int]) -> float | None:
     """Mean of the last three monthly figures, once three are seen."""
     return rounded(Fraction(sum(seen[-3:]), 3)) if len(seen) >= 3 else None
 
@@ -380,8 +850,11 @@ def rates_fn(*specs: str) -> Callable[[dict[str, Any], int], dict[str, Any]]:
     ``@`` is the decorated value, ``-key`` negates a month figure, and
     a ``#key`` denominator averages per count instead of a percent.
     """
-    parsed = [spec.partition("=")[::2] for spec in specs]
-    parsed = [(name, *ratio.split("/")) for name, ratio in parsed]
+    parsed: list[tuple[str, str, str]] = []
+    for spec in specs:
+        name, _, ratio = spec.partition("=")
+        numerator, denominator = ratio.split("/")
+        parsed.append((name, numerator, denominator))
 
     def figure(part: str, month: dict[str, Any], value: int) -> int:
         return (
@@ -475,12 +948,22 @@ def proportional_allocate(
     return parts
 
 
-def month_segments(start: datetime, end: datetime, *, bounds: bool = False) -> list[dict[str, Any]]:
+def month_segments(
+    start: datetime,
+    end: datetime,
+    *,
+    bounds: bool = False,
+    keys: tuple[str, str] = ("starts_at", "ends_at"),
+    include_seconds: bool = False,
+    whole_month: bool = False,
+) -> list[dict[str, Any]]:
     """UTC month segments intersecting the half-open window; ``bounds``
     also carries the clipped ``_start``/``_end`` instants some reports
-    read back."""
+    read back. ``keys`` names the clipped bounds in the segment."""
     segments: list[dict[str, Any]] = []
     cursor = start.replace(day=1, hour=0, minute=0, second=0)
+    if whole_month:
+        cursor = cursor.replace(microsecond=0)
     while cursor < end:
         following = (
             cursor.replace(year=cursor.year + 1, month=1)
@@ -488,12 +971,12 @@ def month_segments(start: datetime, end: datetime, *, bounds: bool = False) -> l
             else cursor.replace(month=cursor.month + 1)
         )
         low, high = max(cursor, start), min(following, end)
-        segment = dict(
-            month=cursor.strftime("%Y-%m"),
-            starts_at=format_instant(low),
-            ends_at=format_instant(high),
-            complete=cursor >= start and following <= end,
-        )
+        segment: dict[str, Any] = {"month": cursor.strftime("%Y-%m")}
+        segment[keys[0]] = format_instant(low)
+        segment[keys[1]] = format_instant(high)
+        segment["complete"] = cursor >= start and following <= end
+        if include_seconds:
+            segment["seconds"] = int((high - low).total_seconds())
         if bounds:
             segment.update(_start=low, _end=high)
         segments.append(segment)
@@ -1246,6 +1729,8 @@ def register_filter_code(
     checked = require_code(value, field=field)
     if table == "depots":
         found = store.fetch_one("SELECT id FROM depots WHERE code = ?", (checked,))
+    elif table == "assets":
+        found = store.fetch_one("SELECT id FROM assets WHERE code = ?", (checked,))
     else:
         found = store.fetch_one("SELECT id FROM categories WHERE code = ?", (checked,))
     if found is None:
@@ -1788,13 +2273,15 @@ def asset_report_scaffold(
     if datetime_code_aggregates:
         args = (
             store,
-            scope.start,
-            scope.end,
-            scope.segments,
+            CohortMoments(scope.start, scope.end, scope.segments),
             {str(asset["code"]) for asset in scope.scoped},
         )
     else:
-        args = (store, scope.start_text, scope.end_text, scope.segments, scope.scope_ids)
+        args = (
+            store,
+            CohortWindow(scope.start_text, scope.end_text, scope.segments),
+            scope.scope_ids,
+        )
     data = aggregates(*args, scope.extra) if aggregate_extra else aggregates(*args)
     entries = asset_entries(
         scope,
@@ -1845,8 +2332,7 @@ def asset_scaffold_fn(
         limit: int | None,
         extra_check: Callable[[], Any] | None = None,
     ) -> Any:
-        return asset_report_scaffold(
-            store, starts_at, ends_at, depot_code=depot_code,
+        return asset_report_scaffold(store, starts_at, ends_at, depot_code=depot_code,
             category_code=category_code, limit=limit, value_column=value_column,
             aggregates=aggregates, blank_month=blank_month, sum_keys=sum_keys,
             active_key=active_key, extra_check=extra_check,
@@ -1941,6 +2427,23 @@ def direction_counts(
     return {name: sum(1 for entry in entries if entry["direction"] == name) for name in directions}
 
 
+def filtered_by_scope(
+    entries: list[dict[str, Any]],
+    customer: str | None,
+    depot: str | None,
+    category: str | None,
+) -> list[dict[str, Any]]:
+    """Entries narrowed by each named scope code, in scope order."""
+    for key, wanted in (
+        ("customer_code", customer),
+        ("depot_code", depot),
+        ("category_code", category),
+    ):
+        if wanted is not None:
+            entries = [entry for entry in entries if entry[key] == wanted]
+    return entries
+
+
 def capped(ranked: list[dict[str, Any]], limit: int | None) -> tuple[list[dict[str, Any]], bool]:
     """The listed entries and whether the limit cut the list."""
     truncated = limit is not None and len(ranked) > limit
@@ -1977,30 +2480,66 @@ def asset_trend_single(
     return single_asset(report, wanted, **head)
 
 
+def named_single(
+    single: Callable[..., dict[str, Any]], report_fn: Callable[..., dict[str, Any]], doc: str
+) -> Callable[..., dict[str, Any]]:
+    """Name and document a bound one-entry reader after its report."""
+    single.__name__ = report_fn.__name__.removesuffix("_report")
+    single.__doc__ = doc
+    return single
+
+
+def option_single_fn(
+    runner: Callable[..., dict[str, Any]],
+    report_fn: Callable[..., dict[str, Any]],
+    *,
+    option: tuple[str, int] | None,
+    doc: str,
+    depot: bool = False,
+) -> Callable[..., dict[str, Any]]:
+    """One-entry reader bound to its report; ``option`` is the report's
+    single keyword (name, default), echoed in the head beside the entry.
+    ``depot`` also allows the depot filter through to the runner."""
+
+    def single(
+        store: Store, code: str, starts_at: Instant, ends_at: Instant, **options: Any
+    ) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if depot:
+            extra["depot_code"] = options.pop("depot_code", None)
+        if option is None:
+            if options:
+                raise TypeError(f"unexpected keyword {next(iter(options))!r}")
+            return runner(report_fn, store, code, starts_at, ends_at, **extra)
+        name, default = option
+        value = options.pop(name, default)
+        if options:
+            raise TypeError(f"unexpected keyword {next(iter(options))!r}")
+        return runner(
+            report_fn,
+            store,
+            code,
+            starts_at,
+            ends_at,
+            **extra,
+            head_keys=(name,),
+            **{name: value},
+        )
+
+    return named_single(single, report_fn, doc)
+
+
 def asset_trend_single_fn(
     report_fn: Callable[..., dict[str, Any]], option: tuple[str, int] | None = None
 ) -> Callable[..., dict[str, Any]]:
     """One-asset reader bound to its report; ``option`` is the report's
     single keyword (name, default), echoed in the head beside the entry."""
-
-    def single(
-        store: Store, asset_code: str, starts_at: Instant, ends_at: Instant, **options: Any
-    ) -> dict[str, Any]:
-        if option is None:
-            if options:
-                raise TypeError(f"unexpected keyword {next(iter(options))!r}")
-            return asset_trend_single(report_fn, store, asset_code, starts_at, ends_at)
-        name, default = option
-        value = options.pop(name, default)
-        if options:
-            raise TypeError(f"unexpected keyword {next(iter(options))!r}")
-        return asset_trend_single(
-            report_fn, store, asset_code, starts_at, ends_at, head_keys=(name,), **{name: value}
-        )
-
-    single.__name__ = report_fn.__name__.removesuffix("_report")
-    single.__doc__ = "One asset's entry at fleet rank, with fleet months and totals."
-    return single
+    return option_single_fn(
+        asset_trend_single,
+        report_fn,
+        option=option,
+        doc="One asset's entry at fleet rank, with fleet months and totals.",
+    )
 
 
 def rate_asset_single_fn(
@@ -2015,9 +2554,7 @@ def rate_asset_single_fn(
             report_fn, store, asset_code, starts_at, ends_at, fleet_key, total_key
         )
 
-    single.__name__ = report_fn.__name__.removesuffix("_report")
-    single.__doc__ = "One asset's rate trend, keeping its fleet rank."
-    return single
+    return named_single(single, report_fn, "One asset's rate trend, keeping its fleet rank.")
 
 
 def asset_trend_rows(
@@ -2036,6 +2573,113 @@ def asset_trend_rows(
         source=source,
         extra_keys=extra_keys,
     )
+
+
+def report_entry(
+    report: Mapping[str, Any],
+    list_key: str,
+    code_key: str,
+    code: str,
+    header: Sequence[str | tuple[str, tuple[str, ...]]] = (),
+    *,
+    wrap_key: str | None = None,
+    missing: Exception,
+) -> dict[str, Any]:
+    """One report entry by code, header keys first, rank kept.
+
+    ``header`` names report keys copied ahead of the entry (a pair
+    reads a nested path, for fleet totals); ``wrap_key`` nests the
+    entry under that key instead of spreading it. An absent code
+    raises the caller's own ``missing`` refusal.
+    """
+    for entry in report[list_key]:
+        if entry[code_key] == code:
+            head: dict[str, Any] = {}
+            for item in header:
+                if isinstance(item, str):
+                    head[item] = report[item]
+                else:
+                    value: Any = report
+                    for step in item[1]:
+                        value = value[step]
+                    head[item[0]] = value
+            if wrap_key is not None:
+                return {**head, wrap_key: entry}
+            return {**head, **entry}
+    raise missing
+
+
+def report_rows(
+    report: Mapping[str, Any],
+    list_key: str,
+    message: str,
+    required_keys: str | Sequence[str] = (),
+    keys: str | Sequence[str] | None = None,
+    *,
+    get: bool = False,
+    join_key: str | None = None,
+    join: Iterable[str] = (),
+    join_str: bool = False,
+    drop: Iterable[str] = (),
+    required_list: str | None = None,
+) -> list[dict[str, Any]]:
+    """Flat rows from a report's entry list, foreign mappings refused.
+
+    Every entry must be a mapping carrying ``required_keys`` (and a
+    list at ``required_list`` when named) or the whole report refuses
+    ``bad_report`` with the caller's ``message``. Rows copy the entry
+    whole minus ``drop``, or project ``keys`` in order (``get`` reads
+    absent keys as ``None``); each ``join`` key (or the single
+    ``join_key``) then joins that entry list into one comma cell,
+    stringified and defaulting to empty when ``join_str``. Key lists
+    may be space-separated strings.
+    """
+    required = required_keys.split() if isinstance(required_keys, str) else required_keys
+    names = keys.split() if isinstance(keys, str) else keys
+    entries = report.get(list_key) if isinstance(report, Mapping) else None
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, Mapping)
+        or any(key not in entry for key in required)
+        or (required_list is not None and not isinstance(entry.get(required_list), list))
+        for entry in entries
+    ):
+        raise ValidationError(message, code="bad_report")
+    dropped = set(drop)
+    joined = tuple(join) + ((join_key,) if join_key is not None else ())
+    rows: list[dict[str, Any]] = []
+    for entry in entries:
+        if names is None:
+            row = {key: value for key, value in entry.items() if key not in dropped}
+        elif get:
+            row = {key: entry.get(key) for key in names}
+        else:
+            row = {key: entry[key] for key in names}
+        for key in joined:
+            values = entry.get(key, []) if join_str else entry[key]
+            row[key] = ",".join(str(v) if join_str else v for v in values)
+        rows.append(row)
+    return rows
+
+
+def single_reservation(
+    store: Store,
+    reservation_id: int,
+    cohort: Callable[..., list[dict[str, Any]]],
+    present: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """One reservation's cohort entry; absurd ids and unknown refused."""
+    if (
+        isinstance(reservation_id, bool)
+        or not isinstance(reservation_id, int)
+        or not 1 <= reservation_id <= 2**63 - 1
+    ):
+        raise ValidationError("reservation_id must be a positive integer", code="bad_int")
+    entries = cohort(store, "r.id = ?", (reservation_id,))
+    if not entries:
+        raise NotFoundError(
+            f"reservation {reservation_id} does not exist", code="reservation_not_found"
+        )
+    return present(entries[0])
 
 
 def _rows_fn(
@@ -2138,12 +2782,7 @@ def series_trend(
     coefficient = round(volatility * 100 / float(mean), 2) if mean > 0 else None
 
     def streak(rising: bool) -> int:
-        total = 0
-        for index in range(count - 1, 0, -1):
-            if values[index] == values[index - 1] or (values[index] > values[index - 1]) != rising:
-                break
-            total += 1
-        return total
+        return trailing_streak(values, rising)
 
     peak = max(months, key=lambda month: int(month[value_key])) if active else None
     trough = min(months, key=lambda month: int(month[value_key])) if active else None
@@ -2261,7 +2900,8 @@ def cumulative_change_walk(
     *,
     value_key: str,
     cumulative_key: str,
-    tail: Callable[[int, dict[str, Any], int], dict[str, Any]],
+    tail: Callable[[int, dict[str, Any], int], dict[str, Any]] = lambda index, month, value: {},
+    change_percent_fn: Callable[[int, int], float | None] | None = None,
 ) -> None:
     """Cumulative total and month change per month, then the tail.
 
@@ -2277,7 +2917,9 @@ def cumulative_change_walk(
         month[cumulative_key] = cumulative
         month["change_cents"] = None if previous is None else value - previous
         month["change_percent"] = (
-            None if previous is None else change_percent(value - previous, previous)
+            None
+            if previous is None
+            else (change_percent_fn or change_percent)(value - previous, previous)
         )
         month.update(tail(index, month, value))
         previous = value
@@ -2392,8 +3034,7 @@ def derived_money_report_fn(
         tax_percent: int = 0,
     ) -> dict[str, Any]:
         extra_check = None if tax_check is None else lambda: tax_check(tax_percent)
-        loaded = scaffold(
-            store, starts_at, ends_at, depot_code, category_code, limit,
+        loaded = scaffold(store, starts_at, ends_at, depot_code, category_code, limit,
             extra_check=extra_check)  # fmt: skip
         scope, data, entries, _fleet_months = loaded
         head: dict[str, Any] = {}
@@ -2745,11 +3386,15 @@ class SplitAggregate:
             if on_charge is not None:
                 on_charge(charge)
             kind = str(charge["kind"])
+
+            def apply_kind(cell: dict[str, Any], part: int, kind: str = kind) -> None:
+                apply(cell, kind, part)
+
             self.attribute(
                 month=str(charge["month"]),
                 amount=int(charge["amount_cents"]),
                 lines=lines_by_reservation.get(int(charge["reservation_id"]), []),
-                apply=lambda cell, part, kind=kind: apply(cell, kind, part),
+                apply=apply_kind,
                 rental_id=int(charge["rental_id"]),
                 customer_id=int(charge["customer_id"]) if self.track_customers else None,
                 kind=kind,
@@ -2806,13 +3451,8 @@ def charge_aggregates_fn(
 ) -> Callable[..., dict[str, Any]]:
     """Bind one charge cohort's split aggregate into its ``aggregates``."""
 
-    def aggregates(
-        store: Store,
-        start_text: str,
-        end_text: str,
-        segments: list[dict[str, Any]],
-        scope_ids: set[int],
-    ) -> dict[str, Any]:
+    def aggregates(store: Store, cohort: CohortWindow, scope_ids: set[int]) -> dict[str, Any]:
+        start_text, end_text, segments = cohort
         split = SplitAggregate(
             segments,
             blank_month,
@@ -2923,6 +3563,296 @@ def calendar_months(start: datetime, end: datetime) -> list[tuple[str, datetime,
     return rows
 
 
+class CohortWindow(NamedTuple):
+    """One cohort aggregate's window: formatted bounds, month segments.
+
+    Every trend cohort reads the same triple; it is stated here once
+    and each ``aggregates`` takes it as one value beside its scope.
+    """
+
+    start_text: str
+    end_text: str
+    segments: list[dict[str, Any]]
+
+
+class CohortMoments(NamedTuple):
+    """The cohort window as instants, for cohorts keyed by moment."""
+
+    start: datetime
+    end: datetime
+    segments: list[dict[str, Any]]
+
+
+def utilization_month_rows(
+    months: list[tuple[str, datetime, datetime, bool]],
+    fleet_buckets: list[dict[str, Any]],
+    buckets_for: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """One scope's utilisation month rows, deltas against the prior exposed month."""
+    rows: list[dict[str, Any]] = []
+    previous: Fraction | None = None
+    for index, (label, segment_start, segment_end, complete) in enumerate(months):
+        bucket = buckets_for[index]
+        percent = utilization_percent(bucket["booked_seconds"], bucket["exposure_seconds"])
+        delta = percent - previous if percent is not None and previous is not None else None
+        if percent is not None:
+            previous = percent
+        rows.append(
+            {
+                "month": label,
+                "segment_start": format_instant(segment_start),
+                "segment_end": format_instant(segment_end),
+                "complete": complete,
+                **bucket,
+                "utilization_percent": shown_percent(percent),
+                "delta_percentage_points": shown_percent(delta),
+                "share_of_fleet_booked_percent": shown_percent(
+                    utilization_percent(
+                        bucket["booked_seconds"], fleet_buckets[index]["booked_seconds"]
+                    )
+                ),
+            }
+        )
+    return rows
+
+
+def utilization_entries(
+    register: list[dict[str, Any]],
+    months: list[tuple[str, datetime, datetime, bool]],
+    fleet_buckets: list[dict[str, Any]],
+    buckets: dict[str, list[dict[str, Any]]],
+    asset_counts: dict[str, int],
+    *,
+    head: Callable[[Mapping[str, Any], str], dict[str, Any]],
+    extra_checks: Callable[[Mapping[str, Any], str], tuple[tuple[str, bool], ...]],
+) -> tuple[list[dict[str, Any]], dict[str, Fraction | None]]:
+    """One entry per register row with its utilisation trend reading.
+
+    ``head`` states the scope's own leading fields (code, name, counts)
+    and ``extra_checks`` its own reason flags, in place; every figure
+    after the head is read the same way for each scope. Returns the
+    entries in register order and each code's exact overall percent.
+    """
+    entries: list[dict[str, Any]] = []
+    exact: dict[str, Fraction | None] = {}
+    for row in register:
+        code = str(row["code"])
+        rows = utilization_month_rows(months, fleet_buckets, buckets[code])
+        totals = {
+            f"{k}_seconds": sum(i[f"{k}_seconds"] for i in rows) for k in UTILIZATION_SPLIT_KEYS
+        }
+        overall = utilization_percent(totals["booked_seconds"], totals["exposure_seconds"])
+        exact[code] = overall
+        percents = [
+            (index, percent)
+            for index, item in enumerate(rows)
+            if (percent := utilization_percent(item["booked_seconds"], item["exposure_seconds"]))
+            is not None
+        ]
+        slope = series_slope(percents)
+        direction = (
+            "insufficient_data"
+            if slope is None
+            else "stable"
+            if abs(slope) <= Fraction(1, 2)
+            else "improving"
+            if slope > 0
+            else "declining"
+        )
+        half = len(months) // 2
+
+        def _util(part: list[dict[str, Any]]) -> Fraction | None:
+            return utilization_percent(
+                sum(i["booked_seconds"] for i in part), sum(i["exposure_seconds"] for i in part)
+            )
+
+        first, second = (_util(rows[:half]), _util(rows[half:])) if half else (None, None)
+        momentum = second - first if first is not None and second is not None else None
+        idle_months = sum(1 for i in rows if i["exposure_seconds"] > 0 and not i["booked_seconds"])
+        streak = longest = 0
+        for item in rows:
+            streak = (
+                streak + 1 if item["exposure_seconds"] > 0 and not item["booked_seconds"] else 0
+            )
+            longest = max(longest, streak)
+        checks = (
+            ("declining", direction == "declining"),
+            ("never_booked", totals["exposure_seconds"] > 0 and not totals["booked_seconds"]),
+            ("mostly_idle", bool(idle_months) and idle_months * 2 >= len(percents)),
+            ("maintenance_heavy", totals["maintenance_seconds"] > totals["booked_seconds"]),
+            *extra_checks(row, code),
+            ("no_rentable_assets", asset_counts[code] == 0),
+        )
+        peak = max(percents, key=lambda item: item[1]) if percents else None
+        trough = min(percents, key=lambda item: item[1]) if percents else None
+        entries.append(
+            {
+                **head(row, code),
+                **totals,
+                "utilization_percent": shown_percent(overall),
+                "first_month_percent": shown_percent(percents[0][1]) if percents else None,
+                "last_month_percent": shown_percent(percents[-1][1]) if percents else None,
+                "change_percentage_points": (
+                    shown_percent(percents[-1][1] - percents[0][1]) if len(percents) > 1 else None
+                ),
+                "slope_percentage_points_per_month": shown_percent(slope),
+                "momentum_percentage_points": shown_percent(momentum),
+                "direction": direction,
+                "band": utilization_band(overall, totals["booked_seconds"]),
+                "peak_month": months[peak[0]][0] if peak else None,
+                "trough_month": months[trough[0]][0] if trough else None,
+                "active_months": sum(1 for i in rows if i["booked_seconds"] > 0),
+                "idle_months": idle_months,
+                "longest_idle_streak_months": longest,
+                "reasons": [name for name, flagged in checks if flagged],
+                "months": rows,
+            }
+        )
+    return entries, exact
+
+
+def utilization_intervals(
+    store: Store, start: datetime, end: datetime
+) -> tuple[dict[int, list[Interval]], dict[int, list[Interval]], dict[int, list[Interval]]]:
+    """Booked, maintenance and transfer intervals overlapping the window.
+
+    One set-based read per kind, grouped by asset id in row order:
+    confirmed/fulfilled reservation lines, done/in-progress
+    maintenance orders and received/in-transit transfers.
+    """
+    bounds = (format_instant(end), format_instant(start))
+
+    def intervals(query: str) -> dict[int, list[Interval]]:
+        grouped: dict[int, list[Interval]] = {}
+        for row in store.fetch_all(query, bounds):
+            grouped.setdefault(int(row["asset_id"]), []).append(
+                (parse_instant(str(row["starts_at"])), parse_instant(str(row["ends_at"])))
+            )
+        return grouped
+
+    booked = intervals(
+        "SELECT rl.asset_id AS asset_id, r.starts_at AS starts_at, r.ends_at AS ends_at "
+        "FROM reservation_lines rl JOIN reservations r ON r.id = rl.reservation_id "
+        "WHERE r.status IN ('confirmed', 'fulfilled') AND r.starts_at < ? AND r.ends_at > ?"
+    )
+    maintenance = intervals(
+        "SELECT asset_id, starts_at, ends_at FROM maintenance_orders "
+        "WHERE status IN ('done', 'in_progress') AND starts_at < ? AND ends_at > ?"
+    )
+    transfers = intervals(
+        "SELECT asset_id, starts_at, ends_at FROM transfers "
+        "WHERE status IN ('received', 'in_transit') AND starts_at < ? AND ends_at > ?"
+    )
+    return booked, maintenance, transfers
+
+
+def utilization_cohort_load(
+    store: Store,
+    start: datetime,
+    end: datetime,
+    months: list[tuple[str, datetime, datetime, bool]],
+    *,
+    register_query: str,
+    group_field: str,
+    filter_field: str,
+    filter_value: str | None,
+    rentable: tuple[str, ...],
+    blank_month: Callable[[], dict[str, Any]],
+    seen_field: str | None = None,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+    list[dict[str, Any]],
+    dict[str, int],
+    dict[str, set[str]],
+    int,
+    int,
+    int,
+]:
+    """Accumulate group-month and fleet-month utilisation buckets; read-only.
+
+    The spec names the register read, the asset field each asset groups
+    under, the asset field the optional filter narrows on, and optionally
+    a second asset field whose seen values collect per group. Booked,
+    maintenance and transfer intervals split each scoped asset's exact
+    exposure in that priority order; assets registered at or after the
+    window end, and non-rentable assets, are excluded and counted.
+    """
+    register = store.fetch_all(register_query)
+    asset_rows = store.fetch_all(
+        "SELECT a.id AS asset_id, a.status AS status, a.created_at AS created_at, "
+        "d.code AS depot_code, c.code AS category_code FROM assets a "
+        "JOIN depots d ON d.id = a.depot_id JOIN categories c ON c.id = a.category_id "
+        "ORDER BY a.code"
+    )
+
+    booked_raw, maintenance, transfers = utilization_intervals(store, start, end)
+    codes = [str(row["code"]) for row in register]
+    buckets = {code: [blank_month() for _ in months] for code in codes}
+    fleet_buckets = [blank_month() for _ in months]
+    asset_counts = dict.fromkeys(codes, 0)
+    seen: dict[str, set[str]] = {code: set() for code in codes}
+    excluded_retired = excluded_future = scoped_assets = 0
+    for asset in asset_rows:
+        created = parse_instant(str(asset["created_at"]))
+        if created >= end:
+            excluded_future += 1
+            continue
+        if asset["status"] not in rentable:
+            excluded_retired += 1
+            continue
+        if filter_value is not None and asset[filter_field] != filter_value:
+            continue
+        scoped_assets += 1
+        asset_id, group = int(asset["asset_id"]), str(asset[group_field])
+        asset_counts[group] += 1
+        if seen_field is not None:
+            seen[group].add(str(asset[seen_field]))
+        exposure_start = max(start, created)
+        booked = merged_intervals(booked_raw.get(asset_id, []))
+        for index, (_, segment_start, segment_end, _) in enumerate(months):
+            span_start = max(segment_start, exposure_start)
+            exposure = max(0, int((segment_end - span_start).total_seconds()))
+            if not exposure:
+                continue
+            booked_pieces = clipped_intervals(booked, span_start, segment_end)
+            maintenance_pieces = subtract_intervals(
+                clipped_intervals(maintenance.get(asset_id, []), span_start, segment_end),
+                booked_pieces,
+            )
+            transfer_pieces = subtract_intervals(
+                clipped_intervals(transfers.get(asset_id, []), span_start, segment_end),
+                merged_intervals(booked_pieces + maintenance_pieces),
+            )
+            split = {
+                "exposure": exposure,
+                "booked": interval_seconds(booked_pieces),
+                "maintenance": interval_seconds(maintenance_pieces),
+                "transfer": interval_seconds(transfer_pieces),
+            }
+            split["idle"] = exposure - split["booked"] - split["maintenance"] - split["transfer"]
+            lines = sum(
+                1 for s, e in booked_raw.get(asset_id, []) if s < segment_end and e > span_start
+            )
+            for bucket in (buckets[group][index], fleet_buckets[index]):
+                for key, value in split.items():
+                    bucket[f"{key}_seconds"] += value
+                bucket["asset_count"] += 1
+                bucket["active_assets"] += 1 if split["booked"] else 0
+                bucket["idle_assets"] += 0 if split["booked"] else 1
+                bucket["reservation_lines"] += lines
+    return (
+        register,
+        buckets,
+        fleet_buckets,
+        asset_counts,
+        seen,
+        excluded_retired,
+        excluded_future,
+        scoped_assets,
+    )
+
+
 def series_slope(series: list[tuple[int, Fraction]]) -> Fraction | None:
     """Least-squares slope against month index; None under two points."""
     if len(series) < 2:
@@ -2955,11 +3885,7 @@ def utilization_band(percent_value: Fraction | None, booked: int) -> str:
 
 def checked_int(value: int, *, field: str, minimum: int, maximum: int) -> int:
     """Bounded whole number, refused without rendering absurd values."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(f"{field} must be a whole number", code="bad_int")
-    if value < minimum or value > maximum:
-        raise ValidationError(f"{field} must be between {minimum} and {maximum}", code="bad_int")
-    return value
+    return bounded_whole(value, field=field, minimum=minimum, maximum=maximum)
 
 
 def exact_percent(part: int, total: int) -> Fraction | None:
@@ -2975,3 +3901,136 @@ def threshold_band(
         if score >= floor:
             return name
     return fallback
+
+
+_BucketT = TypeVar("_BucketT")
+
+
+def bucket_in(table: dict[Any, _BucketT], key: Any, factory: Callable[[], _BucketT]) -> _BucketT:
+    """The bucket stored under ``key``, created on first use."""
+    found = table.get(key)
+    if found is None:
+        found = table[key] = factory()
+    return found
+
+
+def none_last_key(
+    value: Fraction | None, code: str, *, sign: int = 1, net: int | None = None
+) -> tuple[Any, ...]:
+    """Ranking key: scored entries first, unscored (None) last."""
+    scored = Fraction(0) if value is None else sign * value
+    flag = 1 if value is None else 0
+    if net is None:
+        return (flag, scored, code)
+    return (flag, scored, -net, code)
+
+
+def invoice_entry_fields(entry: dict[str, Any], grand_total: int, share_key: str) -> None:
+    """Share, collection, balance and average beside an invoice entry."""
+    total = int(entry["total_cents"])
+    entry[share_key] = percent(total, grand_total)
+    entry["collection_rate_percent"] = percent(int(entry["payments_applied_cents"]), total)
+    entry["balance_share_percent"] = percent(int(entry["balance_due_cents"]), total)
+    entry["average_invoice_total_cents"] = per_count(total, int(entry["invoice_count"]))
+
+
+def tax_entry_fields(entry: dict[str, Any], grand_tax: int, share_key: str) -> None:
+    """Share, effective rate and per-unit tax beside a tax entry."""
+    tax = int(entry["tax_cents"])
+    entry[share_key] = percent(tax, grand_tax)
+    entry["effective_tax_rate_percent"] = percent(tax, int(entry["taxable_base_cents"]))
+    entry["tax_share_of_charges_percent"] = percent(tax, int(entry["charges_total_cents"]))
+    entry["average_tax_per_taxable_charge_cents"] = per_count(
+        tax, int(entry["taxable_charge_count"])
+    )
+    entry["tax_per_rental_cents"] = per_count(tax, int(entry["rental_count"]))
+
+
+def known_filter_codes(
+    store: Store, specs: Sequence[tuple[str | None, str, str]]
+) -> tuple[str | None, ...]:
+    """Optional register filters: cleaned, each named code checked.
+
+    ``specs`` is (raw code, field, label) in the caller's refusal
+    order; the table is the label's plural, a fixed name.
+    """
+    cleaned = tuple(
+        require_code(code, field=field) if code is not None else None
+        for code, field, _label in specs
+    )
+    for code, (_raw, _field, label) in zip(cleaned, specs, strict=True):
+        table = "categories" if label == "category" else f"{label}s"
+        if (
+            code is not None
+            and store.fetch_one(
+                f"SELECT id FROM {table} WHERE code = ?",  # noqa: S608
+                (code,),
+            )
+            is None
+        ):
+            raise NotFoundError(f"no {label} with code {code!r}", code=f"{label}_not_found")
+    return cleaned
+
+
+def reservation_cohort(
+    store: Store,
+    condition: str,
+    params: tuple[Any, ...],
+    *,
+    reservations_sql: str,
+    lines_sql: str,
+    money_sql: str,
+    entry: Callable[[Any, dict[int, list[Any]], set[int], dict[int, Any]], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Bookings with lines, confirmation audit and money, four queries.
+
+    The caller's fixed SQL templates carry ``{condition}`` and
+    ``{marks}``; every value travels as a bound parameter.
+    """
+    reservations = store.fetch_all(reservations_sql.format(condition=condition), params)
+    if not reservations:
+        return []
+    ids = [int(row["id"]) for row in reservations]
+    marks = ", ".join("?" for _ in ids)
+    lines = store.fetch_all(lines_sql.format(marks=marks), tuple(ids))
+    audits = store.fetch_all(
+        "SELECT entity_id FROM audit_log WHERE entity = 'reservation' "  # noqa: S608
+        f"AND action = 'reservation.confirmed' AND entity_id IN ({marks})",
+        tuple(ids),
+    )
+    money = store.fetch_all(money_sql.format(marks=marks), tuple(ids))
+    lines_by: dict[int, list[Any]] = {}
+    for line in lines:
+        lines_by.setdefault(int(line["reservation_id"]), []).append(line)
+    confirmed = {int(row["entity_id"]) for row in audits}
+    money_by = {int(row["reservation_id"]): row for row in money}
+    return [entry(row, lines_by, confirmed, money_by) for row in reservations]
+
+
+def single_entry(
+    raw_code: str,
+    *,
+    field: str,
+    report: Callable[[], dict[str, Any]],
+    list_key: str,
+    code_key: str,
+    header: Sequence[str | tuple[str, tuple[str, ...]]] = (),
+    wrap_key: str | None = None,
+    missing: Callable[[str], Exception],
+) -> dict[str, Any]:
+    """One entry from its fleet report: code checked, rank kept.
+
+    The report is built only after the code is cleaned, exactly as
+    each single reader did by hand; an absent code raises the
+    caller's own ``missing`` refusal for the cleaned code.
+    """
+    code = require_code(raw_code, field=field)
+    return report_entry(
+        report(),
+        list_key,
+        code_key,
+        code,
+        header,
+        wrap_key=wrap_key,
+        missing=missing(code),
+    )

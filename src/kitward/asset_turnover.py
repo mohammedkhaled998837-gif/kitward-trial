@@ -42,27 +42,20 @@ from kitward.asset_turnover_support import YEAR_SECONDS as _YEAR_SECONDS
 from kitward.asset_turnover_support import Instant
 from kitward.asset_turnover_support import band as _band
 from kitward.asset_turnover_support import checked_limit as _checked_limit
-from kitward.asset_turnover_support import percent as _percent
 from kitward.asset_turnover_support import rollup as _rollup
 from kitward.asset_turnover_support import rounded as _rounded
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-from kitward.trend_support import checked_window
+from kitward.trend_support import TrendCall, checked_window, trend_report
+from kitward.trend_support import fraction_percent as _percent
 from kitward.validation import require_code
 
 __all__ = ["Instant", "asset_turnover", "asset_turnover_report", "turnover_rows"]
 
 
-def asset_turnover_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_turnover_report(call: TrendCall) -> dict[str, Any]:
     """Per-asset capital turnover for the half-open window, best first.
 
     ``depot_code`` and ``category_code`` narrow the assets in
@@ -72,11 +65,12 @@ def asset_turnover_report(
     rollups always cover every asset in scope. Assets registered
     at or after the window end are excluded and counted.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end, _ = checked_window(starts_at, ends_at, moment_fn=_moment)
     window = int((end - start).total_seconds())
-    capped = None if limit is None else _checked_limit(limit)
-    depot = _require(store, "depots", depot_code, field="depot_code")
-    category = _require(store, "categories", category_code, field="category_code")
+    capped = None if call.limit is None else _checked_limit(call.limit)
+    depot = _require(store, "depots", call.depot_code, field="depot_code")
+    category = _require(store, "categories", call.category_code, field="category_code")
     start_text, end_text = format_instant(start), format_instant(end)
 
     cohort = _load(store, start, end, start_text, end_text, depot, category)

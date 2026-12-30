@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from conftest import raises_code
 from kitward import store as store_module
 from kitward.errors import EnvironmentError_, ValidationError
 from kitward.store import Store
@@ -96,9 +97,8 @@ def test_open_refuses_migration_gap_without_reapplying(tmp_path: Path) -> None:
     raw.execute("DROP TABLE notifications")
     raw.commit()
     raw.close()
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "db_schema"):
         Store.open(path)
-    assert raised.value.code == "db_schema"
     raw = sqlite3.connect(path)
     tables = {row[0] for row in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     raw.close()
@@ -117,9 +117,8 @@ def test_open_refuses_malformed_or_unknown_migration_versions(tmp_path: Path) ->
         )
         raw.commit()
         raw.close()
-        with pytest.raises(EnvironmentError_) as raised:
+        with raises_code(EnvironmentError_, "db_schema"):
             Store.open(path)
-        assert raised.value.code == "db_schema"
 
 
 def test_migration_with_trigger_and_semicolon_literal_applies(
@@ -152,9 +151,8 @@ def test_failed_migration_rolls_back_whole_script(
         """
     monkeypatch.setattr(store_module, "MIGRATIONS", ((1, script),))
     path = tmp_path / "kitward.db"
-    with pytest.raises(EnvironmentError_) as raised:
+    with raises_code(EnvironmentError_, "db_schema"):
         Store.open(path)
-    assert raised.value.code == "db_schema"
     raw = sqlite3.connect(path)
     tables = {row[0] for row in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     versions = list(raw.execute("SELECT version FROM schema_migrations"))
@@ -185,9 +183,7 @@ def test_failed_open_closes_the_connection(tmp_path: Path) -> None:
     assert len(os.listdir("/proc/self/fd")) == before
 
 
-def test_nested_transaction_failure_rolls_back_only_the_inner_work(
-    store: Store,
-) -> None:
+def test_nested_transaction_failure_rolls_back_only_the_inner_work(store: Store) -> None:
     with store.transaction() as conn:
         conn.execute(
             "INSERT INTO depots(code, name, created_at) "
@@ -210,9 +206,8 @@ def test_nested_transaction_failure_rolls_back_only_the_inner_work(
 
 
 def test_audit_outside_a_transaction_is_refused(store: Store) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "audit_outside_transaction"):
         store.audit("tester", "create", "depot", 1)
-    assert raised.value.code == "audit_outside_transaction"
     assert store.fetch_all("SELECT * FROM audit_log") == []
 
 
@@ -266,9 +261,7 @@ def test_commit_failure_is_typed_and_store_recovers(store: Store) -> None:
     assert [row["code"] for row in store.fetch_all("SELECT code FROM depots")] == ["A"]
 
 
-def test_manual_commit_inside_transaction_does_not_mask_outcome(
-    store: Store,
-) -> None:
+def test_manual_commit_inside_transaction_does_not_mask_outcome(store: Store) -> None:
     with store.transaction() as conn:
         conn.execute(
             "INSERT INTO depots(code, name, created_at) "

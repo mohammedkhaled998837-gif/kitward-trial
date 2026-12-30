@@ -21,6 +21,7 @@ from kitward.scoped_trend_support import (
 )
 from kitward.store import Store
 from kitward.timeparse import billable_days, parse_instant
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 SUM_KEYS = (
     "list_cents",
@@ -58,13 +59,12 @@ def blank_band(band: str) -> dict[str, Any]:
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
     category: str | None,
 ) -> dict[str, Any]:
     """Per-customer monthly discount cells in scope, plus reconciliation."""
+    start_text, end_text, segments = cohort
     blank = segments_by_month(segments)
     reservations = store.fetch_all(
         """

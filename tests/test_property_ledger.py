@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from conftest import (
+    assert_validation_refusals,
     at,
     audit_actions,
     audit_count,
@@ -39,6 +40,7 @@ from conftest import (
     insert_returned_rental,
     raises_code,
     stamp,
+    unchanged,
 )
 from kitward import ledger
 from kitward.errors import ConflictError, ValidationError
@@ -50,11 +52,7 @@ CUSTOMERS = ("CUST-1", "CUST-2", "CUST-3")
 # so every settlement of theirs is unallocated by construction.
 RENTAL_CUSTOMER = {1: "CUST-1", 2: "CUST-1", 3: "CUST-2"}
 DEPOSIT_HELD = {1: 50_000, 2: 30_000, 3: 40_000}
-CUSTOMER_RENTALS: dict[str, tuple[int, ...]] = {
-    "CUST-1": (1, 2),
-    "CUST-2": (3,),
-    "CUST-3": (),
-}
+CUSTOMER_RENTALS: dict[str, tuple[int, ...]] = {"CUST-1": (1, 2), "CUST-2": (3,), "CUST-3": ()}
 MARKER = "deposit refund"
 
 
@@ -106,7 +104,13 @@ class CustomerModel:
     charges: int = 0
     allocated: dict[int, int] = field(default_factory=dict)  # rental -> settlements
     unallocated: int = 0  # settlements with no rental named
-    net_cash: int = 0  # payments less ordinary refunds: the refund cap
+    net_cash: int = 0  # payments less ordinary refunds
+
+    @property
+    def refundable(self) -> int:
+        # An ordinary refund returns only overpaid money, capped at the
+        # credit balance and at net cash actually received.
+        return min(self.net_cash, max(-self.balance, 0))
 
     @property
     def settlements(self) -> int:
@@ -227,7 +231,7 @@ def test_ledger_model_across_customers_rentals_and_refusals(store: Store) -> Non
         + ("writeoff",) * 2
         + ("deposit_refund", "forged_marker", "mismatch")
     )
-    for _step in range(700):
+    for _step in range(900):
         operation = rng.choice(operations)
         before = snapshot(store)
         if operation == "charge":
@@ -252,8 +256,8 @@ def test_ledger_model_across_customers_rentals_and_refusals(store: Store) -> Non
                 customer.net_cash += amount
                 tally(done, operation)
             elif operation == "refund":
-                amount = _amount_near_cap(rng, customer.net_cash)
-                if amount > customer.net_cash:
+                amount = _amount_near_cap(rng, customer.refundable)
+                if amount > customer.refundable:
                     with raises_code(ConflictError, "refund_exceeds_payments"):
                         ledger.record_payment(
                             store, ACTOR, code, amount, kind="refund", rental_id=rental_id
@@ -375,9 +379,14 @@ def test_splitting_and_reordering_preserve_every_figure(tmp_path: Path) -> None:
         # One history, written whole and in order.
         ledger.add_charge(lump, ACTOR, 1, "rental", 30_001)
         ledger.add_charge(lump, ACTOR, 2, "other", 10_002)
-        ledger.record_payment(lump, ACTOR, "CUST-1", 20_003, rental_id=1)
+        # Pay 43_004 against 40_003 of charges so the 3_001 refund is
+        # genuine overpayment; a later 16_000 charge restores the debt
+        # the final figures assert. (The refund used to be taken while
+        # money was still owed, handing settled money back twice.)
+        ledger.record_payment(lump, ACTOR, "CUST-1", 36_003, rental_id=1)
         ledger.record_payment(lump, ACTOR, "CUST-1", 7_001)
         ledger.record_payment(lump, ACTOR, "CUST-1", 3_001, kind="refund")
+        ledger.add_charge(lump, ACTOR, 1, "other", 16_000)
         ledger.record_payment(lump, ACTOR, "CUST-1", 5_002, kind="writeoff", rental_id=2)
         ledger.refund_deposit(lump, ACTOR, 1, 12_345)
         ledger.add_charge(lump, ACTOR, 3, "rental", 9_001)
@@ -398,12 +407,14 @@ def test_splitting_and_reordering_preserve_every_figure(tmp_path: Path) -> None:
             ledger.add_charge(split, ACTOR, 1, "late", part)
         for part in _parts(7_001, 2):
             ledger.record_payment(split, ACTOR, "CUST-1", part)
-        for part in _parts(20_003, 4):
+        for part in _parts(36_003, 4):
             ledger.record_payment(split, ACTOR, "CUST-1", part, rental_id=1)
         for part in _parts(9_001, 3):
             ledger.record_payment(split, ACTOR, "CUST-2", part, rental_id=3)
         for part in _parts(3_001, 2):
             ledger.record_payment(split, ACTOR, "CUST-1", part, kind="refund")
+        for part in _parts(16_000, 2):
+            ledger.add_charge(split, ACTOR, 1, "other", part)
         for part in _parts(5_002, 2):
             ledger.record_payment(split, ACTOR, "CUST-1", part, kind="writeoff", rental_id=2)
         assert _figures(split) == _figures(lump)
@@ -415,8 +426,8 @@ def test_splitting_and_reordering_preserve_every_figure(tmp_path: Path) -> None:
         # Only the row counts differ, by exactly the splits made.
         lump_counts = snapshot(lump)[2]
         split_counts = snapshot(split)[2]
-        assert lump_counts == (3, 7)
-        assert split_counts == (10, 20)
+        assert lump_counts == (4, 7)
+        assert split_counts == (12, 20)
     finally:
         lump.close()
         split.close()
@@ -430,44 +441,45 @@ def test_splitting_and_reordering_preserve_every_figure(tmp_path: Path) -> None:
 def test_each_cap_admits_its_boundary_and_refuses_one_cent_past(store: Store) -> None:
     seed_world(store)
     ledger.add_charge(store, ACTOR, 1, "rental", 50_000)
-    ledger.record_payment(store, ACTOR, "CUST-1", 30_000, rental_id=1)
-    assert ledger.customer_balance_cents(store, "CUST-1") == 20_000
+    ledger.record_payment(store, ACTOR, "CUST-1", 80_000, rental_id=1)
+    assert ledger.customer_balance_cents(store, "CUST-1") == -30_000
 
-    # Refund cap is net cash received: 30_000 exactly, not 30_001.
-    before = snapshot(store)
-    with raises_code(ConflictError, "refund_exceeds_payments"):
+    # Refund cap is the overpayment: 30_000 exactly, not 30_001. (It
+    # used to be net cash received, so settled money came back twice.)
+    with unchanged(store, snapshot), raises_code(ConflictError, "refund_exceeds_payments"):
         ledger.record_payment(store, ACTOR, "CUST-1", 30_001, kind="refund")
-    assert snapshot(store) == before
     ledger.record_payment(store, ACTOR, "CUST-1", 30_000, kind="refund")
-    assert ledger.customer_balance_cents(store, "CUST-1") == 50_000
+    assert ledger.customer_balance_cents(store, "CUST-1") == 0
     with raises_code(ConflictError, "refund_exceeds_payments"):
         ledger.record_payment(store, ACTOR, "CUST-1", 1, kind="refund")
 
     # A writeoff neither restores refundable cash nor is restored by a
-    # refund: after paying 10_000 more, the caps are independent.
+    # refund: after a fresh 50_000 charge and 10_000 paid, the caps are
+    # independent.
+    ledger.add_charge(store, ACTOR, 1, "other", 50_000)
     ledger.record_payment(store, ACTOR, "CUST-1", 10_000)
     assert ledger.customer_balance_cents(store, "CUST-1") == 40_000
-    before = snapshot(store)
-    with raises_code(ConflictError, "writeoff_exceeds_balance"):
+    with unchanged(store, snapshot), raises_code(ConflictError, "writeoff_exceeds_balance"):
         ledger.record_payment(store, ACTOR, "CUST-1", 40_001, kind="writeoff")
-    assert snapshot(store) == before
     ledger.record_payment(store, ACTOR, "CUST-1", 40_000, kind="writeoff")
     assert ledger.customer_balance_cents(store, "CUST-1") == 0
     with raises_code(ConflictError, "writeoff_exceeds_balance"):
         ledger.record_payment(store, ACTOR, "CUST-1", 1, kind="writeoff")
-    # The 10_000 of net cash is still refundable after the writeoff.
+    # After the writeoff nothing is overpaid, so nothing is refundable
+    # until a fresh overpayment exists; then exactly that comes back.
+    with raises_code(ConflictError, "refund_exceeds_payments"):
+        ledger.record_payment(store, ACTOR, "CUST-1", 1, kind="refund")
+    ledger.record_payment(store, ACTOR, "CUST-1", 10_000)
     ledger.record_payment(store, ACTOR, "CUST-1", 10_000, kind="refund")
-    assert ledger.customer_balance_cents(store, "CUST-1") == 10_000
+    assert ledger.customer_balance_cents(store, "CUST-1") == 0
 
     # Deposit cap is the amount held, reached in parts or at once.
-    before = snapshot(store)
-    with raises_code(ConflictError, "deposit_exceeded"):
+    with unchanged(store, snapshot), raises_code(ConflictError, "deposit_exceeded"):
         ledger.refund_deposit(store, ACTOR, 1, DEPOSIT_HELD[1] + 1)
-    assert snapshot(store) == before
     ledger.refund_deposit(store, ACTOR, 1, 20_000)
     result = ledger.refund_deposit(store, ACTOR, 1, 30_000)
     assert result["deposit_remaining_cents"] == 0
-    assert ledger.customer_balance_cents(store, "CUST-1") == 10_000
+    assert ledger.customer_balance_cents(store, "CUST-1") == 0
     with raises_code(ConflictError, "deposit_exceeded"):
         ledger.refund_deposit(store, ACTOR, 1, 1)
 
@@ -497,16 +509,21 @@ def test_marker_classification_is_exact_prefix_only(store: Store) -> None:
             ledger.record_payment(store, ACTOR, "CUST-1", 100, kind="refund", note=note)
         assert snapshot(store) == before, note
     # Near misses are ordinary refunds and move the balance exactly.
+    # Overpay first: an ordinary refund returns only overpaid money.
+    ledger.record_payment(store, ACTOR, "CUST-1", 100_000, rental_id=1)
+    assert ledger.customer_balance_cents(store, "CUST-1") == -50_000
     for note in ("deposit-refund", "refund of deposit", "x deposit refund", "deposit  refund"):
         before_balance = ledger.customer_balance_cents(store, "CUST-1")
         ledger.record_payment(store, ACTOR, "CUST-1", 100, kind="refund", rental_id=1, note=note)
         assert ledger.customer_balance_cents(store, "CUST-1") == before_balance + 100, note
-    assert ledger.customer_balance_cents(store, "CUST-1") == 50_400
+    assert ledger.customer_balance_cents(store, "CUST-1") == -49_600
 
     # The marker only classifies refunds: a payment or writeoff that
-    # merely mentions it is a settlement like any other.
+    # merely mentions it is a settlement like any other. A fresh charge
+    # restores debt for the writeoff to forgive.
     ledger.record_payment(store, ACTOR, "CUST-1", 5_000, rental_id=1, note="deposit refund")
-    assert ledger.customer_balance_cents(store, "CUST-1") == 45_400
+    assert ledger.customer_balance_cents(store, "CUST-1") == -54_600
+    ledger.add_charge(store, ACTOR, 1, "other", 100_000)
     ledger.record_payment(
         store, ACTOR, "CUST-1", 400, kind="writeoff", rental_id=1, note="Deposit Refund"
     )
@@ -557,9 +574,16 @@ def test_amount_bounds_are_exact_and_refusals_typed(store: Store) -> None:
     assert ledger.customer_balance_cents(store, "CUST-1") == limit + 1
     ledger.record_payment(store, ACTOR, "CUST-1", limit, rental_id=1)
     assert ledger.customer_balance_cents(store, "CUST-1") == 1
-    # Refunding the maximal payment is within the cash cap exactly.
-    ledger.record_payment(store, ACTOR, "CUST-1", limit, kind="refund", rental_id=1)
-    assert ledger.customer_balance_cents(store, "CUST-1") == limit + 1
+    # A second maximal payment overpays by limit - 1: refunding one
+    # cent past that is refused, the exact overpayment comes back.
+    ledger.record_payment(store, ACTOR, "CUST-1", limit, rental_id=1)
+    assert ledger.customer_balance_cents(store, "CUST-1") == 1 - limit
+    with raises_code(ConflictError, "refund_exceeds_payments"):
+        ledger.record_payment(store, ACTOR, "CUST-1", limit, kind="refund", rental_id=1)
+    ledger.record_payment(store, ACTOR, "CUST-1", limit - 1, kind="refund", rental_id=1)
+    assert ledger.customer_balance_cents(store, "CUST-1") == 0
+    ledger.add_charge(store, ACTOR, 1, "other", limit)
+    ledger.add_charge(store, ACTOR, 1, "other", 1)
     ledger.record_payment(store, ACTOR, "CUST-1", limit, kind="writeoff", rental_id=1)
     assert ledger.customer_balance_cents(store, "CUST-1") == 1
 
@@ -567,10 +591,16 @@ def test_amount_bounds_are_exact_and_refusals_typed(store: Store) -> None:
     refused_amounts: list[Any] = [limit + 1, -(limit + 1), absurd, -absurd, True, 1.5, "100", None]
     for amount in refused_amounts:
         before = snapshot(store)
-        with raises_code(ValidationError, "bad_money"):
-            ledger.add_charge(store, ACTOR, 1, "other", amount)
-        with raises_code(ValidationError, "bad_money"):
-            ledger.record_payment(store, ACTOR, "CUST-1", amount)
+        assert_validation_refusals(
+            (
+                "bad_money",
+                lambda amount=amount: ledger.add_charge(store, ACTOR, 1, "other", amount),
+            ),
+            (
+                "bad_money",
+                lambda amount=amount: ledger.record_payment(store, ACTOR, "CUST-1", amount),
+            ),
+        )
         assert snapshot(store) == before, type(amount)
     # Zero and negative settlements, and a zero charge, are bad money
     # rather than silent no-ops.
@@ -608,15 +638,16 @@ def test_attribution_isolation_and_audit_atomicity(store: Store) -> None:
     ledger.add_charge(store, ACTOR, 1, "rental", 40_000)
     ledger.record_payment(store, ACTOR, "CUST-1", 15_000, rental_id=1)
     ledger.record_payment(store, ACTOR, "CUST-1", 5_000)  # unallocated
-    ledger.record_payment(store, ACTOR, "CUST-1", 2_000, kind="refund")
     ledger.record_payment(store, ACTOR, "CUST-1", 3_000, kind="writeoff", rental_id=1)
+    ledger.record_payment(store, ACTOR, "CUST-1", 19_000)  # overpay by 2_000
+    ledger.record_payment(store, ACTOR, "CUST-1", 2_000, kind="refund")
     ledger.refund_deposit(store, ACTOR, 1, 10_000)
-    assert audit_count(store) == 6
+    assert audit_count(store) == 7
     assert audit_actions(store, "rental", 1) == ["rental.charge", "rental.deposit_refund"]
-    assert audit_actions(store, "customer", customer_ids["CUST-1"]) == ["payment.record"] * 4
-    # Balance 40_000 - (15_000 + 5_000 - 2_000 + 3_000); the statement
-    # sees only the allocated 18_000 of settlements.
-    assert ledger.customer_balance_cents(store, "CUST-1") == 19_000
+    assert audit_actions(store, "customer", customer_ids["CUST-1"]) == ["payment.record"] * 5
+    # Balance 40_000 - (15_000 + 5_000 + 3_000 + 19_000 - 2_000); the
+    # statement sees only the allocated 18_000 of settlements.
+    assert ledger.customer_balance_cents(store, "CUST-1") == 0
     statement = ledger.rental_statement(store, 1)
     assert statement["payments_cents"] == 18_000
     assert statement["balance_cents"] == 22_000
@@ -657,7 +688,7 @@ def test_attribution_isolation_and_audit_atomicity(store: Store) -> None:
         with raises_code(error, code):
             attempt()
         assert snapshot(store) == before, code
-    assert audit_count(store) == 6
+    assert audit_count(store) == 7
 
     # A customer with no rentals can still hold credit, and refunding
     # it returns the balance to exactly zero.
@@ -665,4 +696,4 @@ def test_attribution_isolation_and_audit_atomicity(store: Store) -> None:
     assert ledger.customer_balance_cents(store, "CUST-3") == -12_345
     ledger.record_payment(store, ACTOR, "CUST-3", 12_345, kind="refund")
     assert ledger.customer_balance_cents(store, "CUST-3") == 0
-    assert audit_count(store) == 8
+    assert audit_count(store) == 9

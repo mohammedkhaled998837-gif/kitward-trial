@@ -2,22 +2,18 @@
 
 # ruff: noqa: S311, I001, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
     insert_category, insert_charge, insert_customer, insert_depot,
-    insert_returned_rental, raises_code, run_cli_json, seed_cli)
+    insert_returned_rental, raises_code, run_cli_json, seed_cli,
+    UTC, fraction_2dp as rnd, stamp,
+    unchanged, md_h as M, percent_2dp as pct,
+)
 from kitward import revenue_concentration as conc
 from kitward.errors import ValidationError; from kitward.store import Store
-UTC = timezone.utc; BASE = datetime(2026, 1, 1, tzinfo=UTC)
+BASE = datetime(2026, 1, 1, tzinfo=UTC)
 DIMS = "customer category depot".split()
-def M(m, d, h=9): return datetime(2026, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to 2dp, half away from zero
-    scaled = abs(fr * 100)
-    return (-1 if fr < 0 else 1) * ((2 * scaled.numerator + scaled.denominator)
-                                    // (2 * scaled.denominator)) / 100
-def pct(part, total): return None if total <= 0 else rnd(Fraction(part * 100, total))
 ASSETS = {"GEN-1": ("NORTH", "POWER"), "DRILL-1": ("NORTH", "LIFT"),
           "SAW-1": ("SOUTH", "LIFT"), "VAN-1": ("SOUTH", "POWER"),
           "OLD-1": ("EAST", "POWER")}
@@ -148,31 +144,32 @@ def model(start, end, limit=None):
         "unattributed_cents": sum(c[3] for c in inside if not c[2])},
         "dimensions": dims, "most_concentrated_dimension": most}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20260214)
-    windows = [(M(2, 1, 0), M(3, 1, 0)), (M(3, 20, 0), M(3, 21, 0)), (M(4, 1, 0), M(4, 2, 0)),
-               (BASE, M(4, 1, 0)), (M(3, 1, 0), M(3, 26, 0))]
-    for _ in range(160):
-        start = BASE + timedelta(days=rng.randrange(96), hours=rng.choice((0, 9)))
-        windows.append((start, start + timedelta(days=rng.randrange(1, 51))))
-    seen: dict[str, Any] = {"truncated": 0, "no_revenue": 0, "negative": 0,
-        "non_positive": 0, "unattributed": 0, "bands": set(), "most": set()}
-    for start, end in windows:
-        limit = rng.choice((None, 1, 2, 3, 1000))
-        report = conc.concentration_report(store, start, end, limit=limit)
-        assert report == model(start, end, limit), (start, end, limit)
-        seen["truncated"] += any(d["truncated"] for d in report["dimensions"].values())
-        seen["no_revenue"] += report["most_concentrated_dimension"] is None
-        seen["most"].add(report["most_concentrated_dimension"])
-        for dim in report["dimensions"].values():
-            seen["bands"].add(dim["band"])
-            seen["negative"] += dim["net_hhi_reason"] == "negative_entity_net"
-            seen["non_positive"] += dim["net_hhi_reason"] == "non_positive_total"
-            seen["unattributed"] += any(r["code"] == "unattributed"
-                                         for r in dim["entities"])
-    for key in ("truncated", "no_revenue", "negative", "non_positive", "unattributed"):
-        assert seen[key] >= 3, (key, seen)  # sweep really reached every state
-    assert len(seen["bands"]) >= 2 and len(seen["most"]) >= 2
-    assert audit_count(store) == before
+    world(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260214)
+        windows = [(M(2, 1, 0), M(3, 1, 0)), (M(3, 20, 0), M(3, 21, 0)), (M(4, 1, 0), M(4, 2, 0)),
+                   (BASE, M(4, 1, 0)), (M(3, 1, 0), M(3, 26, 0))]
+        for _ in range(160):
+            start = BASE + timedelta(days=rng.randrange(96), hours=rng.choice((0, 9)))
+            windows.append((start, start + timedelta(days=rng.randrange(1, 51))))
+        seen: dict[str, Any] = {"truncated": 0, "no_revenue": 0, "negative": 0,
+            "non_positive": 0, "unattributed": 0, "bands": set(), "most": set()}
+        for start, end in windows:
+            limit = rng.choice((None, 1, 2, 3, 1000))
+            report = conc.concentration_report(store, start, end, limit=limit)
+            assert report == model(start, end, limit), (start, end, limit)
+            seen["truncated"] += any(d["truncated"] for d in report["dimensions"].values())
+            seen["no_revenue"] += report["most_concentrated_dimension"] is None
+            seen["most"].add(report["most_concentrated_dimension"])
+            for dim in report["dimensions"].values():
+                seen["bands"].add(dim["band"])
+                seen["negative"] += dim["net_hhi_reason"] == "negative_entity_net"
+                seen["non_positive"] += dim["net_hhi_reason"] == "non_positive_total"
+                seen["unattributed"] += any(r["code"] == "unattributed"
+                                             for r in dim["entities"])
+        for key in ("truncated", "no_revenue", "negative", "non_positive", "unattributed"):
+            assert seen[key] >= 3, (key, seen)  # sweep really reached every state
+        assert len(seen["bands"]) >= 2 and len(seen["most"]) >= 2
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = conc.concentration_report(store, M(2, 1, 0), M(3, 1, 0))
     assert empty["totals"] == {"gross_cents": 0, "credits_cents": 0, "net_cents": 0,
@@ -199,9 +196,8 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         with raises_code(ValidationError, "bad_report"):
             conc.concentration_rows(foreign)  # type: ignore[arg-type]
     for bad_dim in ("asset", "CUSTOMER", "", None, "x" * 5000, ["customer"]):
-        with raises_code(ValidationError, "bad_choice") as caught:
+        with raises_code(ValidationError, "bad_choice", short=True):
             conc.dimension_concentration(store, bad_dim, start, end, limit=0)  # type: ignore
-        assert len(str(caught.value)) < 300
     for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
         with raises_code(ValidationError, "bad_int"):  # limit judged before window
             conc.concentration_report(store, end, start, limit=bad_limit)  # type: ignore
@@ -213,11 +209,10 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
                 *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
                 datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC)):
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught:
+            with raises_code(ValidationError, "bad_time", short=True):
                 conc.concentration_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     opened = Store.open(db)
     cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
     asset = int(opened.fetch_one("SELECT id FROM assets", ())["id"])  # type: ignore
@@ -237,8 +232,7 @@ def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
         {**expected, "dimensions": {d: {**v, "entities": v["entities"][:1]}
                                      for d, v in expected["dimensions"].items()}})
     for extra, error in ((("--limit", "0"), "bad_int"), (("--limit", "1001"), "bad_int")):
-        code, payload = run_cli_json(db, capsys, "report", "revenue-concentration",
-                                     *window, *extra)
+        code, payload = run_cli_json(db, capsys, "report", "revenue-concentration", *window, *extra)
         assert code == 2 and payload["error"] == error
     code, payload = run_cli_json(db, capsys, "report", "revenue-concentration",
         "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")

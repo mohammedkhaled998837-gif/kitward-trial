@@ -44,27 +44,22 @@ from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import split_parts as _split_parts
-from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 
-__all__ = [
-    "Instant",
-    "kit_profit_trend",
-    "kit_profit_trend_report",
-    "kit_profit_trend_rows",
-]
+__all__ = ["Instant", "kit_profit_trend", "kit_profit_trend_report", "kit_profit_trend_rows"]
 
 Instant = datetime | str
 _MAX_LIMIT, _MAX_LIFE_YEARS = 1000, 100
 
 
-def kit_profit_trend_report(store: Store, starts_at: Instant, ends_at: Instant, *,
-                            life_years: int = 10, kit_code: str | None = None,
-                            limit: int | None = None) -> dict[str, Any]:  # fmt: skip
+@trend_report("life_years", "kit_code", "limit")
+def kit_profit_trend_report(call: TrendCall) -> dict[str, Any]:
     """Ranked monthly kit profit trend; read-only. Kits rank by profit,
     then net revenue, then code; empty kits unranked last. ``limit``
     caps the list only, ``kit_code`` narrows to one kit."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    life_years, kit_code, limit = call.life_years, call.kit_code, call.limit
     start, end = _ordered_window(starts_at, ends_at, _moment)
     require_window_cap(start, end)
     checked_life = _checked_int(life_years, field="life_years", minimum=1, maximum=_MAX_LIFE_YEARS)

@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 import conftest
-from conftest import CLI_ACTOR, audit_count, raises_code, run_cli_json
+from conftest import CLI_ACTOR, audit_count, raises_code, run_cli_json, tables_snapshot, unchanged
+from conftest import stamp_utc as stamp
 from kitward import credit_control as cc
 from kitward.errors import ValidationError
 from kitward.store import Store
@@ -25,8 +26,6 @@ BUCKETS = ("current_cents", "days_1_30_cents", "days_31_60_cents",
            "days_61_90_cents", "days_over_90_cents")
 Cust = dict[str, Any]
 
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def is_custody_refund(kind: str, note: str) -> bool:
     return kind == "refund" and note.lower().startswith("deposit refund")
@@ -64,8 +63,7 @@ def add_rental(store: Store, cust: Cust, due: datetime, charges: list[int],
               "settled": 0, "held": held}
     for index, amount in enumerate(charges):
         kind = ("rental", "late", "damage", "other")[index % 4]
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
+        store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
             "VALUES (?, ?, ?, ?)", (rental["seq"], kind, amount, CREATED))
     cust["rentals"].append(rental)
     return rental
@@ -128,11 +126,9 @@ def expected_report(world: list[Cust], as_of: datetime, threshold: int) -> dict[
         if oldest_due is not None:
             oldest_age = max(0, int((as_of - oldest_due).total_seconds()) // 86_400)
         over_by = balance - limit if limit > 0 else 0
-        reasons = (["over_credit_limit"] if over_by > 0 else []) + (
-            ["overdue_beyond_threshold"]
+        reasons = (["over_credit_limit"] if over_by > 0 else []) + (["overdue_beyond_threshold"]
             if oldest_age is not None and oldest_age > threshold else [])
-        rows.append({
-            "customer_code": cust["code"], "name": cust["name"], "blocked": blocked,
+        rows.append({"customer_code": cust["code"], "name": cust["name"], "blocked": blocked,
             "credit_limit_cents": limit, "balance_cents": balance,
             "deposit_held_cents": deposit_of(cust), "over_limit": over_by > 0,
             "over_by_cents": max(0, over_by),
@@ -145,16 +141,14 @@ def expected_report(world: list[Cust], as_of: datetime, threshold: int) -> dict[
     over = [row for row in rows if row["over_limit"]]
     blocked_rows = [row for row in rows if row["blocked"]]
     recommended = [row for row in rows if row["recommended_hold"]]
-    return {
-        "as_of": stamp(as_of), "threshold_days": threshold, "customers": rows,
+    return {"as_of": stamp(as_of), "threshold_days": threshold, "customers": rows,
         "over_limit": [row["customer_code"] for row in over],
         "blocked_with_balance": [row["customer_code"] for row in blocked_rows],
         "recommended_holds": [
             {"customer_code": row["customer_code"], "reasons": row["hold_reasons"],
              "balance_cents": row["balance_cents"], "over_by_cents": row["over_by_cents"],
              "oldest_due_at": row["oldest_due_at"],
-             "oldest_age_days": row["oldest_age_days"]} for row in recommended],
-        "totals": {
+             "oldest_age_days": row["oldest_age_days"]} for row in recommended], "totals": {
             "customer_count": len(rows),
             "balance_cents": sum(max(0, row["balance_cents"]) for row in rows),
             "over_limit_count": len(over),
@@ -167,7 +161,7 @@ def expected_report(world: list[Cust], as_of: datetime, threshold: int) -> dict[
 
 def snapshot(store: Store) -> dict[str, Any]:
     tables = ("customers", "rentals", "charges", "payments", "audit_log")
-    return {t: store.fetch_all(f"SELECT * FROM {t} ORDER BY id") for t in tables}  # noqa: S608
+    return dict(zip(tables, tables_snapshot(store, *tables), strict=True))
 
 def audits(store: Store) -> list[dict[str, Any]]:
     rows = store.fetch_all(
@@ -178,8 +172,7 @@ def hold_audit(actor: str, cust: Cust, hold: dict[str, Any], threshold: int,
                as_of: datetime) -> dict[str, Any]:
     detail = {"credit_hold": True, "customer_code": cust["code"],
               "reasons": hold["reasons"], "balance_cents": hold["balance_cents"],
-              "over_by_cents": hold["over_by_cents"],
-              "oldest_due_at": hold["oldest_due_at"],
+              "over_by_cents": hold["over_by_cents"], "oldest_due_at": hold["oldest_due_at"],
               "oldest_age_days": hold["oldest_age_days"],
               "threshold_days": threshold, "as_of": stamp(as_of)}
     return {"actor": actor, "action": "customer.block", "entity": "customer",
@@ -216,8 +209,7 @@ def test_seeded_walk_model(store: Store) -> None:
                 kind = rng.choice(["payment", "payment", "writeoff", "refund", "deposit"])
                 tied = cust["rentals"] and rng.random() < 0.6
                 rental = rng.choice(cust["rentals"]) if tied else None
-                add_payment(store, cust, kind, rng.randint(1, 40_000),
-                            rng.choice(notes), rental)
+                add_payment(store, cust, kind, rng.randint(1, 40000), rng.choice(notes), rental)
             elif roll < 0.85:
                 cust["limit"] = rng.choice([0, 1, 5_000, 20_000, 100_000])
                 cust["blocked"] = rng.random() < 0.35
@@ -242,14 +234,12 @@ def test_seeded_walk_model(store: Store) -> None:
             for hold in before["recommended_holds"]:
                 held_cust = by_code[hold["customer_code"]]
                 held_cust["blocked"] = True
-                audit_model.append(
-                    hold_audit(actor.strip(), held_cust, hold, threshold, moment))
+                audit_model.append(hold_audit(actor.strip(), held_cust, hold, threshold, moment))
             counters["held"] += len(before["recommended_holds"])
             counters["already"] += len(already)
             counters["applied"] += 1
             assert audits(store) == audit_model
-        moment = AS_OF + timedelta(days=rng.randint(-20, 80),
-                                    seconds=rng.choice([0, 3_600]))
+        moment = AS_OF + timedelta(days=rng.randint(-20, 80), seconds=rng.choice([0, 3600]))
         threshold = rng.choice([0, 1, 30, 90, 3_650])
         expected = expected_report(world, moment, threshold)
         assert cc.credit_control_report(store, moment, threshold_days=threshold) == expected
@@ -316,28 +306,26 @@ def test_validation_precedence_and_boundaries(store: Store, actor: str) -> None:
     with store.transaction():
         exact = new_customer(store, world, "EXACT", "Exact", 5_000)
         add_rental(store, exact, AS_OF - timedelta(days=30, seconds=86_399), [5_000])
-    before = snapshot(store)
-    for threshold in (-1, 3_651, True, "30", 1.5, None, 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:
-            cc.credit_control_report(store, AS_OF, threshold_days=threshold)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    for moment in (datetime(2026, 3, 15, 9, 0),
-                   datetime(2026, 3, 15, 9, 0, tzinfo=conftest.OffsetlessTz()),
-                   "2026-03-15T09:00:00", "not-a-time", "", 0, 20260315):
-        with raises_code(ValidationError, "bad_time"):
-            cc.credit_control_report(store, moment)  # type: ignore[arg-type]
-    # Threshold is judged before the instant; actor before both in apply_holds.
-    stacked = [
-        ("bad_int", lambda: cc.credit_control_report(store, "x", threshold_days=-1)),
-        ("blank", lambda: cc.apply_holds(store, "  ", -1, as_of="x")),
-        ("blank", lambda: cc.apply_holds(store, None, 30, as_of=AS_OF)),  # type: ignore[arg-type]
-        ("too_long", lambda: cc.apply_holds(store, "a" * 121, 30, as_of=AS_OF)),
-        ("bad_int", lambda: cc.apply_holds(store, actor, -1, as_of="x")),
-        ("bad_time", lambda: cc.apply_holds(store, actor, 30, as_of="x"))]
-    for code, call in stacked:
-        with raises_code(ValidationError, code):
-            call()
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        for threshold in (-1, 3_651, True, "30", 1.5, None, 10**5000):
+            with raises_code(ValidationError, "bad_int", short=True):
+                cc.credit_control_report(store, AS_OF, threshold_days=threshold)  # type: ignore[arg-type]
+        for moment in (datetime(2026, 3, 15, 9, 0),
+                       datetime(2026, 3, 15, 9, 0, tzinfo=conftest.OffsetlessTz()),
+                       "2026-03-15T09:00:00", "not-a-time", "", 0, 20260315):
+            with raises_code(ValidationError, "bad_time"):
+                cc.credit_control_report(store, moment)  # type: ignore[arg-type]
+        # Threshold is judged before the instant; actor before both in apply_holds.
+        stacked = [
+            ("bad_int", lambda: cc.credit_control_report(store, "x", threshold_days=-1)),
+            ("blank", lambda: cc.apply_holds(store, "  ", -1, as_of="x")),
+            ("blank", lambda: cc.apply_holds(store, None, 30, as_of=AS_OF)),  # type: ignore[arg-type]
+            ("too_long", lambda: cc.apply_holds(store, "a" * 121, 30, as_of=AS_OF)),
+            ("bad_int", lambda: cc.apply_holds(store, actor, -1, as_of="x")),
+            ("bad_time", lambda: cc.apply_holds(store, actor, 30, as_of="x"))]
+        for code, call in stacked:
+            with raises_code(ValidationError, code):
+                call()
     # Offset spellings normalise; exact limit and exact threshold do not hold.
     assert cc.credit_control_report(store, "2026-03-15T11:00:00+02:00") == \
         expected_report(world, AS_OF, 30)
@@ -409,8 +397,7 @@ def test_apply_holds_lifecycle_and_atomicity(store: Store, actor: str) -> None:
         ["B-OLD", "C-BOTH", "D-BLOCKED"]
     # Manual unblock of a still-qualifying customer re-holds with a fresh audit.
     with store.transaction():
-        store.connection.execute(
-            "UPDATE customers SET blocked = 0 WHERE id = ?", (old["id"],))
+        store.connection.execute("UPDATE customers SET blocked = 0 WHERE id = ?", (old["id"],))
     old["blocked"] = False
     result = cc.apply_holds(store, actor, 30, as_of=AS_OF)
     assert [hold["customer_code"] for hold in result["held"]] == ["B-OLD"]
@@ -450,11 +437,9 @@ def test_inclusion_utilisation_and_current_register(store: Store) -> None:
     assert (totals["balance_cents"], totals["blocked_balance_cents"]) == (12_002, -1)
     # The register is read live: rename, recode, relimit and block/unblock.
     with store.transaction():
-        store.connection.execute(
-            "UPDATE customers SET code = 'AAA', name = 'Renamed', "
+        store.connection.execute("UPDATE customers SET code = 'AAA', name = 'Renamed', "
             "credit_limit_cents = 0, blocked = 1 WHERE id = ?", (pos["id"],))
-        store.connection.execute(
-            "UPDATE customers SET blocked = 0 WHERE id = ?", (neg["id"],))
+        store.connection.execute("UPDATE customers SET blocked = 0 WHERE id = ?", (neg["id"],))
     pos.update(code="AAA", name="Renamed", limit=0, blocked=True)
     neg["blocked"] = False
     report = cc.credit_control_report(store, AS_OF)

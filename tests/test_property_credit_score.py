@@ -2,18 +2,16 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_charge, insert_customer,
-    insert_payment, insert_returned_rental, raises_code, run_cli_json, seed_cli)
+    insert_payment, insert_returned_rental, raises_code, run_cli_json, seed_cli,
+    UTC, fraction_2dp as rnd, stamp,
+    unchanged, md_h as M,
+)
 from kitward import customer_credit_score as cs
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; BASE = datetime(2026, 1, 1, tzinfo=UTC)
-def M(m, d, h=9): return datetime(2026, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to 2dp, half away from zero
-    scaled = abs(fr * 100)
-    return (-1 if fr < 0 else 1) * ((2 * scaled.numerator + scaled.denominator) // (2 * scaled.denominator)) / 100
+BASE = datetime(2026, 1, 1, tzinfo=UTC)
 CUSTOMERS = [("ALPHA-1", 100000, 0), ("BRAVO-1", 0, 0), ("CHARLIE-1", 10000, 1),
              ("DELTA-1", 0, 0), ("ECHO-1", 5000, 0), ("FOXTROT-1", 0, 0), ("GOLF-1", 20000, 0)]
 # rid, customer index, checked out, due, deposit held, (amount, recorded) charges
@@ -168,28 +166,30 @@ def model(moment, terms=14):
             "overdue_customer_count": sum(r["overdue_cents"] > 0 for r in rows),
             "writeoff_cents": sum(r["writeoff_cents"] for r in rows), "blocked_count": sum(r["blocked"] for r in rows)}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20260701)
-    cases = [(M(1, 1), 14), (M(2, 1, 0), 0), (M(7, 1), 14), (M(9, 1), 365), (BASE, 90)]
-    for _ in range(160):
-        moment = BASE + timedelta(days=rng.randrange(245), hours=rng.choice((0, 9)))
-        cases.append((moment, rng.choice((0, 7, 14, 30, 90, 365))))
-    seen: dict[str, Any] = {"bands": set(), "confidence": set(), "reasons": set(),
-        "watch": 0, "overdue": 0, "writeoff": 0, "credit": 0, "refunds": 0, "unrated": 0}
-    for moment, terms in cases:
-        report = cs.credit_score_report(store, as_of=moment, payment_terms_days=terms)
-        assert report == model(moment, terms), (moment, terms)
-        seen["watch"] += bool(report["watchlist"])
-        seen["unrated"] += any(r["band"] == "unrated" for r in report["customers"])
-        for row in report["customers"]:
-            seen["bands"].add(row["band"]); seen["confidence"].add(row["confidence"])
-            seen["reasons"].update(row["reasons"]); seen["overdue"] += row["overdue_cents"] > 0
-            seen["writeoff"] += row["writeoff_cents"] > 0; seen["credit"] += row["unallocated_credit_cents"] > 0
-            seen["refunds"] += row["unallocated_refunds_cents"] > 0
-    for key in ("watch", "overdue", "writeoff", "credit", "refunds", "unrated"):
-        assert seen[key] >= 3, (key, seen)  # sweep really reached every state
-    assert len(seen["bands"]) >= 4 and seen["confidence"] == {"low", "medium", "high"}
-    assert {"clean_record", "severe_lateness", "currently_overdue", "writeoffs", "over_credit_limit",
-            "thin_history", "blocked", "no_payment_history"} <= seen["reasons"]; assert audit_count(store) == before
+    world(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260701)
+        cases = [(M(1, 1), 14), (M(2, 1, 0), 0), (M(7, 1), 14), (M(9, 1), 365), (BASE, 90)]
+        for _ in range(160):
+            moment = BASE + timedelta(days=rng.randrange(245), hours=rng.choice((0, 9)))
+            cases.append((moment, rng.choice((0, 7, 14, 30, 90, 365))))
+        seen: dict[str, Any] = {"bands": set(), "confidence": set(), "reasons": set(),
+            "watch": 0, "overdue": 0, "writeoff": 0, "credit": 0, "refunds": 0, "unrated": 0}
+        for moment, terms in cases:
+            report = cs.credit_score_report(store, as_of=moment, payment_terms_days=terms)
+            assert report == model(moment, terms), (moment, terms)
+            seen["watch"] += bool(report["watchlist"])
+            seen["unrated"] += any(r["band"] == "unrated" for r in report["customers"])
+            for row in report["customers"]:
+                seen["bands"].add(row["band"]); seen["confidence"].add(row["confidence"])
+                seen["reasons"].update(row["reasons"]); seen["overdue"] += row["overdue_cents"] > 0
+                seen["writeoff"] += row["writeoff_cents"] > 0; seen["credit"] += row["unallocated_credit_cents"] > 0
+                seen["refunds"] += row["unallocated_refunds_cents"] > 0
+        for key in ("watch", "overdue", "writeoff", "credit", "refunds", "unrated"):
+            assert seen[key] >= 3, (key, seen)  # sweep really reached every state
+        assert len(seen["bands"]) >= 4 and seen["confidence"] == {"low", "medium", "high"}
+        assert {"clean_record", "severe_lateness", "currently_overdue", "writeoffs", "over_credit_limit",
+        "thin_history", "blocked", "no_payment_history"} <= seen["reasons"]
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = cs.credit_score_report(store, as_of=M(7, 1))
     assert empty["customers"] == [] and empty["watchlist"] == []
@@ -210,16 +210,14 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
                     {"customers": [{"customer_code": "X-1"}]}):
         with raises_code(ValidationError, "bad_report"): cs.credit_score_rows(foreign)  # type: ignore[arg-type]
     for bad_terms in (-1, 366, True, 1.5, "14", None, 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:  # terms before as_of
+        with raises_code(ValidationError, "bad_int", short=True):  # terms before as_of
             cs.credit_score_report(store, as_of="junk", payment_terms_days=bad_terms)  # type: ignore
-        assert len(str(caught.value)) < 300
     for bad in ("2026-07-01T09:00:00.500Z", "2026-07-01T09:00:00", "2026-07-01", "", "x" * 5000,
                 20260701, datetime(2026, 7, 1),
                 *(datetime(2026, 7, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
                 datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             cs.credit_score_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     with raises_code(ValidationError, "bad_code"):  # code shape before terms/as_of
         cs.customer_credit_score(store, "not a code", as_of="junk", payment_terms_days=-1)
     with raises_code(ValidationError, "bad_int"):  # unknown judged after terms
@@ -227,8 +225,8 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     with raises_code(NotFoundError, "customer_not_found"): cs.customer_credit_score(store, "GHOST-1", as_of=moment)
     with raises_code(NotFoundError, "customer_not_found"):  # codes are case-sensitive
         cs.customer_credit_score(store, "bravo-1", as_of=moment)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys, credit_limit="1000.00")
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys, credit_limit="1000.00")
     opened = Store.open(db); cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
     insert_returned_rental(opened, 900, cust, [], checked_out_at="2026-05-30T09:00:00Z",
                            due_at="2026-06-01T09:00:00Z", deposit_held_cents=50000)

@@ -34,32 +34,29 @@ percents to two. Fractional seconds are refused (second-precision store).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import RENTABLE as _RENTABLE_STATUSES
+from kitward.asset_report_support import WEEK as _WEEK
+from kitward.asset_report_support import selected_rows as _selected
+from kitward.errors import ValidationError
 from kitward.markers import stored_moment
 from kitward.occupancy_forecast_cohort import load as _load_cohort
 from kitward.occupancy_forecast_week import _SECONDS_PER_DAY as _SECONDS_PER_DAY
 from kitward.occupancy_forecast_week import (
     _SECONDS_PER_WEEK,
-    _WEEK,
     _days,
-    _peak_concurrent,
     _Week,
     _week_row,
 )
-from kitward.occupancy_forecast_week import _merged_seconds as _merged_seconds
-from kitward.occupancy_forecast_week import _rounded as _rounded
 from kitward.occupancy_forecast_week import _status as _status
 from kitward.store import Store, utc_now
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
+from kitward.trend_support import peak_concurrent as _peak_concurrent
 from kitward.trend_support import percent as _percent
-from kitward.validation import require_code
 
-Instant = datetime | str
-
-_RENTABLE_STATUSES = ("available", "maintenance")
 _STATUS_RANK = {"ok": 0, "tight": 1, "full": 2, "overbooked": 3}
 
 
@@ -94,18 +91,6 @@ def _rollup(
     }
 
 
-def _selected(
-    rows: list[dict[str, Any]], code: str | None, field_name: str, label: str
-) -> list[dict[str, Any]]:
-    if code is None:
-        return rows
-    wanted = require_code(code, field=field_name)
-    chosen = [row for row in rows if row["code"] == wanted]
-    if not chosen:
-        raise NotFoundError(f"no {label} with code {wanted!r}", code=f"{label}_not_found")
-    return chosen
-
-
 def occupancy_forecast(
     store: Store,
     *,
@@ -135,13 +120,11 @@ def occupancy_forecast(
     depots = _selected(
         store.fetch_all("SELECT id, code, name, active FROM depots ORDER BY code"),
         depot_code,
-        "depot_code",
         "depot",
     )
     categories = _selected(
         store.fetch_all("SELECT id, code, name FROM categories ORDER BY code"),
         category_code,
-        "category_code",
         "category",
     )
     depot_ids = {int(row["id"]) for row in depots}

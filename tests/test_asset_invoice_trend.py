@@ -2,51 +2,41 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import (
     INVOICE_TREND_MONEY_KEYS,
+    assert_direction_counts,
+    assert_fields,
+    assert_invoice_partial_offset_empty_credit,
     assert_invoice_trend_validation,
     assert_payment_totals_reconcile,
-    audit_count,
+    assert_trend_rows_refuse_foreign,
     by_code,
-    credit_only_invoice_entry,
-    empty_trend_report,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
+    entry_codes,
     month_field,
     raises_code,
+    read_only,
+    seed_asset_trend_registry,
     seed_invoice_trend_hires,
 )
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from kitward.asset_invoice_trend import (
     asset_invoice_trend,
     asset_invoice_trend_report,
     asset_invoice_trend_rows,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", north, power)
-    gen2 = insert_asset(store, "GEN-2", north, power)
-    saw = insert_asset(store, "SAW-1", south, tool)
-    old = insert_asset(store, "OLD-1", north, power, status="retired")
-    insert_asset(store, "IDLE-1", south, tool)
+    customer, gen1, gen2, saw, old, _idle = seed_asset_trend_registry(store)
 
     # GEN-1 grows, SAW-1 declines; shared hire: GEN-2 takes each odd cent.
     seed_invoice_trend_hires(
@@ -56,11 +46,10 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = asset_invoice_trend_report(world, START, END, tax_percent=10)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = asset_invoice_trend_report(world, START, END, tax_percent=10)
     assert report["tax_percent"] == 10
-    assert month_field(report["assets"], "asset_code") == [
+    assert entry_codes(report, "assets", "asset_code") == [
         "GEN-1",
         "SAW-1",
         "GEN-2",
@@ -100,12 +89,9 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert gen["share_of_scope_total_percent"] == 47.62
     assert gen["collection_rate_percent"] == 96.36
     assert gen["average_invoice_total_cents"] == 27500.0
-    assert gen["reasons"] == [
-        "invoicing_growing",
-        "unpaid_balance",
-        "credits_present",
-        "custody_remaining",
-    ]
+    assert_fields(
+        gen, reasons=["invoicing_growing", "unpaid_balance", "credits_present", "custody_remaining"]
+    )
 
     saw = assets["SAW-1"]
     assert saw["rank"] == 2
@@ -166,18 +152,9 @@ def test_fleet_months_and_reconciliation(world: Store) -> None:
     assert totals["window_total_cents"] == 239556
     assert totals["window_balance_due_cents"] == 4000
     assert_payment_totals_reconcile(
-        totals,
-        "",
-        "unattributed_",
-        "out_of_scope_",
-        keys=INVOICE_TREND_MONEY_KEYS,
+        totals, "", "unattributed_", "out_of_scope_", keys=INVOICE_TREND_MONEY_KEYS
     )
-    assert totals["direction_counts"] == {
-        "growing": 1,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 3,
-    }
+    assert_direction_counts(totals, growing=1, stable=0, declining=1, insufficient_data=3)
     # Zero tax: totals are subtotals.
     untaxed = asset_invoice_trend_report(world, START, END)
     assert untaxed["totals"]["tax_cents"] == 0
@@ -201,14 +178,22 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert month_field(tool["assets"], "asset_code") == ["SAW-1", "IDLE-1"]
     assert tool["totals"]["total_cents"] == 110000
 
-    limited = asset_invoice_trend_report(world, START, END, tax_percent=10, limit=2)
-    assert month_field(limited["assets"], "asset_code") == ["GEN-1", "SAW-1"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["total_cents"] == 231001  # totals cover all
+    assert_trend_limited(
+        asset_invoice_trend_report,
+        world,
+        START,
+        END,
+        "assets",
+        "asset_code",
+        ["GEN-1", "SAW-1"],
+        tax_percent=10,
+        limit=2,
+        totals={"total_cents": 231001},
+    )
 
-    single = asset_invoice_trend(world, "SAW-1", START, END, tax_percent=10)
-    assert single["asset"]["asset_code"] == "SAW-1"
-    assert single["asset"]["rank"] == 2
+    single = assert_trend_single(
+        asset_invoice_trend, world, "SAW-1", START, END, "asset", "asset_code", 2, tax_percent=10
+    )
     assert single["tax_percent"] == 10
     with raises_code(NotFoundError, "asset_not_found"):
         asset_invoice_trend(world, "NOPE-1", START, END)
@@ -220,39 +205,29 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["total_cents"] == 11000
     assert sum(r["total_cents"] for r in rows) == 231001
     assert sum(r["balance_due_cents"] for r in rows) == 4000
-    with raises_code(ValidationError, "bad_report"):
-        asset_invoice_trend_rows({"assets": [{"asset_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        asset_invoice_trend_rows({})
+    assert_trend_rows_refuse_foreign(asset_invoice_trend_rows, "assets", "asset_code", "X")
 
 
 def test_partial_months_offset_empty_and_credit(tmp_path: Path, world: Store) -> None:
-    partial = asset_invoice_trend_report(
-        world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z", tax_percent=10
-    )
-    assert month_field(partial["months"], "complete") == [False, False]
     # January returns on the 10th fall before the window; February's count.
-    assert partial["totals"]["window_total_cents"] == 63555
-    assert partial["totals"]["window_invoice_count"] == 3
-    offset = asset_invoice_trend_report(
-        world, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00", tax_percent=10
+    assert_invoice_partial_offset_empty_credit(
+        tmp_path,
+        world,
+        asset_invoice_trend_report,
+        START,
+        END,
+        "assets",
+        partial_total=63555,
+        partial_count=3,
+        offset_total=239556,
     )
-    assert offset["totals"]["window_total_cents"] == 239556
-
-    empty = empty_trend_report(tmp_path, asset_invoice_trend_report, START, END, tax_percent=10)
-    assert empty["assets"] == [] and empty["totals"]["total_cents"] == 0
-    # A credit-only hire owes no tax and is owed no tax credit.
-    entry = credit_only_invoice_entry(tmp_path, asset_invoice_trend_report, START, END, "assets")
-    assert entry["subtotal_cents"] == -5000
-    assert entry["tax_cents"] == 0
-    assert entry["total_cents"] == -5000
-    assert entry["balance_due_cents"] == -5000
-    assert entry["reasons"] == ["single_active_month", "overpaid", "credits_present"]
 
 
 def test_validation(world: Store) -> None:
-    assert_invoice_trend_validation(asset_invoice_trend_report, world, START, END)
-    with raises_code(NotFoundError, "depot_not_found"):
-        asset_invoice_trend_report(world, START, END, depot_code="EAST")
-    with raises_code(NotFoundError, "category_not_found"):
-        asset_invoice_trend_report(world, START, END, category_code="HEAVY")
+    assert_invoice_trend_validation(
+        asset_invoice_trend_report,
+        world,
+        START,
+        END,
+        filters={"depot_code": "EAST", "category_code": "HEAVY"},
+    )

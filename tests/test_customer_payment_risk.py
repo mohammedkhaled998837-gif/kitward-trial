@@ -6,13 +6,23 @@ from datetime import datetime, timedelta, timezone, tzinfo
 
 import pytest
 
-from conftest import insert_charge, insert_customer, insert_payment, raises_code
+from conftest import (
+    assert_risk_empty,
+    assert_risk_limit_rows,
+    assert_risk_offset_read_only,
+    assert_risk_single,
+    insert_charge,
+    insert_customer,
+    insert_payment,
+    raises_code,
+)
+from conftest import customers_by_code as _by_code
 from kitward.customer_payment_risk import (
     customer_payment_risk,
     payment_risk_report,
     payment_risk_rows,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-07-01T09:00:00Z"
@@ -66,27 +76,14 @@ def _seed(store: Store) -> None:
     # custody and never touches settlement.
     insert_payment(store, refunded, rental, "refund", 4000, "2026-06-01T09:00:00Z")
     insert_payment(
-        store,
-        refunded,
-        rental,
-        "refund",
-        50000,
-        "2026-06-02T09:00:00Z",
-        note="deposit refund",
+        store, refunded, rental, "refund", 50000, "2026-06-02T09:00:00Z", note="deposit refund"
     )
 
     insert_customer(store, "NEVER-1")
     future = insert_customer(store, "FUTURE-1")
     store.connection.execute(
-        "UPDATE customers SET created_at = '2026-08-01T09:00:00Z' WHERE id = ?",
-        (future,),
+        "UPDATE customers SET created_at = '2026-08-01T09:00:00Z' WHERE id = ?", (future,)
     )
-
-
-def _by_code(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    return {str(row["customer_code"]): row for row in customers}
 
 
 def test_scores_bands_and_expected_loss_are_exact(store: Store) -> None:
@@ -255,55 +252,29 @@ def test_prepayment_credit_and_excess_refund_replay_exactly(store: Store) -> Non
 
 def test_limit_caps_list_only_and_rows_flatten(store: Store) -> None:
     _seed(store)
-    report = payment_risk_report(store, as_of=AS_OF, limit=2)
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    assert [row["customer_code"] for row in customers] == ["SLOW-1", "REFUND-1"]
-    totals = report["totals"]
-    assert isinstance(totals, dict)
-    assert totals["rated_count"] == 4
-    assert totals["expected_loss_cents"] == 23103
-
-    rows = payment_risk_rows(payment_risk_report(store, as_of=AS_OF))
-    assert rows[0]["customer_code"] == "SLOW-1"
-    assert rows[0]["risk_score"] == 85.0
-    assert rows[-1]["band"] == "unrated"
-    with raises_code(ValidationError, "bad_report"):
-        payment_risk_rows({"customers": [{"customer_code": "X-1"}]})
-    with raises_code(ValidationError, "bad_report"):
-        payment_risk_rows({})
+    assert_risk_limit_rows(
+        store,
+        payment_risk_report,
+        payment_risk_rows,
+        AS_OF,
+        ["SLOW-1", "REFUND-1"],
+        "expected_loss_cents",
+        23103,
+    )
 
 
 def test_single_customer_keeps_rank_and_refuses_unknown(store: Store) -> None:
     _seed(store)
-    single = customer_payment_risk(store, "REFUND-1", as_of=AS_OF)
-    assert single["rank"] == 2
-    assert single["risk_score"] == 46.33
-    assert single["as_of"] == AS_OF
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_payment_risk(store, "NOPE-1", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        customer_payment_risk(store, "FUTURE-1", as_of=AS_OF)
+    assert_risk_single(store, customer_payment_risk, AS_OF, "REFUND-1", 46.33)
 
 
 def test_offset_text_and_read_only(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = payment_risk_report(store, as_of="2026-07-01T11:00:00+02:00")
-    assert report["as_of"] == AS_OF
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert before["n"] == after["n"]
+    assert_risk_offset_read_only(store, payment_risk_report, AS_OF)
 
 
 def test_empty_store(store: Store) -> None:
-    report = payment_risk_report(store, as_of=AS_OF)
-    assert report["customers"] == []
-    totals = report["totals"]
-    assert isinstance(totals, dict)
-    assert totals["average_score"] is None
-    assert totals["median_score"] is None
-    assert totals["expected_loss_cents"] == 0
+    assert_risk_empty(store, payment_risk_report, AS_OF, "expected_loss_cents")
 
 
 class _OffsetLess(tzinfo):

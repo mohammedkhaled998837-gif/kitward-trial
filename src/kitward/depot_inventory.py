@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from kitward.asset_report_support import RENTABLE as _RENTABLE
 from kitward.depot_inventory_positions import maintenance_covering as _maintenance_covering
 from kitward.depot_inventory_positions import positions as _positions
 from kitward.depot_inventory_support import Instant
@@ -33,14 +34,13 @@ from kitward.depot_inventory_support import checked_limit as _checked_limit
 from kitward.depot_inventory_support import depot_row as _depot_row
 from kitward.depot_inventory_support import evaluation_instant as _evaluation_instant
 from kitward.depot_inventory_support import percent as _percent
-from kitward.depot_inventory_support import require_registered as _require_registered
 from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.store import registered_code as _require_registered
 from kitward.timeparse import format_instant, parse_instant
 
 __all__ = ["Instant", "depot_inventory", "inventory_report", "inventory_rows"]
 
-_RENTABLE = ("available", "maintenance")
 _POSITIONS = ("on_hand", "out_on_hire", "in_transit_out")
 _ROW_DROP = {"name", "active", "by_category", "reasons"}
 
@@ -167,8 +167,7 @@ def inventory_report(
                 }
             )
     depot_rows = sorted(
-        depots.values(),
-        key=lambda d: (-d["on_hand"]["replacement_cents"], d["code"]),
+        depots.values(), key=lambda d: (-d["on_hand"]["replacement_cents"], d["code"])
     )
     for rank, depot in enumerate(depot_rows, start=1):
         depot["rank"] = rank

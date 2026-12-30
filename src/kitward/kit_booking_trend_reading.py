@@ -17,16 +17,9 @@ from kitward.scoped_trend_support import (
     series_direction_fn,
     series_reason_flags,
 )
+from kitward.trend_support import BOOKING_DIRECTIONS
 
-DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_bookings",
-)
+DIRECTIONS = BOOKING_DIRECTIONS
 MONTH_SECONDS = 30 * 86400
 
 

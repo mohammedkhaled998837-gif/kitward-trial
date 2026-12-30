@@ -10,10 +10,11 @@ lines by the house rule. Report assembly lives in
 from __future__ import annotations
 
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from kitward.asset_damage_trend import _DAMAGE_SUMS, _SEVERE_NET_CENTS, _split
-from kitward.scoped_trend_support import cohort_blank_fn
+from kitward.scoped_trend_support import category_lines_by_rental, cohort_blank_fn
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 
@@ -24,35 +25,7 @@ blank_month = cohort_blank_fn(
 )
 
 
-def lines_by_rental(
-    store: Store, *, returned: bool, params: tuple[str, ...]
-) -> dict[int, list[dict[str, Any]]]:
-    """Reservation lines for the returned cohort or the still-out list."""
-    if returned:
-        where = (
-            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "
-            "WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?)"
-        )
-    else:
-        where = (
-            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "
-            "WHERE status = 'out' AND checked_out_at < ?)"
-        )
-    lines = store.fetch_all(
-        "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
-        "categories.code AS category_code, depots.code AS depot_code "
-        "FROM reservation_lines AS lines "
-        "JOIN assets ON assets.id = lines.asset_id "
-        "JOIN categories ON categories.id = assets.category_id "
-        "JOIN depots ON depots.id = assets.depot_id " + where,
-        params,
-    )
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for line in lines:
-        grouped.setdefault(int(line["reservation_id"]), []).append(line)
-    for group in grouped.values():
-        group.sort(key=lambda line: (str(line["depot_code"]), str(line["asset_code"])))
-    return grouped
+lines_by_rental = partial(category_lines_by_rental, still_out_where="checked_out_at < ?")
 
 
 def shares(

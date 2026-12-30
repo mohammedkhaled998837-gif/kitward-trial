@@ -27,13 +27,13 @@ from kitward.errors import (
     ValidationError,
 )
 from kitward.money import require_cents
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store, utc_now
 from kitward.timeparse import aware_instant, format_instant, parse_instant
 from kitward.validation import checked_optional_text, require_actor, require_text
 from kitward.vendors import _vendor_row
 
 CROSS_HIRE_STATUSES = ("planned", "on_hire", "returned", "cancelled")
-UTC = timezone.utc
 
 
 def _read_failed(exc: object) -> EnvironmentError_:
@@ -221,10 +221,7 @@ def get_cross_hire(
 
 
 def list_cross_hires(
-    store: Store,
-    status: str | None = None,
-    overdue: bool = False,
-    as_of: datetime | None = None,
+    store: Store, status: str | None = None, overdue: bool = False, as_of: datetime | None = None
 ) -> list[dict[str, Any]]:
     """Cross-hires by supplier return due; overdue ones only when asked."""
     if status is not None and status not in CROSS_HIRE_STATUSES:

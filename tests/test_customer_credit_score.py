@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import (
+    assert_validation_refusals,
+    audit_count,
+    fulfilled_rental_row,
+    insert_customer,
+    payment_row,
+    raises_code,
+    unchanged,
+)
+from conftest import customers_by_code as _by_code
 from kitward.customer_credit_score import (
     credit_score_report,
     credit_score_rows,
@@ -27,66 +37,32 @@ def _rental(
     *,
     deposit_held_cents: int = 0,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?, ?)",
-        (
-            customer_id,
-            checked_out_at,
-            due_at,
-            charge_cents,
-            deposit_held_cents,
-            checked_out_at,
-        ),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', ?, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            due_at,
-            due_at,
-            deposit_held_cents,
-            checked_out_at,
-        ),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    if charge_cents:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, 'rental', ?, '', ?)",
-            (rental_id, charge_cents, checked_out_at),
-        )
-    return rental_id
+    charges = [("rental", charge_cents, checked_out_at)] if charge_cents else []
+    return fulfilled_rental_row(
+        store,
+        customer_id,
+        starts_at=checked_out_at,
+        ends_at=due_at,
+        quoted_cents=charge_cents,
+        deposit_cents=deposit_held_cents,
+        reservation_created_at=checked_out_at,
+        checked_out_at=checked_out_at,
+        due_at=due_at,
+        returned_at=due_at,
+        deposit_held_cents=deposit_held_cents,
+        rental_created_at=checked_out_at,
+        charges=charges,
+    )[1]
 
 
-def _pay(
-    store: Store,
-    customer_id: int,
-    rental_id: int | None,
-    kind: str,
-    amount_cents: int,
-    at: str,
-    note: str = "",
-) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, note, "
-        "created_at) VALUES (?, ?, ?, ?, 'card', ?, ?)",
-        (customer_id, rental_id, kind, amount_cents, note, at),
-    )
+_pay = partial(payment_row, method="card")
 
 
 def _seed(store: Store) -> None:
     prompt = insert_customer(store, "PROMPT-1", credit_limit_cents=100000)
     for month in range(1, 7):
         rental = _rental(
-            store,
-            prompt,
-            f"2026-{month:02d}-01T09:00:00Z",
-            f"2026-{month:02d}-03T09:00:00Z",
-            10000,
+            store, prompt, f"2026-{month:02d}-01T09:00:00Z", f"2026-{month:02d}-03T09:00:00Z", 10000
         )
         _pay(store, prompt, rental, "payment", 10000, f"2026-{month:02d}-10T09:00:00Z")
     # Recorded after the evaluation instant: invisible to the score.
@@ -137,12 +113,6 @@ def _seed(store: Store) -> None:
     blocked = insert_customer(store, "BLOCKED-1", blocked=1)
     rental = _rental(store, blocked, "2026-05-30T09:00:00Z", "2026-06-01T09:00:00Z", 10000)
     _pay(store, blocked, rental, "payment", 10000, "2026-06-05T09:00:00Z")
-
-
-def _by_code(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    return {str(row["customer_code"]): row for row in customers}
 
 
 def test_scores_components_and_bands_exact(store: Store) -> None:
@@ -196,11 +166,7 @@ def test_scores_components_and_bands_exact(store: Store) -> None:
     assert overdue["oldest_overdue_days"] == 77
     assert overdue["average_late_days"] == 77.0
     assert overdue["recommended_limit_cents"] == 0
-    assert overdue["reasons"] == [
-        "severe_lateness",
-        "currently_overdue",
-        "thin_history",
-    ]
+    assert overdue["reasons"] == ["severe_lateness", "currently_overdue", "thin_history"]
 
     written_off = rows["WRITEOFF-1"]
     assert written_off["score"] == 85.0
@@ -275,10 +241,7 @@ def test_scores_components_and_bands_exact(store: Store) -> None:
         "writeoff_cents": 10000,
         "blocked_count": 1,
     }
-    assert [row["customer_code"] for row in report["watchlist"]] == [
-        "OVERDUE-1",
-        "PARTIAL-1",
-    ]
+    assert [row["customer_code"] for row in report["watchlist"]] == ["OVERDUE-1", "PARTIAL-1"]
 
 
 def test_untied_settlement_clears_oldest_deadline_first(store: Store) -> None:
@@ -324,9 +287,8 @@ def test_terms_and_past_instant_reproduce_scores(store: Store) -> None:
 
 def test_rows_single_and_read_only(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = credit_score_report(store, as_of=AS_OF)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = credit_score_report(store, as_of=AS_OF)
     rows = credit_score_rows(report)
     assert len(rows) == 9
     prompt = next(row for row in rows if row["customer_code"] == "PROMPT-1")
@@ -350,10 +312,10 @@ def test_rows_single_and_read_only(store: Store) -> None:
     assert single["as_of"] == AS_OF
     assert single["payment_terms_days"] == 14
     assert single["score"] == 50.58
-    with raises_code(ValidationError, "bad_report"):
-        credit_score_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        credit_score_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: credit_score_rows({"customers": "nope"})),
+        ("bad_report", lambda: credit_score_rows({})),
+    )
 
 
 def test_empty_store_and_validation(store: Store) -> None:
@@ -369,15 +331,16 @@ def test_empty_store_and_validation(store: Store) -> None:
     for terms in (-1, 366, True):
         with raises_code(ValidationError, "bad_int"):
             credit_score_report(store, as_of=AS_OF, payment_terms_days=terms)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_time"):
-        credit_score_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        credit_score_report(store, as_of=datetime(2026, 7, 1, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        credit_score_report(
-            store,
-            as_of=datetime(2026, 7, 1, 9, 0, 0, 1, tzinfo=timezone.utc),
-        )
+    assert_validation_refusals(
+        ("bad_time", lambda: credit_score_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: credit_score_report(store, as_of=datetime(2026, 7, 1, 9, 0))),
+        (
+            "bad_time",
+            lambda: credit_score_report(
+                store, as_of=datetime(2026, 7, 1, 9, 0, 0, 1, tzinfo=timezone.utc)
+            ),
+        ),
+    )
     # Aware datetimes are accepted and normalised to UTC.
     moment = datetime(2026, 7, 1, 11, 0, tzinfo=timezone(timedelta(hours=2)))
     assert credit_score_report(store, as_of=moment)["as_of"] == AS_OF

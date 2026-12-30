@@ -5,7 +5,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
-from kitward.category_booking_trend_cohort import STATUSES
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
 from kitward.category_booking_trend_cohort import blank_month as _blank_month
 from kitward.category_booking_trend_reading import average as _average
 from kitward.category_booking_trend_reading import average_days as _average_days

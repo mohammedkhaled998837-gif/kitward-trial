@@ -2,14 +2,15 @@
 
 Read-only, half-open window ``[starts_at, ends_at)``. An invoice is a
 document derived from a rental (see :mod:`kitward.invoices`), not a
-stored row, so rentals cohort by UTC return month -- when the hire
-became invoiceable in full -- valued exactly as ``build_invoice``
-would today: subtotal from all charges, tax at the caller's whole
-percent on a positive subtotal only, payments applied net of ordinary
-refunds with deposit custody never settling, balance due, and custody
-held/refunded/remaining beside it. Charges or payments recorded after
-the return still count in the return month; that is the honest limit
-of a derived document. Rentals still out are counted beside totals.
+stored row, so movements recorded before the return cohort by UTC
+return month -- when the hire became invoiceable in full -- and a
+movement recorded after the return (a cancellation, recreation,
+discount or late payment) counts in its own month, so a closed
+month's reported total never changes afterwards: subtotal from the
+month's charges, tax at the caller's whole percent on a positive
+subtotal only, payments applied net of ordinary refunds with deposit
+custody never settling, balance due, and custody held/refunded/
+remaining beside it. Rentals still out are counted beside totals.
 
 The whole invoice belongs to the reservation's customer, line-less
 rentals included; nothing is split or guessed. Depot/category
@@ -27,23 +28,11 @@ only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
-from kitward.asset_invoice_trend import (
-    _SUM_KEYS,
-    _blank_month,
-    _checked_tax,
-    _decorate,
-    _trend,
-)
-from kitward.asset_revenue_trend import (
-    _checked_limit,
-    _month_segments,
-    _percent,
-    _require_filter,
-)
+from kitward.asset_invoice_trend import _SUM_KEYS, _blank_month, _checked_tax, _decorate, _trend
+from kitward.asset_revenue_trend import _checked_limit, _month_segments, _percent, _require_filter
 from kitward.customer_invoice_trend_cohort import aggregates as _aggregates
 from kitward.errors import NotFoundError
 from kitward.scoped_trend_support import customer_entry_head as _customer_entry_head
@@ -62,32 +51,25 @@ from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.validation import require_code
-
-Instant = datetime | str
-
 
 _fleet_months = _scoped_fleet_months_fn(
     _blank_month, _SUM_KEYS, "customer", ("invoice_count",), pop=("asset_count", "customer_count")
 )
 
 
-def customer_invoice_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    tax_percent: int = 0,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("tax_percent", "customer_code", "depot_code", "category_code", "limit")
+def customer_invoice_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly invoiced-total trend per customer; read-only. Bad
     instants, reversed/empty or >10-year windows, bad tax and unknown
     filters refused; ``limit`` caps the list only. A customer filter
     keeps fleet rank."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    tax_percent, customer_code, depot_code = call.tax_percent, call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     start, end = _ordered_window(starts_at, ends_at, _checked_moment)
     require_window_cap(start, end)
     checked_tax = _checked_tax(tax_percent)
@@ -105,7 +87,9 @@ def customer_invoice_trend_report(
     customers = store.fetch_all(
         "SELECT id, code, name, blocked, credit_limit_cents FROM customers ORDER BY code"
     )
-    data = _aggregates(store, start_text, end_text, segments, depot, category, checked_tax)
+    data = _aggregates(
+        store, _CohortWindow(start_text, end_text, segments), depot, category, checked_tax
+    )
     entries: list[dict[str, Any]] = []
     for customer, customer_id, months in _entity_month_rows(
         customers, data, segments, _blank_month

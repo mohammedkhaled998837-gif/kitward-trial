@@ -23,24 +23,36 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kitward import markers
-from kitward.category_demand_trend_cohort import month_segments as _rate_month_segments
 from kitward.errors import NotFoundError, ValidationError
+from kitward.store import registered_code
 from kitward.timeparse import format_instant, parse_instant, require_window
+from kitward.trend_support import MONTH_NAMES as MONTH_NAMES
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import (
     change_percent,
     checked_window,
+    cumulative_change_walk,
     month_segments,
     percent,
     require_window_cap,
     rounded,
+    rounded_places,
+    trailing_streak,
     trend_rows,
 )
+from kitward.trend_support import depot_filter as depot_filter
+from kitward.trend_support import direction_counts as direction_counts
+from kitward.trend_support import merged_intervals as merged_intervals
 from kitward.trend_support import month_ints as month_ints
+from kitward.trend_support import month_second_segments as _rate_month_segments
+from kitward.trend_support import ordered_window as ordered_window
 from kitward.trend_support import rank_entries as rank_entries
 from kitward.validation import require_code
 
 if TYPE_CHECKING:
     from kitward.store import Store
+
+require_registered_code = registered_code
 
 Entry = dict[str, Any]
 Month = dict[str, Any]
@@ -49,37 +61,7 @@ GroupKey = TypeVar("GroupKey", bound=Hashable)
 Interval = tuple[datetime, datetime]
 
 UTC = timezone.utc
-MONTH_NAMES = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-)
 _FRACTIONAL = re.compile(r"\.\d")
-
-
-def _moment(value: datetime | str, *, field: str) -> datetime:
-    """An aware whole-second instant; fractional seconds refused."""
-    if isinstance(value, str):
-        if _FRACTIONAL.search(value):
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return parse_instant(value, field=field)
-    if isinstance(value, datetime):
-        # Offset-less tzinfo is naive in effect; refuse, never localise.
-        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValidationError(f"{field} needs an explicit offset", code="bad_time")
-        if value.microsecond:
-            raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-        return value.astimezone(UTC)
-    raise ValidationError(f"{field} must be an ISO-8601 instant", code="bad_time")
 
 
 def _full_month_seconds(year: int, month: int) -> int:
@@ -97,36 +79,23 @@ def per_unit(total: int, count: int) -> float | None:
     return rounded(Fraction(total, count)) if count else None
 
 
-def depot_filter(store: Store, depot_code: str | None) -> str | None:
-    """Cleaned depot code for an optional filter, refused if unknown."""
-    if depot_code is None:
-        return None
-    depot = require_code(depot_code, field="depot_code")
-    if store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot,)) is None:
-        raise NotFoundError(f"no depot with code {depot!r}", code="depot_not_found")
-    return depot
-
-
-def require_registered_code(store: Store, table: str, code: str, *, field: str) -> str:
-    """Cleaned code, refused when no row in ``table`` carries it."""
-    cleaned = require_code(code, field=field)
-    # ``table`` is fixed by the caller, never caller input; code is bound.
-    if store.fetch_one(f"SELECT code FROM {table} WHERE code = ?", (cleaned,)) is None:  # noqa: S608
-        noun = field.removesuffix("_code")
-        raise NotFoundError(f"no {noun} with code {cleaned!r}", code=f"{noun}_not_found")
-    return cleaned
-
-
-def merged_intervals(intervals: list[Interval]) -> list[Interval]:
-    """Union of intervals; touching intervals merge, never double-count."""
-    found: list[Interval] = []
-    for start, end in sorted(intervals):
-        if found and start <= found[-1][1]:
-            if end > found[-1][1]:
-                found[-1] = (found[-1][0], end)
-        else:
-            found.append((start, end))
-    return found
+def charge_entry_fields(
+    entry: dict[str, Any], total_extras: int, *, share_key: str, per_component: bool = False
+) -> None:
+    """Derived charge figures every scoped charge trend states, in order."""
+    gross, net = int(entry["gross_charges_cents"]), int(entry["net_charges_cents"])
+    extras = int(entry["extras_cents"])
+    entry[share_key] = percent(extras, total_extras)
+    entry["credit_rate_percent"] = percent(int(entry["credits_cents"]), gross)
+    entry["extras_share_of_net_percent"] = percent(extras, net)
+    entry["rental_share_of_net_percent"] = percent(int(entry["rental_cents"]), net)
+    rentals, charges = int(entry["rental_count"]), int(entry["charge_count"])
+    entry["net_per_rental_cents"] = per_unit(net, rentals)
+    entry["extras_per_rental_cents"] = per_unit(extras, rentals)
+    entry["net_per_charge_cents"] = per_unit(net, charges)
+    entry["charges_per_rental"] = per_unit(charges, rentals)
+    if per_component:
+        entry["extras_per_component_cents"] = per_unit(extras, int(entry["components"]))
 
 
 def interval_seconds(intervals: list[Interval]) -> int:
@@ -135,19 +104,6 @@ def interval_seconds(intervals: list[Interval]) -> int:
 
 BlankMonth = Callable[[Segment], Month]
 FleetFill = Callable[[Month, int, Segment], None]
-
-
-def ordered_window(
-    starts_at: datetime | str,
-    ends_at: datetime | str,
-    moment_fn: Callable[..., datetime],
-) -> tuple[datetime, datetime]:
-    """Parse a report window with its own parser; end must follow start."""
-    start = moment_fn(starts_at, field="starts_at")
-    end = moment_fn(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("ends_at must be after starts_at", code="bad_window")
-    return start, end
 
 
 def report_window(
@@ -221,6 +177,132 @@ def kit_entry_head(kit: Mapping[str, Any], members: Sequence[Mapping[str, Any]])
             1 for member in members if str(member["status"]) in ("retired", "lost")
         ),
     )
+
+
+def kit_entry_fn(
+    *,
+    sum_keys: Sequence[str],
+    pre_ints: Sequence[tuple[str, str]] = (),
+    counts: Sequence[tuple[str, str]] = (),
+    whole: tuple[str, str] | None = None,
+    mid_ints: Sequence[tuple[str, str]] = (),
+    methods: bool = False,
+    kinds: tuple[Sequence[str], int] | None = None,
+) -> Callable[..., Entry]:
+    """One kit trend entry builder; each report passes its field spec.
+
+    Field order is the historical one: head, pre-counts, months, set
+    counts, whole/partial sums, opening or method fields, month sums,
+    then per-kind charge fields where the report has them.
+    """
+
+    def entry(
+        kit: Mapping[str, Any],
+        kit_id: Any,
+        months: list[Entry],
+        data: Entry,
+        components: Mapping[Any, Sequence[Mapping[str, Any]]],
+        _extra: Any,
+    ) -> Entry:
+        built = dict(kit_entry_head(kit, components[kit_id]))
+        for out_key, data_key in pre_ints:
+            built[out_key] = int(data[data_key].get(kit_id, 0))
+        built["months"] = months
+        for out_key, data_key in counts:
+            built[out_key] = len(data[data_key].get(kit_id, set()))
+        if whole is not None:
+            for key in whole:
+                built[key] = sum(int(month[key]) for month in months)
+        for out_key, data_key in mid_ints:
+            built[out_key] = int(data[data_key].get(kit_id, 0))
+        if methods:
+            built["methods"] = dict(sorted(data["methods"].get(kit_id, {}).items()))
+        built.update(month_sums(months, sum_keys))
+        if kinds is not None:
+            kind_names, cents_from = kinds
+            built.update(
+                kind_fields(
+                    data["kinds"].get(kit_id, dict.fromkeys(kind_names, 0)),
+                    kind_names[cents_from:],
+                    "cents",
+                )
+            )
+            built.update(
+                kind_fields(
+                    data["kind_counts"].get(kit_id, dict.fromkeys(kind_names, 0)),
+                    kind_names,
+                    "charge_count",
+                )
+            )
+        return built
+
+    return entry
+
+
+def revenue_reasons_fn(
+    empty_label: str, empty_check: Callable[[Mapping[str, Any]], bool]
+) -> Callable[[Mapping[str, Any]], list[str]]:
+    """Deterministic flags beside revenue figures, never instead of them;
+    only the empty-scope flag differs between category and depot."""
+
+    def reasons(entry: Mapping[str, Any]) -> list[str]:
+        gross, net = int(entry["gross_revenue_cents"]), int(entry["net_cents"])
+        share_change = entry["share_change_points"]
+        coefficient = entry["coefficient_of_variation_percent"]
+        checks = (
+            ("declining", entry["direction"] == "declining"),
+            ("negative_net", net < 0),
+            ("no_revenue", not entry["charge_count"]),
+            ("credits_high", gross > 0 and int(entry["credits_cents"]) * 10 > gross),
+            ("friction_high", net > 0 and int(entry["friction_cents"]) * 4 > net),
+            ("share_falling", share_change is not None and share_change < -5),
+            ("volatile", coefficient is not None and coefficient > 50),
+            (empty_label, empty_check(entry)),
+        )
+        return [name for name, flagged in checks if flagged]
+
+    return reasons
+
+
+def rate_reasons_fn(
+    *,
+    kit: bool,
+    checks: Callable[[Mapping[str, Any], str], Iterable[tuple[bool, str]]],
+    tail_key: str,
+    tail_label: str,
+    depot: bool = False,
+) -> Callable[[Mapping[str, Any]], list[str]]:
+    """Deterministic flags beside a late/damage rate entry.
+
+    A category with no assets is ``empty`` inside the no-returns flag;
+    a kit's empty and unrentable flags always ride at the end, after
+    the still-open tail flag both scopes share. A depot's inactive
+    flag rides at the head and its no-rentable flag inside no-returns.
+    """
+
+    def reasons(entry: Mapping[str, Any]) -> list[str]:
+        direction = str(entry["direction"])
+        flags: list[str] = []
+        if depot and not entry["active"]:
+            flags.append("inactive_depot")
+        if direction == "no_returns":
+            flags.append("no_returns")
+            if depot and int(entry["rentable_assets"]) == 0:
+                flags.append("no_rentable_assets")
+            elif not kit and not depot and int(entry["assets"]) == 0:
+                flags.append("empty")
+        else:
+            flags += [name for applies, name in checks(entry, direction) if applies]
+        if int(entry[tail_key]) > 0:
+            flags.append(tail_label)
+        if kit:
+            if entry["empty"]:
+                flags.append("empty")
+            if int(entry["unrentable_components"]) > 0:
+                flags.append("unrentable_component")
+        return flags
+
+    return reasons
 
 
 def depot_register(store: Store, counts: Literal["asset_count", "fleet"]) -> list[Entry]:
@@ -379,19 +461,21 @@ def entity_month_rows(
 
 
 def scoped_single_fn(
-    report_fn,
+    report_fn: Callable[..., dict[str, Any]],
     scope: str,
     code_key: str,
     extra_keys: Iterable[str] = (),
     entries_key: str | None = None,
-):
+) -> Callable[..., dict[str, Any]]:
     """Bind a report's one-entry reader: entry at fleet rank + fleet totals.
 
     ``entries_key`` names the report's entry list when it is not the
     scope with an ``s`` (categories, say).
     """
 
-    def single(store, code, starts_at, ends_at, **options):
+    def single(
+        store: Store, code: str, starts_at: Any, ends_at: Any, **options: Any
+    ) -> dict[str, Any]:
         report = report_fn(store, starts_at, ends_at, **{code_key: code}, **options)
         return single_entry(
             report,
@@ -639,7 +723,7 @@ def scoped_fleet_months_fn(
     active_keys: Iterable[str] = (),
     bound_extra_keys: Iterable[str] = (),
     **filler: Any,
-):
+) -> Callable[..., list[Month]]:
     """Bind a money report's fleet-month filler once, by scope.
 
     The scope carries the filler every such report already declared:
@@ -932,16 +1016,36 @@ def split_parts(amount: int, lines: Sequence[Line]) -> Iterator[tuple[int, Line]
         yield share + (remainder if index == 0 else 0), line
 
 
-def direction_counts(entries: Iterable[Entry], directions: Iterable[str]) -> dict[str, int]:
-    """How many entries read in each direction, every direction named."""
-    rows = list(entries)
-    return {
-        direction: sum(1 for entry in rows if entry["direction"] == direction)
-        for direction in directions
-    }
-
-
 MONEY_DIRECTIONS = ("growing", "stable", "declining", "insufficient_data")
+
+CHARGE_TREND_SUM_KEYS = (
+    "gross_charges_cents",
+    "credits_cents",
+    "net_charges_cents",
+    "rental_cents",
+    "extras_cents",
+    "charge_count",
+    "positive_count",
+    "negative_count",
+    "zero_count",
+)
+
+MAINTENANCE_FLEET_KEYS = ("orders", "done", "cancelled", "done_cost_cents", "downtime_seconds")
+
+MAINTENANCE_TOTAL_KEYS = (
+    "scheduled",
+    "in_progress",
+    "done",
+    "cancelled",
+    "resolved",
+    "open_orders",
+    "open_cost_cents",
+    "cancelled_cost_cents",
+    "downtime_seconds",
+    "open_overdue",
+)
+
+SEVERE_LATE_DAYS = 8
 
 
 def money_direction_counts(entries: Iterable[Entry]) -> dict[str, int]:
@@ -981,6 +1085,28 @@ def finish_exact(
             if key is not None:
                 del entry[key]
     return fastest, second
+
+
+def finish_exact_counts(
+    entries: list[Entry],
+    directions: Iterable[str],
+    *,
+    slope_key: str,
+    rate_key: str | None = None,
+    event_key: str | None = None,
+    eligible: Callable[[Entry], bool] | None = None,
+    drop_keys: Iterable[str] = (),
+) -> tuple[Entry | None, Entry | None, dict[str, int]]:
+    """``finish_exact`` beside the direction counts every report reads."""
+    fastest, second = finish_exact(
+        entries,
+        slope_key=slope_key,
+        rate_key=rate_key,
+        event_key=event_key,
+        eligible=eligible,
+        drop_keys=drop_keys,
+    )
+    return fastest, second, direction_counts(entries, directions)
 
 
 def require_known_code(
@@ -1194,10 +1320,9 @@ def _half_positions(count: int) -> tuple[list[int], list[int]]:
 def _share_over(
     values: Sequence[int], fleet: Sequence[int], positions: Sequence[int]
 ) -> Fraction | None:
-    fleet_total = sum(fleet[position] for position in positions)
-    if not positions or fleet_total <= 0:
+    if sum(fleet[position] for position in positions) <= 0:
         return None
-    return Fraction(sum(values[position] for position in positions) * 100, fleet_total)
+    return pooled_rate(list(fleet), list(values), list(positions))
 
 
 def _volatility(rates: Sequence[Fraction]) -> tuple[float, float | None]:
@@ -1228,64 +1353,23 @@ def demand_trend(
     *,
     days_key: str,
 ) -> dict[str, Any]:
-    """Slope, direction, halves, momentum and volatility for demand."""
-    total = sum(demand)
-    rates = [Fraction(seconds, span) for seconds, span in zip(demand, exposure, strict=True)]
-    mean_rate = Fraction(total, sum(exposure)) if exposure else Fraction(0)
-    fitted, intercept = exact_slope(rates) if rates else (Fraction(0), Fraction(0))
-    half = len(demand) // 2
-    first, second = _half_positions(len(demand))
+    """Slope, direction, halves, momentum and volatility for demand.
 
-    def rate_over(positions: list[int]) -> Fraction:
-        span = sum(exposure[position] for position in positions)
-        return (
-            Fraction(sum(demand[position] for position in positions), span) if span else Fraction(0)
-        )
-
-    first_rate, second_rate = rate_over(first), rate_over(second)
-    first_share = _share_over(demand, fleet_demand, first)
-    second_share = _share_over(demand, fleet_demand, second)
-    share_shift = (
-        second_share - first_share if first_share is not None and second_share is not None else None
+    Demand seconds over exposure seconds is the exposure core at
+    scale one; only the presentation keys differ, in the same order
+    the report has always emitted them.
+    """
+    core = exposure_trend_core(
+        demand, exposure, fleet_demand, labels, scale=1, empty_name="no_demand"
     )
-    momentum = None
-    if len(demand) >= 6:
-        recent = rate_over(list(range(len(demand) - 3, len(demand))))
-        prior = rate_over(list(range(len(demand) - 6, len(demand) - 3)))
-        momentum = exact_change_percent(recent, prior)
-    volatility, coefficient = _volatility(rates)
-    peak, trough = _peak_trough(rates, list(range(len(rates))) if total > 0 else [])
-    active_streak, silent_streak = activity_streaks(demand)
+    total = core.pop("total")
+    slope_rate = core.pop("slope_rate")
     return {
         "demand_seconds": total,
         days_key: exact_rounded(Fraction(total, 86400), "0.0001"),
-        "mean_rate": exact_rounded(mean_rate, "0.0001"),
-        "slope_rate_per_month": exact_rounded(fitted, "0.0001"),
-        "intercept_rate": exact_rounded(intercept, "0.0001"),
-        "slope_percent_of_mean": exact_rounded(fitted * 100 / mean_rate) if mean_rate > 0 else None,
-        "direction": series_direction(
-            fitted, mean_rate, len(demand), total, empty_name="no_demand"
-        ),
-        "active_months": sum(1 for seconds in demand if seconds > 0),
-        "longest_active_streak": active_streak,
-        "longest_silent_streak": silent_streak,
-        "first_half_rate": exact_rounded(first_rate, "0.0001") if half else None,
-        "second_half_rate": exact_rounded(second_rate, "0.0001") if half else None,
-        "half_rate_change_percent": exact_change_percent(second_rate, first_rate) if half else None,
-        "first_half_share_percent": exact_rounded(first_share) if first_share is not None else None,
-        "second_half_share_percent": (
-            exact_rounded(second_share) if second_share is not None else None
-        ),
-        "share_shift_points": exact_rounded(share_shift) if share_shift is not None else None,
-        "recent_momentum_percent": momentum,
-        "volatility_rate": round(volatility, 4),
-        "coefficient_of_variation_percent": coefficient,
-        "peak_month": labels[peak] if peak is not None else None,
-        "peak_rate": exact_rounded(rates[peak], "0.0001") if peak is not None else None,
-        "trough_month": labels[trough] if trough is not None else None,
-        "trough_rate": exact_rounded(rates[trough], "0.0001") if trough is not None else None,
-        "_exact_slope_share": fitted / mean_rate if mean_rate > 0 else None,
-        "_exact_share_shift": share_shift,
+        "mean_rate": core.pop("mean_rate"),
+        "slope_rate_per_month": slope_rate,
+        **core,
     }
 
 
@@ -1432,13 +1516,8 @@ def pooled_rate_trend_core(
     first_rate = pooled_rate(base, event, first)
     second_rate = pooled_rate(base, event, second)
 
-    def share_over(positions: list[int]) -> Fraction | None:
-        fleet = sum(fleet_event[position] for position in positions)
-        if not positions or fleet == 0:
-            return None
-        return Fraction(sum(event[position] for position in positions) * 100, fleet)
-
-    first_share, second_share = share_over(first), share_over(second)
+    first_share = pooled_rate(fleet_event, event, first)
+    second_share = pooled_rate(fleet_event, event, second)
     share_shift = (
         second_share - first_share if first_share is not None and second_share is not None else None
     )
@@ -1609,19 +1688,8 @@ def money_trend_core(
     peak = max(months, key=lambda month: int(month[value_key])) if active_months else None
     trough = min(months, key=lambda month: int(month[value_key])) if active_months else None
     if streak_mode == "trailing":
-
-        def trailing(rising: bool) -> int:
-            total = 0
-            for index in range(count - 1, 0, -1):
-                if (
-                    values[index] == values[index - 1]
-                    or (values[index] > values[index - 1]) != rising
-                ):
-                    break
-                total += 1
-            return total
-
-        growth_streak, decline_streak = trailing(True), trailing(False)
+        growth_streak = trailing_streak(values, True)
+        decline_streak = trailing_streak(values, False)
     else:
         growth = decline = growth_streak = decline_streak = 0
         for earlier, later in pairwise(values):
@@ -1737,17 +1805,12 @@ def money_walk(
     change_percent: Callable[[int, int], float | None],
 ) -> None:
     """Cumulative money and month-on-month change, in place."""
-    cumulative = 0
-    previous: int | None = None
-    for month in months:
-        value = int(month[value_key])
-        cumulative += value
-        month[cumulative_key] = cumulative
-        month["change_cents"] = None if previous is None else value - previous
-        month["change_percent"] = (
-            None if previous is None else change_percent(value - previous, previous)
-        )
-        previous = value
+    cumulative_change_walk(
+        months,
+        value_key=value_key,
+        cumulative_key=cumulative_key,
+        change_percent_fn=change_percent,
+    )
 
 
 def money_trend_fn(
@@ -1799,25 +1862,13 @@ def scoped_month_segments(
     start: datetime, end: datetime, *, include_seconds: bool
 ) -> list[dict[str, Any]]:
     """UTC month segments intersecting the half-open window."""
-    segments: list[dict[str, Any]] = []
-    cursor = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    while cursor < end:
-        following = (
-            cursor.replace(year=cursor.year + 1, month=1)
-            if cursor.month == 12
-            else cursor.replace(month=cursor.month + 1)
-        )
-        segment: dict[str, Any] = dict(
-            month=cursor.strftime("%Y-%m"),
-            month_start=format_instant(max(cursor, start)),
-            month_end=format_instant(min(following, end)),
-            complete=cursor >= start and following <= end,
-        )
-        if include_seconds:
-            segment["seconds"] = int((min(following, end) - max(cursor, start)).total_seconds())
-        segments.append(segment)
-        cursor = following
-    return segments
+    return month_segments(
+        start,
+        end,
+        keys=("month_start", "month_end"),
+        include_seconds=include_seconds,
+        whole_month=True,
+    )
 
 
 class ChargeShareAccumulator:
@@ -2116,25 +2167,41 @@ def _grouped_reservation_lines(
     return grouped
 
 
+def _window_reservation_lines(
+    store: Store,
+    window: str,
+    params: tuple[Any, ...],
+    fields: tuple[str, ...],
+) -> dict[int, list[tuple[Any, ...]]]:
+    """Reservation lines for reservations picked by one window query.
+
+    ``window`` is the fixed subquery naming the reservations whose
+    rentals were charged, settled or returned in the window; the
+    line selection, joins and split order are shared.
+    """
+    # window is one of the three fixed subqueries below.
+    query = f"""
+        SELECT rl.reservation_id, rl.asset_id, a.depot_id,
+               d.code AS depot_code, c.code AS category_code
+        FROM reservation_lines rl
+        JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
+        JOIN categories c ON c.id = a.category_id
+        WHERE rl.reservation_id IN ({window})
+        ORDER BY rl.reservation_id, d.code, a.code
+        """  # noqa: S608
+    return _grouped_reservation_lines(store.fetch_all(query, params), fields)
+
+
 def charge_reservation_lines(
     store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
 ) -> dict[int, list[tuple[Any, ...]]]:
     """Reservation lines for rentals charged in the window, grouped."""
-    return _grouped_reservation_lines(
-        store.fetch_all(
-            """
-            SELECT rl.reservation_id, rl.asset_id, a.depot_id,
-                   d.code AS depot_code, c.code AS category_code
-            FROM reservation_lines rl
-            JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
-            JOIN categories c ON c.id = a.category_id
-            WHERE rl.reservation_id IN (SELECT rt.reservation_id FROM charges ch
-                JOIN rentals rt ON rt.id = ch.rental_id
-                WHERE ch.created_at >= ? AND ch.created_at < ?)
-            ORDER BY rl.reservation_id, d.code, a.code
-            """,
-            (start_text, end_text),
-        ),
+    return _window_reservation_lines(
+        store,
+        "SELECT rt.reservation_id FROM charges ch "
+        "JOIN rentals rt ON rt.id = ch.rental_id "
+        "WHERE ch.created_at >= ? AND ch.created_at < ?",
+        (start_text, end_text),
         fields,
     )
 
@@ -2143,21 +2210,12 @@ def settlement_reservation_lines(
     store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
 ) -> dict[int, list[tuple[Any, ...]]]:
     """Reservation lines for rentals settled in the window, grouped."""
-    return _grouped_reservation_lines(
-        store.fetch_all(
-            """
-            SELECT rl.reservation_id, rl.asset_id, a.depot_id,
-                   d.code AS depot_code, c.code AS category_code
-            FROM reservation_lines rl
-            JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
-            JOIN categories c ON c.id = a.category_id
-            WHERE rl.reservation_id IN (SELECT rt.reservation_id FROM payments p
-                JOIN rentals rt ON rt.id = p.rental_id
-                WHERE p.created_at >= ? AND p.created_at < ?)
-            ORDER BY rl.reservation_id, d.code, a.code
-            """,
-            (start_text, end_text),
-        ),
+    return _window_reservation_lines(
+        store,
+        "SELECT rt.reservation_id FROM payments p "
+        "JOIN rentals rt ON rt.id = p.rental_id "
+        "WHERE p.created_at >= ? AND p.created_at < ?",
+        (start_text, end_text),
         fields,
     )
 
@@ -2237,20 +2295,25 @@ def returned_reservation_lines(
     store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
 ) -> dict[int, list[tuple[Any, ...]]]:
     """Reservation lines for rentals returned in the window, grouped."""
-    return _grouped_reservation_lines(
-        store.fetch_all(
-            """
-            SELECT rl.reservation_id, rl.asset_id, a.depot_id,
-                   d.code AS depot_code, c.code AS category_code
-            FROM reservation_lines rl
-            JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
-            JOIN categories c ON c.id = a.category_id
-            WHERE rl.reservation_id IN (SELECT reservation_id FROM rentals
-                WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?)
-            ORDER BY rl.reservation_id, d.code, a.code
-            """,
-            (start_text, end_text),
-        ),
+    return _window_reservation_lines(
+        store,
+        "SELECT reservation_id FROM rentals "
+        "WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?",
+        (start_text, end_text),
+        fields,
+    )
+
+
+def invoice_reservation_lines(
+    store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
+) -> dict[int, list[tuple[Any, ...]]]:
+    """Reservation lines for rentals invoiced or corrected in the window."""
+    from kitward.asset_invoice_trend_cohort import INVOICE_RESERVATIONS_SQL
+
+    return _window_reservation_lines(
+        store,
+        INVOICE_RESERVATIONS_SQL,
+        (start_text, end_text) * 3,
         fields,
     )
 
@@ -2346,8 +2409,10 @@ def cohort_blank_fn(
     def keys_of(keys: str | Iterable[str]) -> tuple[str, ...]:
         return tuple(keys.split()) if isinstance(keys, str) else tuple(keys)
 
-    bound = tuple(
-        (part[0], keys_of(part[1])) if len(part) == 2 else (part[0], part[1], keys_of(part[2]))
+    bound: tuple[tuple[str, str | None, tuple[str, ...]], ...] = tuple(
+        (part[0], None, keys_of(part[1]))
+        if len(part) == 2
+        else (part[0], part[1], keys_of(part[2]))
         for part in parts
     )
 
@@ -2362,10 +2427,10 @@ def cohort_blank_fn(
         month: dict[str, Any] = {}
         for part in bound:
             if part[0] == "counts":
-                month[str(part[1])] = dict.fromkeys(part[2], 0)  # type: ignore[arg-type]
+                month[str(part[1])] = dict.fromkeys(part[2], 0)
             else:
                 make = fresh[part[0]]
-                month.update({key: make() for key in part[1]})  # type: ignore[union-attr]
+                month.update({key: make() for key in part[2]})
         return month
 
     return blank
@@ -2415,6 +2480,161 @@ def money_reasons(
     """
     head = money_head(entry, *head_names, empty_check=empty_check, active=active)
     return [name for applies, name in (*head, *extra) if applies]
+
+
+def _month_total(months: list[dict[str, Any]], key: str) -> int:
+    return sum(int(month[key]) for month in months)
+
+
+def _union_len(months: list[dict[str, Any]], key: str) -> int:
+    return len(set().union(*(month[key] for month in months)))
+
+
+def late_entry_fields(
+    months: list[dict[str, Any]],
+    trend: dict[str, Any],
+    attributed_late: int,
+    still_out: dict[str, Any],
+    *,
+    lines_first: bool,
+    with_assets: bool,
+) -> dict[str, Any]:
+    """The shared late figures of one category/depot entry, in order."""
+    late = int(trend["late"])
+    expected = _month_total(months, "expected_cents")
+    charged = _month_total(months, "charged_cents")
+    fields: dict[str, Any] = {}
+    if lines_first:
+        fields["lines"] = _month_total(months, "lines")
+    fields.update(
+        within_grace=_month_total(months, "within_grace"),
+        early=_month_total(months, "early"),
+        on_time=_month_total(months, "on_time"),
+        share_of_late_percent=percent(late, attributed_late),
+        late_days=_month_total(months, "late_days"),
+        late_seconds=_month_total(months, "late_seconds"),
+        average_late_days=(
+            rounded_places(Fraction(_month_total(months, "late_days"), late)) if late else None
+        ),
+        max_late_days=max(int(month["max_late_days"]) for month in months),
+        expected_cents=expected,
+        charged_cents=charged,
+        variance_cents=charged - expected,
+        customers=_union_len(months, "customers"),
+    )
+    if with_assets:
+        fields["assets"] = _union_len(months, "assets")
+        fields["lines"] = _month_total(months, "lines")
+    fields.update(still_out)
+    fields.update(trend)
+    return fields
+
+
+def late_entry_months(
+    months: list[dict[str, Any]],
+    labels: Sequence[str],
+    *,
+    lines_in_head: bool,
+    with_assets: bool,
+) -> list[dict[str, Any]]:
+    """The shared per-month late rows of one category/depot entry."""
+    head = (
+        ("returns", "lines", "late", "within_grace", "early", "on_time")
+        if lines_in_head
+        else (
+            "returns",
+            "late",
+            "within_grace",
+            "early",
+            "on_time",
+        )
+    )
+    rows: list[dict[str, Any]] = []
+    for pos, label in enumerate(labels):
+        month = months[pos]
+        row: dict[str, Any] = {"label": label, **month_ints(month, head)}
+        row["late_rate_percent"] = percent(int(month["late"]), int(month["returns"]))
+        row.update(
+            month_ints(
+                month,
+                ("late_days", "late_seconds", "max_late_days", "expected_cents", "charged_cents"),
+            )
+        )
+        row["customers"] = len(month["customers"])
+        if with_assets:
+            row["assets"] = len(month["assets"])
+            row["lines"] = int(month["lines"])
+        rows.append(row)
+    return rows
+
+
+def damage_entry_fields(
+    months: list[dict[str, Any]],
+    trend: dict[str, Any],
+    attributed_damaged: int,
+    attributed_net: int,
+    open_damage: Mapping[str, Any],
+    average_net_per_damaged: float | None,
+    *,
+    lines_first: bool,
+    with_assets: bool,
+) -> dict[str, Any]:
+    """The shared damage figures of one category/depot entry, in order."""
+    damaged = int(trend["damaged"])
+    net = _month_total(months, "net_cents")
+    fields: dict[str, Any] = {}
+    if lines_first:
+        fields["lines"] = _month_total(months, "lines")
+    fields.update(
+        charges=_month_total(months, "charges"),
+        share_of_damaged_percent=percent(damaged, attributed_damaged),
+        share_of_net_percent=percent(net, attributed_net) if attributed_net > 0 else None,
+        gross_cents=_month_total(months, "gross_cents"),
+        credits_cents=_month_total(months, "credits_cents"),
+        net_cents=net,
+        average_net_per_damaged_cents=average_net_per_damaged,
+        average_net_per_return_cents=(
+            rounded_places(Fraction(net, int(trend["returns"]))) if trend["returns"] else None
+        ),
+        max_net_cents=max(int(month["max_net_cents"]) for month in months),
+        severe=_month_total(months, "severe"),
+        customers=_union_len(months, "customers"),
+    )
+    if with_assets:
+        fields["assets"] = _union_len(months, "assets")
+        fields["lines"] = _month_total(months, "lines")
+    fields.update(open_damage)
+    fields.update(trend)
+    return fields
+
+
+def damage_entry_months(
+    months: list[dict[str, Any]],
+    labels: Sequence[str],
+    *,
+    lines_in_head: bool,
+    with_assets: bool,
+) -> list[dict[str, Any]]:
+    """The shared per-month damage rows of one category/depot entry."""
+    head = ("returns", "lines", "damaged") if lines_in_head else ("returns", "damaged")
+    rows: list[dict[str, Any]] = []
+    for pos, label in enumerate(labels):
+        month = months[pos]
+        row: dict[str, Any] = {"label": label, **month_ints(month, head)}
+        row["clean"] = int(month["returns"]) - int(month["damaged"])
+        row["damage_rate_percent"] = percent(int(month["damaged"]), int(month["returns"]))
+        row.update(
+            month_ints(
+                month,
+                ("charges", "gross_cents", "credits_cents", "net_cents", "max_net_cents", "severe"),
+            )
+        )
+        row["customers"] = len(month["customers"])
+        if with_assets:
+            row["assets"] = len(month["assets"])
+            row["lines"] = int(month["lines"])
+        rows.append(row)
+    return rows
 
 
 def scoped_money_reasons_fn(
@@ -2481,7 +2701,9 @@ def rate_reason_tail(entry: Mapping[str, Any], months_key: str) -> tuple[tuple[b
     )
 
 
-def cancellation_reason_flags(entry: Mapping[str, Any], extra_check: tuple[bool, str]) -> list[str]:
+def cancellation_reason_flags(
+    entry: Mapping[str, Any], extra_check: tuple[bool, str] | None = None
+) -> list[str]:
     """Shared cancellation flags; the caller adds its own last check."""
     direction = str(entry["direction"])
     if direction == "no_bookings":
@@ -2496,7 +2718,7 @@ def cancellation_reason_flags(entry: Mapping[str, Any], extra_check: tuple[bool,
         (known > 0 and int(entry["short_notice"]) * 2 > known, "short_notice"),
         (int(entry["unknown_notice"]) > 0, "unknown_notice"),
         (int(entry["draft"]) > 0 and int(entry["lost"]) == 0, "drafts_only"),
-        extra_check,
+        *((extra_check,) if extra_check is not None else ()),
     )
     return [name for applies, name in checks if applies]
 
@@ -2514,14 +2736,12 @@ def single_entry(
     ``extra_keys`` names report-level settings (a modelled tax rate,
     say) carried between the window and the entry, in report order.
     """
-    return dict(
-        starts_at=report["starts_at"],
-        ends_at=report["ends_at"],
-        **{key: report[key] for key in extra_keys},
-        **{entry_key: entry if entry is not None else report[entries_key][0]},
-        fleet_months=report["fleet_months"],
-        totals=report["totals"],
-    )
+    result: dict[str, Any] = {"starts_at": report["starts_at"], "ends_at": report["ends_at"]}
+    result.update({key: report[key] for key in extra_keys})
+    result[entry_key] = entry if entry is not None else report[entries_key][0]
+    result["fleet_months"] = report["fleet_months"]
+    result["totals"] = report["totals"]
+    return result
 
 
 def pick_entry(
@@ -2534,7 +2754,8 @@ def pick_entry(
     error_code: str,
 ) -> Entry:
     """The entry for ``code`` at its fleet rank, or NotFoundError."""
-    for entry in report[entries_key]:
+    entries: Sequence[Entry] = report[entries_key]
+    for entry in entries:
         if entry[code_key] == code:
             return entry
     raise NotFoundError(message, code=error_code)
@@ -2607,7 +2828,7 @@ def scoped_rate_single_fn(
     pick: bool = False,
     exists: bool = False,
     raw: bool = False,
-):
+) -> Callable[..., Entry]:
     """Bind a rate report's one-entry reader, keeping its fleet rank.
 
     Options pass through to the report; a reader that does not pick
@@ -2776,7 +2997,12 @@ def scoped_money_rows(
     )
 
 
-def scoped_rows_fn(scope: str, message: str, period_fields=None, **options):
+def scoped_rows_fn(
+    scope: str,
+    message: str,
+    period_fields: Sequence[str] | None = None,
+    **options: Any,
+) -> Callable[[Mapping[str, Any]], list[dict[str, Any]]]:
     """Bind a scoped report's rows reader once, refusal wording kept."""
 
     def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2785,7 +3011,9 @@ def scoped_rows_fn(scope: str, message: str, period_fields=None, **options):
     return rows
 
 
-def scoped_money_rows_fn(scope: str, marker_key: str, source: str, entries_key: str | None = None):
+def scoped_money_rows_fn(
+    scope: str, marker_key: str, source: str, entries_key: str | None = None
+) -> Callable[[Mapping[str, Any]], list[dict[str, Any]]]:
     """Bind a money report's rows reader once, keys derived from scope."""
 
     def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2834,3 +3062,273 @@ def peak_trough_months(
         max(months, key=lambda month: int(month[value_key])),
         min(months, key=lambda month: int(month[value_key])),
     )
+
+
+REVENUE_GROUP = {
+    "rental": "core_cents",
+    "delivery": "core_cents",
+    "late": "friction_cents",
+    "damage": "friction_cents",
+    "cleaning": "friction_cents",
+    "other": "other_cents",
+}
+REVENUE_SUM_KEYS = (
+    "gross_revenue_cents",
+    "credits_cents",
+    "net_cents",
+    "core_cents",
+    "friction_cents",
+    "other_cents",
+)
+
+
+def revenue_allocations(
+    store: Store, start_text: str, end_text: str, lines_query: str, code_key: str
+) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Per-code and fleet monthly revenue aggregates.
+
+    Two set-based queries, then the house split in memory: each
+    charge splits evenly across its rental's reservation lines,
+    truncating toward zero with the sign-carrying remainder on the
+    first line in the query's order; a rental with no lines lands
+    on the ``unattributed`` row. Positive shares are gross, negative
+    shares credits; kinds group into core, friction and other beside
+    the per-kind figures. Counts are distinct charge and rental ids
+    allocated that month, a zero share still touched; fleet counts
+    distinct overall. ``lines_query`` names the code each line
+    belongs to as ``code_key``, ordered remainder-first.
+    """
+    from kitward.asset_report_support import CHARGE_KINDS, UNATTRIBUTED
+    from kitward.trend_support import split_share
+
+    charges = store.fetch_all(
+        "SELECT c.id AS charge_id, c.rental_id AS rental_id, "
+        "rt.reservation_id AS reservation_id, c.kind AS kind, "
+        "c.amount_cents AS amount_cents, c.created_at AS created_at "
+        "FROM charges c JOIN rentals rt ON rt.id = c.rental_id "
+        "WHERE c.created_at >= ? AND c.created_at < ? ORDER BY c.created_at, c.id",
+        (start_text, end_text),
+    )
+    lines_by_reservation: dict[int, list[str]] = {}
+    if charges:
+        for row in store.fetch_all(lines_query, (start_text, end_text)):
+            lines_by_reservation.setdefault(int(row["reservation_id"]), []).append(
+                str(row[code_key])
+            )
+
+    def blank() -> dict[str, Any]:
+        return {
+            **dict.fromkeys(REVENUE_SUM_KEYS, 0),
+            **{f"{kind}_cents": 0 for kind in CHARGE_KINDS},
+            "charge_ids": set(),
+            "rental_ids": set(),
+        }
+
+    def add(bucket: dict[str, Any], kind: str, cents: int, charge_id: int, rental_id: int) -> None:
+        if cents > 0:
+            bucket["gross_revenue_cents"] += cents
+        elif cents < 0:
+            bucket["credits_cents"] += -cents
+        bucket["net_cents"] += cents
+        bucket[REVENUE_GROUP[kind]] += cents
+        if kind != "other":  # its group key already is ``other_cents``
+            bucket[f"{kind}_cents"] += cents
+        bucket["charge_ids"].add(charge_id)
+        bucket["rental_ids"].add(rental_id)
+
+    monthly: dict[tuple[str, str], dict[str, Any]] = {}
+    fleet: dict[str, dict[str, Any]] = {}
+    for charge in charges:
+        charge_id, rental_id = int(charge["charge_id"]), int(charge["rental_id"])
+        amount, kind = int(charge["amount_cents"]), str(charge["kind"])
+        month = str(charge["created_at"])[:7]
+        add(fleet.setdefault(month, blank()), kind, amount, charge_id, rental_id)
+        lines = lines_by_reservation.get(int(charge["reservation_id"]), [])
+        if lines:
+            share, remainder = split_share(amount, len(lines))
+            shares = [
+                (code, share + (remainder if index == 0 else 0)) for index, code in enumerate(lines)
+            ]
+        else:
+            shares = [(UNATTRIBUTED, amount)]
+        for code, cents in shares:
+            add(monthly.setdefault((code, month), blank()), kind, cents, charge_id, rental_id)
+    return monthly, fleet
+
+
+def category_lines_by_rental(
+    store: Store,
+    *,
+    returned: bool,
+    params: tuple[str, ...],
+    extra_column: str = "",
+    still_out_where: str,
+) -> dict[int, list[dict[str, Any]]]:
+    """Reservation lines for the returned cohort or the still-out list.
+
+    One loader for the category trend reports: each binds its own
+    extra line column and still-out condition, and lines land grouped
+    by reservation in depot-then-asset order, the house split order.
+    """
+    if returned:
+        where = (
+            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "
+            "WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?)"
+        )
+    else:
+        where = (
+            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "  # noqa: S608
+            f"WHERE status = 'out' AND {still_out_where})"
+        )
+    lines = store.fetch_all(
+        "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
+        "categories.code AS category_code, depots.code AS depot_code" + extra_column + " "
+        "FROM reservation_lines AS lines "
+        "JOIN assets ON assets.id = lines.asset_id "
+        "JOIN categories ON categories.id = assets.category_id "
+        "JOIN depots ON depots.id = assets.depot_id " + where,
+        params,
+    )
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for line in lines:
+        grouped.setdefault(int(line["reservation_id"]), []).append(line)
+    for group in grouped.values():
+        group.sort(key=lambda line: (str(line["depot_code"]), str(line["asset_code"])))
+    return grouped
+
+
+def profit_trend(
+    months: list[dict[str, Any]],
+    *,
+    value_key: str,
+    stem: str,
+    active: Callable[[Mapping[str, Any]], bool],
+    sign_counts: bool = False,
+    streaks: bool = False,
+) -> dict[str, Any]:
+    """Slope, direction, momentum and volatility for one profit series."""
+    values = [int(month[value_key]) for month in months]
+    count = len(values)
+    active_months = [month for month in months if active(month)]
+    mean = Fraction(sum(values), count)
+    _mean, _mean_absolute, slope, intercept, direction = money_series_fit(
+        values, len(active_months), up_label="improving"
+    )
+    half = count // 2
+    first_half, second_half = sum(values[:half]), sum(values[half:])
+    momentum = second_half - first_half if half else None
+    variance = sum((Fraction(value) - mean) ** 2 for value in values) / count
+    volatility = round(math.sqrt(float(variance)), 2)
+    coefficient = round(volatility * 100 / float(mean), 2) if mean > 0 else None
+    peak, trough = peak_trough_months(months, active_months, value_key)
+    reading: dict[str, Any] = {
+        "active_month_count": len(active_months),
+        "first_active_month": active_months[0]["month"] if active_months else None,
+        "last_active_month": active_months[-1]["month"] if active_months else None,
+    }
+    if sign_counts:
+        reading["profitable_month_count"] = sum(1 for value in values if value > 0)
+        reading["loss_month_count"] = sum(1 for value in values if value < 0)
+    reading.update(
+        {
+            f"mean_monthly_{stem}_cents": rounded(mean),
+            "slope_cents_per_month": None if slope is None else rounded(slope),
+            "intercept_cents": None if intercept is None else rounded(intercept),
+            "direction": direction,
+            "first_half_month_count": half,
+            "second_half_month_count": count - half,
+            f"first_half_{stem}_cents": first_half if half else None,
+            f"second_half_{stem}_cents": second_half,
+            "momentum_cents": momentum,
+            "momentum_percent": None if momentum is None else change_percent(momentum, first_half),
+            "volatility_cents": volatility,
+            "coefficient_of_variation_percent": coefficient,
+            "peak_month": None if peak is None else peak["month"],
+            f"peak_{stem}_cents": None if peak is None else int(peak[value_key]),
+            "trough_month": None if trough is None else trough["month"],
+            f"trough_{stem}_cents": None if trough is None else int(trough[value_key]),
+        }
+    )
+    if streaks:
+        growth = decline = 0
+        for index in range(count - 1, 0, -1):
+            if values[index] > values[index - 1]:
+                growth += 1
+            else:
+                break
+        for index in range(count - 1, 0, -1):
+            if values[index] < values[index - 1]:
+                decline += 1
+            else:
+                break
+        reading["growth_streak_months"] = growth
+        reading["decline_streak_months"] = decline
+    return reading
+
+
+def closing_trend(
+    months: list[dict[str, Any]], active_key: str, *, owed_counts: bool = False
+) -> dict[str, Any]:
+    """Slope and direction of month-end closing figures."""
+    closings = [int(month["closing_cents"]) for month in months]
+    count = len(closings)
+    active = [month for month in months if month[active_key]]
+    mean, _mean_absolute, slope, intercept, direction = money_series_fit(closings, len(active))
+    half = count // 2
+    first = Fraction(sum(closings[:half]), half) if half else None
+    second = Fraction(sum(closings[half:]), count - half)
+    momentum = None if first is None else second - first
+    peak, trough = peak_trough_months(months, active, "closing_cents")
+    reading = dict(
+        active_month_count=len(active),
+        direction=direction,
+        mean_monthly_closing_cents=rounded(mean),
+        slope_cents_per_month=None if slope is None else rounded(slope),
+        intercept_cents=None if intercept is None else rounded(intercept),
+        first_half_average_closing_cents=None if first is None else rounded(first),
+        second_half_average_closing_cents=rounded(second),
+        momentum_cents=None if momentum is None else rounded(momentum),
+        momentum_percent=rounded(momentum * 100 / abs(first))
+        if momentum is not None and first
+        else None,
+        peak_month=None if peak is None else peak["month"],
+        peak_closing_cents=None if peak is None else int(peak["closing_cents"]),
+        trough_month=None if trough is None else trough["month"],
+        trough_closing_cents=None if trough is None else int(trough["closing_cents"]),
+    )
+    if owed_counts:
+        reading["months_owed_count"] = sum(1 for value in closings if value > 0)
+        reading["months_in_credit_count"] = sum(1 for value in closings if value < 0)
+    return reading
+
+
+def deposit_reasons(entry: Mapping[str, Any], *extra: tuple[bool, str]) -> list[str]:
+    """Deterministic custody flags; ``extra`` rides after the shared checks."""
+    taken, refunded = int(entry["taken_cents"]), int(entry["refunded_cents"])
+    active = bool(entry["deposit_count"] or entry["refund_count"])
+    return money_reasons(
+        entry,
+        ("custody_growing", "custody_shrinking", None, "no_deposits"),
+        (refunded > taken and refunded > 0, "refunds_exceed_taken"),
+        (taken > 0 and refunded * 2 > taken, "refund_heavy"),
+        (taken > 0 and not refunded, "zero_refunds"),
+        *extra,
+        empty_check=(not active, "no_deposits"),
+        active=active,
+    )
+
+
+def filled_month(
+    blank: Callable[[Mapping[str, Any]], dict[str, Any]],
+    sum_keys: Sequence[str],
+    segment: Mapping[str, Any],
+    bucket: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """One month row: blank, then the bucket's sums and seen counts."""
+    month = blank(segment)
+    if bucket is not None:
+        for key in sum_keys:
+            month[key] = int(bucket[key])
+        month["charge_count"] = len(bucket["charge_ids"])
+        month["rental_count"] = len(bucket["rental_ids"])
+    return month

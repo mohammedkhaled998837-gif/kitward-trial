@@ -9,13 +9,11 @@ import random
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from functools import partial
-from pathlib import Path
 from typing import Any
-
-import pytest
 
 from conftest import (
     BrokenTz,
+    Capsys,
     OffsetlessTz,
     WideTz,
     at,
@@ -25,8 +23,9 @@ from conftest import (
     raises_code,
     run_cli_json,
     seed_cli,
-    seed_fleet,
+    seeded_fleet_store,
 )
+from conftest import stamp_utc as stamp
 from kitward import meter_log
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.fuel_tracking import MAX_PURCHASE_MILLILITRES as MAX_ML
@@ -35,7 +34,6 @@ from kitward.fuel_tracking import list_purchases as listing_of
 from kitward.fuel_tracking import record_purchase as buy
 from kitward.store import Store
 
-UTC = timezone.utc
 START, END = at(), at(days=10)
 MAX_CENTS, DAY = 10**14, timedelta(days=1)
 ROW_KEYS = (
@@ -45,10 +43,6 @@ ROW_KEYS = (
     "purchase_cost_cents average_cost_per_litre_cents estimated_consumption_cost_cents "
     "cost_per_meter_hour_cents"
 ).split()
-
-
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def rounded(value: Fraction, places: int) -> float:
@@ -109,10 +103,7 @@ def expected_row(code, depot, readings, purchases, threshold):  # type: ignore[n
     return tuple(values), kinds
 
 
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+seeded = seeded_fleet_store
 
 
 def test_seeded_fleet_report_and_listing_match_the_model(seeded: Store, actor: str) -> None:
@@ -342,9 +333,8 @@ def test_validation_precedence_and_boundaries(seeded: Store, actor: str) -> None
     before = audit_count(seeded)
 
     def refuse(code: str, call: Any, error: type[Exception] = ValidationError) -> None:
-        with raises_code(error, code) as caught:
+        with raises_code(error, code, short=True):
             call()
-        assert len(str(caught.value)) < 300
 
     # Order: actor, volume, cost, instant, supplier, note, asset, status.
     cases = [
@@ -473,8 +463,7 @@ def test_current_register_and_retirement_law(seeded: Store, actor: str) -> None:
     assert audit_count(seeded) == before
 
 
-def test_cli_fuel_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_fuel_law(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     run, ok = partial(run_cli_json, db, capsys), partial(cli_ok, db, capsys)
     window = ("--from", "2026-02-02T09:00:00Z", "--to", "2026-02-12T09:00:00Z")

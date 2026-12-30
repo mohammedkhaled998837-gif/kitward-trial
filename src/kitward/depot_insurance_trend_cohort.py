@@ -20,13 +20,12 @@ from kitward.scoped_trend_support import (
     segment_bounds,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortMoments as _CohortMoments
 
 
 def aggregates(
     store: Store,
-    start: datetime,
-    end: datetime,
-    segments: list[dict[str, Any]],
+    cohort: _CohortMoments,
     homes: dict[str, tuple[str, str]],
     category: str | None,
 ) -> dict[str, Any]:
@@ -36,6 +35,7 @@ def aggregates(
     and unreadable markers are judged exactly as everywhere else;
     the asset's current home decides the depot.
     """
+    start, end, segments = cohort
     bounds, by_month = segment_bounds(segments)
     monthly: dict[tuple[str, str], dict[str, Any]] = {}
     insurers_seen: dict[tuple[str, str], set[str]] = {}

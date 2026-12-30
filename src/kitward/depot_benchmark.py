@@ -29,40 +29,37 @@ decimals and never feeds back into a decision.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward import depot_performance
-from kitward.customer_acquisition_support import median as _median
 from kitward.depot_benchmark_entry import entry as _entry
 from kitward.depot_benchmark_scoring import _COMPONENT_MAX as _COMPONENT_MAX
 from kitward.depot_benchmark_scoring import _RELATIVE_CAP as _RELATIVE_CAP
 from kitward.depot_benchmark_scoring import _present as _present
 from kitward.depot_benchmark_scoring import _relative_points as _relative_points
-from kitward.depot_benchmark_scoring import _two_decimals as _two_decimals
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import TrendCall, depot_single_fn, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
-from kitward.validation import require_code
+from kitward.trend_support import median_fraction as _median
+from kitward.trend_support import rounded as _two_decimals
 
-Instant = datetime | str
 
-
-def depot_benchmark(
-    store: Store, starts_at: Instant, ends_at: Instant, *, limit: int | None = None
-) -> dict[str, Any]:
+@trend_report("limit")
+def depot_benchmark(call: TrendCall) -> dict[str, Any]:
     """Ranked depot benchmark for the half-open window. Read-only.
 
     ``limit`` caps the ranked list after ranking; benchmark and
     totals always cover every depot.
     """
-    checked_limit = _checked_limit(limit)
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    checked_limit = _checked_limit(call.limit)
     scorecard = depot_performance.depot_scorecard(store, starts_at, ends_at)
     rows = [row for row in scorecard["depots"] if row["depot_code"] != "unattributed"]
     unattributed = next(
-        (row for row in scorecard["depots"] if row["depot_code"] == "unattributed"),
-        None,
+        (row for row in scorecard["depots"] if row["depot_code"] == "unattributed"), None
     )
 
     asset_count = sum(int(row["asset_count"]) for row in rows)
@@ -194,19 +191,18 @@ def depot_benchmark_entry(
 
     Unknown codes are ``depot_not_found``, never a zero-filled row.
     """
-    code = require_code(depot_code, field="depot_code")
-    found = store.fetch_one("SELECT code FROM depots WHERE code = ?", (code,))
-    if found is None:
-        raise NotFoundError(f"no depot with code {code!r}", code="depot_not_found")
-    report = depot_benchmark(store, starts_at, ends_at)
-    entry = next(row for row in report["depots"] if row["depot_code"] == code)
-    return {
-        "starts_at": report["starts_at"],
-        "ends_at": report["ends_at"],
-        "window_seconds": report["window_seconds"],
-        "depot": entry,
-        "benchmark": report["benchmark"],
-    }
+    return depot_single_fn(
+        depot_benchmark,
+        "depots",
+        lambda report, entry: {
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "window_seconds": report["window_seconds"],
+            "depot": entry,
+            "benchmark": report["benchmark"],
+        },
+        registered=True,
+    )(store, depot_code, starts_at, ends_at)
 
 
 def benchmark_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:

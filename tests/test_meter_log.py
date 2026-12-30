@@ -3,22 +3,16 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import START, at, audit_actions, seed_fleet, stamp
+from conftest import START, at, audit_actions, raises_code, seed_fleet, seeded_fleet_store, stamp
 from kitward import meter_log
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
-
-
-@pytest.fixture()
-def seeded(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+seeded = seeded_fleet_store
 
 
 def set_meter(store: Store, code: str, meter_hours: int) -> None:
@@ -100,9 +94,8 @@ def test_unchanged_reading_logs_a_fuel_only_visit(seeded: Store, actor: str) -> 
 
 def test_reading_never_goes_backwards(seeded: Store, actor: str) -> None:
     set_meter(seeded, "GEN-1", 100)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "meter_backwards"):
         meter_log.record_reading(seeded, actor, "GEN-1", 99, at=at(days=1))
-    assert caught.value.code == "meter_backwards"
     assert meter_log.list_readings(seeded, "GEN-1") == []
     assert asset_meter(seeded, "GEN-1") == 100
 
@@ -110,9 +103,8 @@ def test_reading_never_goes_backwards(seeded: Store, actor: str) -> None:
 def test_reading_respects_latest_logged_reading_over_asset_meter(seeded: Store, actor: str) -> None:
     meter_log.record_reading(seeded, actor, "GEN-1", 50, at=at(days=1))
     set_meter(seeded, "GEN-1", 40)  # asset figure knocked down out of band
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "meter_backwards"):
         meter_log.record_reading(seeded, actor, "GEN-1", 45, at=at(days=2))
-    assert caught.value.code == "meter_backwards"
     row = meter_log.record_reading(seeded, actor, "GEN-1", 55, at=at(days=2))
     assert row["previous_meter_hours"] == 50
     assert row["delta_hours"] == 5
@@ -128,9 +120,8 @@ def test_external_meter_advance_becomes_the_starting_point(seeded: Store, actor:
 
 def test_backdated_reading_is_refused(seeded: Store, actor: str) -> None:
     meter_log.record_reading(seeded, actor, "GEN-1", 30, at=at(days=2))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "meter_reading_out_of_order"):
         meter_log.record_reading(seeded, actor, "GEN-1", 35, at=at(days=1))
-    assert caught.value.code == "meter_reading_out_of_order"
     same_instant = meter_log.record_reading(seeded, actor, "GEN-1", 35, at=at(days=2))
     assert same_instant["delta_hours"] == 5
 
@@ -138,17 +129,15 @@ def test_backdated_reading_is_refused(seeded: Store, actor: str) -> None:
 def test_retired_and_lost_assets_take_no_readings(seeded: Store, actor: str) -> None:
     for status in ("retired", "lost"):
         seeded.connection.execute("UPDATE assets SET status = ? WHERE code = 'GEN-1'", (status,))
-        with pytest.raises(StateError) as caught:
+        with raises_code(StateError, f"asset_{status}"):
             meter_log.record_reading(seeded, actor, "GEN-1", 10, at=at(days=1))
-        assert caught.value.code == f"asset_{status}"
     seeded.connection.execute("UPDATE assets SET status = 'maintenance' WHERE code = 'GEN-1'")
     assert meter_log.record_reading(seeded, actor, "GEN-1", 10, at=at(days=1))["delta_hours"] == 10
 
 
 def test_record_reading_refusals(seeded: Store, actor: str) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         meter_log.record_reading(seeded, actor, "NOPE-1", 10, at=at(days=1))
-    assert caught.value.code == "asset_not_found"
     bad_calls = [
         {"meter_hours": -1},
         {"meter_hours": True},
@@ -202,9 +191,8 @@ def test_list_readings_filters_window_and_limit(seeded: Store, actor: str) -> No
     ]
     with pytest.raises(NotFoundError):
         meter_log.list_readings(seeded, "NOPE-1")
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_window"):
         meter_log.list_readings(seeded, "GEN-1", at(days=3), at(days=3))
-    assert caught.value.code == "bad_window"
     with pytest.raises(ValidationError):
         meter_log.list_readings(seeded, "GEN-1", limit=0)
 
@@ -323,11 +311,9 @@ def test_usage_anomalies_threshold_and_elapsed(seeded: Store, actor: str) -> Non
 def test_usage_report_refusals(seeded: Store, actor: str) -> None:
     with pytest.raises(NotFoundError):
         meter_log.usage_report(seeded, "NOPE-1", START, at(days=7))
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_window"):
         meter_log.usage_report(seeded, "GEN-1", at(days=7), START)
-    assert caught.value.code == "bad_window"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         meter_log.usage_report(seeded, "GEN-1", datetime(2026, 2, 2, 9, 0), at(days=7))
-    assert caught.value.code == "bad_time"
     with pytest.raises(ValidationError):
         meter_log.usage_report(seeded, "GEN-1", START, at(days=7), anomaly_threshold_hours=-1)

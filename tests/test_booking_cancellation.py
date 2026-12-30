@@ -7,65 +7,35 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
+    insert_categories,
     insert_customer,
-    insert_depot,
+    insert_depots,
     raises_code,
+    reservation_row,
+    unchanged,
 )
+from conftest import reservation_audit_row as _audit
 from kitward.booking_cancellation import (
     cancellation_report,
     cancellation_rows,
     customer_cancellations,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
 
 START = datetime(2026, 2, 1, tzinfo=timezone.utc)
 END = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
 
-def _reservation(
-    store: Store,
-    customer_id: int,
-    lines: list[int],
-    *,
-    created_at: str,
-    starts_at: str,
-    ends_at: str,
-    status: str,
-    quoted_cents: int,
-    deposit_cents: int = 0,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    for asset_id in lines:
-        store.connection.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, "
-            "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
-    return reservation_id
-
-
-def _audit(store: Store, action: str, reservation_id: int, detail: str, at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES ('tester', ?, 'reservation', ?, ?, ?)",
-        (action, reservation_id, detail, at),
-    )
+_reservation = reservation_row
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     drill = insert_asset(store, "DRILL-1", north, lift)
@@ -197,11 +167,7 @@ def test_totals_notice_and_value_are_exact(store: Store) -> None:
     report = cancellation_report(store, START, END)
     assert report["starts_at"] == "2026-02-01T00:00:00Z"
     assert report["ends_at"] == "2026-03-01T00:00:00Z"
-    assert report["filters"] == {
-        "customer_code": None,
-        "depot_code": None,
-        "category_code": None,
-    }
+    assert report["filters"] == {"customer_code": None, "depot_code": None, "category_code": None}
     totals = report["totals"]
     assert totals["reservation_count"] == 8
     assert totals["cancelled_count"] == 4
@@ -345,18 +311,10 @@ def test_customers_entries_limit_and_rows(store: Store) -> None:
     assert third["blocked"] is True
     assert third["cancelled_count"] == 0
     assert report["repeat_canceller_count"] == 2
-    assert [row["customer_code"] for row in report["repeat_cancellers"]] == [
-        "CUST-1",
-        "CUST-2",
-    ]
+    assert [row["customer_code"] for row in report["repeat_cancellers"]] == ["CUST-1", "CUST-2"]
 
     cancellations = report["cancellations"]
-    assert [row["notice_seconds"] for row in cancellations] == [
-        -21600,
-        43200,
-        1296000,
-        None,
-    ]
+    assert [row["notice_seconds"] for row in cancellations] == [-21600, 43200, 1296000, None]
     assert cancellations[1]["asset_codes"] == ["DRILL-1", "GEN-1"]
     assert cancellations[1]["depot_code"] == "NORTH"
     assert cancellations[1]["category_code"] == "LIFT"
@@ -364,11 +322,7 @@ def test_customers_entries_limit_and_rows(store: Store) -> None:
     assert cancellations[1]["age_at_cancellation_seconds"] == 734400
     assert cancellations[1]["confirmed_age_at_cancellation_seconds"] == 730800
     assert cancellations[3]["notice_bucket"] == "unknown_notice"
-    assert [row["notice_seconds"] for row in report["shortest_notice"]] == [
-        -21600,
-        43200,
-        1296000,
-    ]
+    assert [row["notice_seconds"] for row in report["shortest_notice"]] == [-21600, 43200, 1296000]
 
     limited = cancellation_report(store, START, END, limit=1)
     assert limited["cancellation_count"] == 1
@@ -382,10 +336,10 @@ def test_customers_entries_limit_and_rows(store: Store) -> None:
     assert rows[0]["released_asset_days"] == 5.0
     assert rows[0]["mean_notice_seconds"] == 10800.0
     assert rows[1]["median_notice_seconds"] == 1296000.0
-    with raises_code(ValidationError, "bad_report"):
-        cancellation_rows({"by_customer": [{"nope": 1}]})
-    with raises_code(ValidationError, "bad_report"):
-        cancellation_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: cancellation_rows({"by_customer": [{"nope": 1}]})),
+        ("bad_report", lambda: cancellation_rows({})),
+    )
 
 
 def test_filters_single_customer_and_offset(store: Store) -> None:
@@ -413,9 +367,8 @@ def test_filters_single_customer_and_offset(store: Store) -> None:
 
 def test_empty_read_only_and_validation(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    cancellation_report(store, START, END)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        cancellation_report(store, START, END)
 
     empty = cancellation_report(store, "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z")
     assert empty["totals"]["reservation_count"] == 0
@@ -426,20 +379,15 @@ def test_empty_read_only_and_validation(store: Store) -> None:
     assert empty["cancellations"] == []
     assert empty["truncated"] is False
 
-    with raises_code(ValidationError, "bad_window"):
-        cancellation_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        cancellation_report(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        cancellation_report(store, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        cancellation_report(store, "2026-02-01T00:00:00", END)
-    with raises_code(ValidationError, "bad_int"):
-        cancellation_report(store, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        cancellation_report(store, START, END, limit=True)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        cancellation_report(store, START, END, limit=10**5000)
+    assert_validation_refusals(
+        ("bad_window", lambda: cancellation_report(store, END, START)),
+        ("bad_window", lambda: cancellation_report(store, START, START)),
+        ("bad_time", lambda: cancellation_report(store, "2026-02-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: cancellation_report(store, "2026-02-01T00:00:00", END)),
+        ("bad_int", lambda: cancellation_report(store, START, END, limit=0)),
+        ("bad_int", lambda: cancellation_report(store, START, END, limit=True)),
+        ("bad_int", lambda: cancellation_report(store, START, END, limit=10**5000)),
+    )
     with raises_code(NotFoundError, "customer_not_found"):
         cancellation_report(store, START, END, customer_code="NOPE")
     with raises_code(NotFoundError, "depot_not_found"):

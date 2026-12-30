@@ -10,34 +10,28 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from kitward.seasonality_loading import reservation_window_rows
 from kitward.store import Store
-from kitward.timeparse import format_instant, parse_instant
+from kitward.timeparse import parse_instant
 from kitward.trend_support import aware_moment as moment  # noqa: F401
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import month_second_segments as month_segments
 
 
 def demand_by_category_month(
-    store: Store,
-    starts: datetime,
-    ends: datetime,
-    category: str | None,
-    depot: str | None,
+    store: Store, starts: datetime, ends: datetime, category: str | None, depot: str | None
 ) -> dict[str, dict[tuple[int, int], int]]:
     """Gross demand seconds per category per (year, month), clipped."""
-    rows = store.fetch_all(
-        "SELECT categories.code AS category_code, "
-        "reservations.starts_at AS starts_at, reservations.ends_at AS ends_at "
-        "FROM reservation_lines AS lines "
-        "JOIN reservations ON reservations.id = lines.reservation_id "
-        "JOIN assets ON assets.id = lines.asset_id "
-        "JOIN categories ON categories.id = assets.category_id "
-        "JOIN depots ON depots.id = assets.depot_id "
-        "WHERE reservations.status IN ('confirmed', 'fulfilled') "
-        "AND reservations.starts_at < ? AND reservations.ends_at > ? "
-        "AND (? IS NULL OR categories.code = ?) "
-        "AND (? IS NULL OR depots.code = ?)",
-        (format_instant(ends), format_instant(starts), category, category, depot, depot),
+    rows = reservation_window_rows(
+        store,
+        starts,
+        ends,
+        category,
+        depot,
+        select=(
+            "categories.code AS category_code, "
+            "reservations.starts_at AS starts_at, reservations.ends_at AS ends_at"
+        ),
     )
     demand: dict[str, dict[tuple[int, int], int]] = {}
     for row in rows:

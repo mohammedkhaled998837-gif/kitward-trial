@@ -71,8 +71,7 @@ def _checked_as_of(as_of: datetime | None) -> datetime:
     """
     if as_of is not None and (not isinstance(as_of, datetime) or as_of.tzinfo is None):
         raise ValidationError(
-            "as_of must be an aware datetime, for example 2026-04-01T00:00:00Z",
-            code="bad_time",
+            "as_of must be an aware datetime, for example 2026-04-01T00:00:00Z", code="bad_time"
         )
     return markers.stored_moment(as_of, field="as_of")
 
@@ -232,11 +231,7 @@ def book_value(
 
 
 def fleet_valuation(
-    store: Store,
-    method: str,
-    life_years: int,
-    salvage_percent: int,
-    as_of: datetime | None = None,
+    store: Store, method: str, life_years: int, salvage_percent: int, as_of: datetime | None = None
 ) -> dict[str, Any]:
     """Book value of the whole fleet as of an instant, under one policy.
 

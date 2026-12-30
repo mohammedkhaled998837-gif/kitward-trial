@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import random
 from datetime import date, datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from typing import Any
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -22,23 +22,20 @@ from conftest import (
     insert_payment,
     raises_code,
     run_cli_json,
+    unchanged,
 )
+from conftest import fraction_2dp as _two
+from conftest import stamp as _text
 from kitward.customer_retention import cohort_retention, retention_report, retention_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 SEC = timedelta(seconds=1)
 
-def _text(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def _dt(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
-def _two(value: Fraction) -> float:
-    return float((Decimal(value.numerator) / Decimal(value.denominator)).quantize(
-        Decimal("0.01"), ROUND_HALF_UP))
 
 def _percent(part: int, total: int) -> float | None:
     return None if total <= 0 else _two(Fraction(part * 100, total))
@@ -102,8 +99,7 @@ class World:
         return rental_id
 
 def _model(world: World, as_of: datetime, limit: int | None = None) -> dict[str, Any]:
-    completed = [r for r in world.rentals
-                 if r["returned"] is not None and r["returned"] <= as_of]
+    completed = [r for r in world.rentals if r["returned"] is not None and r["returned"] <= as_of]
     active: dict[str, set[int]] = {}
     cohort_of: dict[str, int] = {}
     for rental in sorted(completed, key=lambda r: (r["code"], r["out"])):
@@ -189,8 +185,7 @@ def _seed_sweep(store: Store) -> World:
                  [(30000, "2025-12-20T09:00:00Z")])
     world.rental("BETA", "2026-02-14T09:00:00Z", "2026-02-16T09:00:00Z",
                  [(-40000, "2026-02-20T09:00:00Z")])
-    world.rental("BETA", "2026-05-01T09:00:00Z", None,
-                 [(7777, "2026-05-01T09:00:00Z")])
+    world.rental("BETA", "2026-05-01T09:00:00Z", None, [(7777, "2026-05-01T09:00:00Z")])
     world.customer("GAMMA", "2026-01-01T00:00:00Z")
     world.rental("GAMMA", "2026-01-31T23:59:59Z", "2026-02-02T09:00:00Z",
                  [(1111, "2026-01-31T23:59:59Z")])
@@ -223,32 +218,31 @@ def _seed_sweep(store: Store) -> World:
 
 def test_seeded_sweep_exact_model(store: Store) -> None:
     world = _seed_sweep(store)
-    before = audit_count(store)
-    rng = random.Random(20260701)
-    base = _dt("2025-10-01T00:00:00Z")
-    counters = dict.fromkeys(("partial", "complete", "never", "excluded", "repeat",
-                              "negative", "truncated", "empty", "by_offset",
-                              "multi"), 0)
-    for _ in range(160):
-        as_of = base + timedelta(seconds=rng.randrange(0, 335 * 86400))
-        limit = rng.choice([None, None, 1, 2, 3, 1000])
-        expected = _model(world, as_of, limit)
-        assert retention_report(store, as_of=_text(as_of), limit=limit) == expected
-        cells = [c for row in expected["cohorts"] for c in row["cells"]]
-        counters["partial"] += any(not c["complete"] for c in cells)
-        counters["complete"] += any(c["complete"] for c in cells)
-        counters["never"] += expected["totals"]["never_rented_count"] > 0
-        counters["excluded"] += (
-            expected["totals"]["excluded_not_yet_registered_count"] > 0)
-        counters["repeat"] += expected["totals"]["repeat_customers"] > 0
-        counters["negative"] += any(c["spend_cents"] < 0 for c in cells)
-        counters["truncated"] += bool(
-            limit and expected["totals"]["cohort_count"] > limit)
-        counters["empty"] += not expected["cohorts"]
-        counters["by_offset"] += bool(expected["by_offset"])
-        counters["multi"] += any(row["cohort_size"] > 1 for row in expected["cohorts"])
-    assert all(value >= 3 for value in counters.values()), counters
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        rng = random.Random(20260701)
+        base = _dt("2025-10-01T00:00:00Z")
+        counters = dict.fromkeys(("partial", "complete", "never", "excluded", "repeat",
+                                  "negative", "truncated", "empty", "by_offset",
+                                  "multi"), 0)
+        for _ in range(160):
+            as_of = base + timedelta(seconds=rng.randrange(0, 335 * 86400))
+            limit = rng.choice([None, None, 1, 2, 3, 1000])
+            expected = _model(world, as_of, limit)
+            assert retention_report(store, as_of=_text(as_of), limit=limit) == expected
+            cells = [c for row in expected["cohorts"] for c in row["cells"]]
+            counters["partial"] += any(not c["complete"] for c in cells)
+            counters["complete"] += any(c["complete"] for c in cells)
+            counters["never"] += expected["totals"]["never_rented_count"] > 0
+            counters["excluded"] += (
+                expected["totals"]["excluded_not_yet_registered_count"] > 0)
+            counters["repeat"] += expected["totals"]["repeat_customers"] > 0
+            counters["negative"] += any(c["spend_cents"] < 0 for c in cells)
+            counters["truncated"] += bool(
+                limit and expected["totals"]["cohort_count"] > limit)
+            counters["empty"] += not expected["cohorts"]
+            counters["by_offset"] += bool(expected["by_offset"])
+            counters["multi"] += any(row["cohort_size"] > 1 for row in expected["cohorts"])
+        assert all(value >= 3 for value in counters.values()), counters
 
 def test_boundaries_ties_and_cohort_moves(store: Store) -> None:
     world = World(store)
@@ -315,48 +309,44 @@ def test_boundaries_ties_and_cohort_moves(store: Store) -> None:
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
     world = _seed_sweep(store)
-    before = audit_count(store)
-    # Limit is judged before the instant.
-    with raises_code(ValidationError, "bad_int") as caught:
-        retention_report(store, as_of="garbage", limit=0)
-    assert caught.value.exit_status == 2
-    for bad_limit in (0, -1, 1001, True, 1.5, "3", [], 10**5000):
+    with unchanged(store, audit_count):
+        # Limit is judged before the instant.
         with raises_code(ValidationError, "bad_int") as caught:
-            retention_report(store, as_of="2026-07-01T09:00:00Z",
-                             limit=bad_limit)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    for good_limit in (1, 1000):
-        as_of = _dt("2026-07-01T09:00:00Z")
-        assert retention_report(store, as_of=_text(as_of), limit=good_limit) == \
-            _model(world, as_of, good_limit)
-    bad_instants: list[Any] = [
-        "2026-07-01T09:00:00", "2026-07-01", "", "garbage", "x" * 5000,
-        "2026-07-01T09:00:00.500Z", "2026-13-01T09:00:00Z", 20260701, 1.5,
-        b"2026-07-01T09:00:00Z", date(2026, 7, 1), datetime(2026, 7, 1, 9),
-        datetime(2026, 7, 1, 9, tzinfo=OffsetlessTz()),
-        datetime(2026, 7, 1, 9, tzinfo=BrokenTz()),
-        datetime(2026, 7, 1, 9, tzinfo=WideTz()),
-        datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)]
-    for bad in bad_instants:
-        with raises_code(ValidationError, "bad_time") as caught:
-            retention_report(store, as_of=bad)
-        assert len(str(caught.value)) < 300
+            retention_report(store, as_of="garbage", limit=0)
         assert caught.value.exit_status == 2
-    # Cohort label is judged before the instant it would be read at.
-    with raises_code(ValidationError, "bad_cohort"):
-        cohort_retention(store, "2026-13", as_of="garbage")
-    for bad_label in ("2026-13", "2026-00", "2026-1", "2026-01-01", " 2026-01",
-                      "2026-01 ", "Jan 2026", "", None, 202601, ["2026-01"],
-                      "x" * 5000, 10**5000):
-        with raises_code(ValidationError, "bad_cohort") as caught:
-            cohort_retention(store, bad_label,  # type: ignore[arg-type]
-                             as_of="2026-07-01T09:00:00Z")
-        assert len(str(caught.value)) < 300
-    for unknown in ("2025-11", "0000-01", "9999-12"):
-        with raises_code(NotFoundError, "cohort_not_found") as caught:
-            cohort_retention(store, unknown, as_of="2026-07-01T09:00:00Z")
-        assert caught.value.exit_status == 1
-    assert audit_count(store) == before
+        for bad_limit in (0, -1, 1001, True, 1.5, "3", [], 10**5000):
+            with raises_code(ValidationError, "bad_int", short=True) as caught:
+                retention_report(store, as_of="2026-07-01T09:00:00Z",
+                                 limit=bad_limit)  # type: ignore[arg-type]
+        for good_limit in (1, 1000):
+            as_of = _dt("2026-07-01T09:00:00Z")
+            assert retention_report(store, as_of=_text(as_of), limit=good_limit) == \
+                _model(world, as_of, good_limit)
+        bad_instants: list[Any] = [
+            "2026-07-01T09:00:00", "2026-07-01", "", "garbage", "x" * 5000,
+            "2026-07-01T09:00:00.500Z", "2026-13-01T09:00:00Z", 20260701, 1.5,
+            b"2026-07-01T09:00:00Z", date(2026, 7, 1), datetime(2026, 7, 1, 9),
+            datetime(2026, 7, 1, 9, tzinfo=OffsetlessTz()),
+            datetime(2026, 7, 1, 9, tzinfo=BrokenTz()),
+            datetime(2026, 7, 1, 9, tzinfo=WideTz()),
+            datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)]
+        for bad in bad_instants:
+            with raises_code(ValidationError, "bad_time", short=True) as caught:
+                retention_report(store, as_of=bad)
+            assert caught.value.exit_status == 2
+        # Cohort label is judged before the instant it would be read at.
+        with raises_code(ValidationError, "bad_cohort"):
+            cohort_retention(store, "2026-13", as_of="garbage")
+        for bad_label in ("2026-13", "2026-00", "2026-1", "2026-01-01", " 2026-01",
+                          "2026-01 ", "Jan 2026", "", None, 202601, ["2026-01"],
+                          "x" * 5000, 10**5000):
+            with raises_code(ValidationError, "bad_cohort", short=True) as caught:
+                cohort_retention(store, bad_label,  # type: ignore[arg-type]
+                                 as_of="2026-07-01T09:00:00Z")
+        for unknown in ("2025-11", "0000-01", "9999-12"):
+            with raises_code(NotFoundError, "cohort_not_found") as caught:
+                cohort_retention(store, unknown, as_of="2026-07-01T09:00:00Z")
+            assert caught.value.exit_status == 1
 
 def test_rows_single_limit_and_current_register(store: Store) -> None:
     world = _seed_sweep(store)
@@ -388,8 +378,7 @@ def test_rows_single_limit_and_current_register(store: Store) -> None:
             retention_rows(foreign)  # type: ignore[arg-type]
     # Current register: a recode carries cohort membership with it, and
     # moving registration past as_of turns never-rented into excluded.
-    store.connection.execute(
-        "UPDATE customers SET code = 'ALPHA-2' WHERE code = 'ALPHA'")
+    store.connection.execute("UPDATE customers SET code = 'ALPHA-2' WHERE code = 'ALPHA'")
     world.customers["ALPHA-2"] = world.customers.pop("ALPHA")
     for rental in world.rentals:
         if rental["code"] == "ALPHA":
@@ -411,8 +400,7 @@ def test_empty_early_spellings_and_default(store: Store) -> None:
     early = retention_report(store, as_of="2025-09-01T09:00:00Z")
     assert early == _model(world, _dt("2025-09-01T09:00:00Z"))
     assert early["cohorts"] == [] and early["by_offset"] == []
-    assert early["totals"]["excluded_not_yet_registered_count"] == \
-        len(world.customers)
+    assert early["totals"]["excluded_not_yet_registered_count"] == len(world.customers)
     canonical = retention_report(store, as_of="2026-07-01T09:00:00Z")
     for spelling in ("2026-07-01T11:00:00+02:00", "2026-07-01T09:00:00z",
                      " 2026-07-01T09:00:00Z ",
@@ -435,8 +423,7 @@ def test_cli_retention_exact_and_refusals(
     opened.close()
     as_of = _dt("2026-07-01T09:00:00Z")
     expected = _model(world, as_of)
-    code, document = run_cli_json(db, capsys, "report", "customer-retention",
-                                  "--at", _text(as_of))
+    code, document = run_cli_json(db, capsys, "report", "customer-retention", "--at", _text(as_of))
     assert code == 0 and document == expected
     code, document = run_cli_json(db, capsys, "report", "customer-retention-rows",
                                   "--at", _text(as_of), "--limit", "2")
@@ -448,8 +435,7 @@ def test_cli_retention_exact_and_refusals(
     code, document = run_cli_json(db, capsys, "report", "customer-retention",
                                   "--at", _text(as_of), "--limit", "0")
     assert code == 2 and document["error"] == "bad_int"
-    code, document = run_cli_json(db, capsys, "report", "customer-retention",
-                                  "--limit", "1001")
+    code, document = run_cli_json(db, capsys, "report", "customer-retention", "--limit", "1001")
     assert code == 2 and document["error"] == "bad_int"
     for args in (("report", "customer-retention", "--at", "not-a-time"),
                  ("report", "customer-retention", "--at", "2026-07-01T09:00:00"),

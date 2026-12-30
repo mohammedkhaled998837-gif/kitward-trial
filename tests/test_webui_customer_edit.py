@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 from test_webui import (
     Screen,
     assert_ok,
     assert_refused,
+    assert_unreadable_customers,
     form_fields,
     import_customers,
     make_screen,
@@ -28,8 +28,7 @@ def screen_with_customer(tmp_path: Path) -> Screen:
 
 def customer_row(screen: Screen) -> tuple[object, ...]:
     return rows(
-        screen.db_path,
-        "SELECT code, name, contact, credit_limit_cents, blocked FROM customers",
+        screen.db_path, "SELECT code, name, contact, credit_limit_cents, blocked FROM customers"
     )[0]
 
 
@@ -126,15 +125,4 @@ def test_unknown_customer_and_csrf_refusals(tmp_path: Path) -> None:
 
 
 def test_unreadable_customers_are_an_error_not_an_empty_shop(tmp_path: Path) -> None:
-    screen = screen_with_customer(tmp_path)
-    connection = sqlite3.connect(screen.db_path)
-    try:
-        connection.execute("ALTER TABLE customers RENAME COLUMN contact TO contact_x")
-        connection.commit()
-    finally:
-        connection.close()
-    reply = screen.request("GET", "/")
-    assert reply.status == 500, reply
-    assert "could not be read" in reply.text
-    assert "not an empty shop" in reply.text
-    assert "No customers yet" not in reply.text
+    assert_unreadable_customers(screen_with_customer(tmp_path), "contact")

@@ -16,40 +16,24 @@ of variation over busy time and busy rates.
 
 from __future__ import annotations
 
-from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.depot_growth_support import moment as moment
-from kitward.scoped_trend_support import interval_seconds
-from kitward.scoped_trend_support import merged_intervals as merged
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import MAX_WINDOW_DAYS as MAX_WINDOW_DAYS
+from kitward.trend_support import merged_seconds as merged_seconds
+from kitward.trend_support import peak_concurrent, threshold_band
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as two_decimals
-from kitward.trend_support import threshold_band
 
-Instant = datetime | str
-
-SECONDS_PER_DAY = 86_400
-MAX_WINDOW_DAYS = 3_660
+peak = peak_concurrent
 
 
 def days(seconds: Fraction) -> float:
     return two_decimals(seconds / SECONDS_PER_DAY)
-
-
-def merged_seconds(intervals: list[tuple[datetime, datetime]]) -> int:
-    return interval_seconds(merged(intervals))
-
-
-def peak(intervals: list[tuple[datetime, datetime]]) -> int:
-    """Peak concurrent intervals; an end and a start may touch."""
-    events = [(s, 1) for s, _e in intervals] + [(e, -1) for _s, e in intervals]
-    running = highest = 0
-    for _at, delta in sorted(events, key=lambda event: (event[0], event[1])):
-        running += delta
-        highest = max(highest, running)
-    return highest
 
 
 def band(index: Fraction | None, *, busy_seconds: int) -> str:
@@ -92,8 +76,7 @@ def balance(rated: list[tuple[Fraction, dict[str, Any]]], fleet_busy: int) -> di
         indices[count // 2] if count % 2 else (indices[count // 2 - 1] + indices[count // 2]) / 2
     )
     positive_excess = sum(
-        (entry["_excess"] for _index, entry in rated if entry["_excess"] > 0),
-        Fraction(0),
+        (entry["_excess"] for _index, entry in rated if entry["_excess"] > 0), Fraction(0)
     )
     imbalance = positive_excess * 100 / fleet_busy
     if imbalance <= 5:

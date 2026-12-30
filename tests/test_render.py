@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from conftest import raises_code
 from kitward.errors import ValidationError
 from kitward.render import render_csv, render_json, render_table, render_text
 
@@ -102,9 +103,7 @@ def test_table_truncates_long_cells_and_headers() -> None:
     assert render_table([{"note": "abcdefghijklmnopqrstuvwxyz"}], max_width=10) == (
         "note\n----------\nabcdefghi…"
     )
-    assert render_table([{"a_very_long_column_name": "x"}], max_width=8) == (
-        "a_very_…\n--------\nx"
-    )
+    assert render_table([{"a_very_long_column_name": "x"}], max_width=8) == "a_very_…\n--------\nx"
 
 
 def test_table_unicode_cells() -> None:
@@ -118,19 +117,14 @@ def test_table_empty_list_matches_render_text() -> None:
 
 @pytest.mark.parametrize("max_width", [3, 0, -1, "40", True, 4.5])
 def test_table_refuses_bad_max_width(max_width: Any) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_render_input", exit_status=2):
         render_table([{"a": 1}], max_width=max_width)
-    assert caught.value.code == "bad_render_input"
-    assert caught.value.exit_status == 2
 
 
 @pytest.mark.parametrize(
-    "result",
-    [{"a": 1}, "text", 42, None, [1, 2], [{"a": 1}, "x"], [{1: "a"}]],
+    "result", [{"a": 1}, "text", 42, None, [1, 2], [{"a": 1}, "x"], [{1: "a"}]]
 )
 @pytest.mark.parametrize("render", [render_csv, render_table])
 def test_tabular_renderers_refuse_non_row_results(result: Any, render: Any) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_render_input", exit_status=2):
         render(result)
-    assert caught.value.code == "bad_render_input"
-    assert caught.value.exit_status == 2

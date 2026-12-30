@@ -17,14 +17,7 @@ from typing import Any
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.ledger import require_storable_cents
 from kitward.money import require_cents
-from kitward.procurement import (
-    _checked_int,
-    _checked_po_id,
-    _fields,
-    _now,
-    _order_dict,
-    _order_row,
-)
+from kitward.procurement import _checked_int, _checked_po_id, _fields, _now, _order_dict, _order_row
 from kitward.store import Store
 from kitward.validation import optional_text, require_actor, require_code
 
@@ -117,11 +110,7 @@ def _checked_receipts(receipts: Sequence[Mapping[str, Any]]) -> list[_Receipt]:
 
 
 def receive_purchase_order(
-    store: Store,
-    actor: str,
-    po_id: int,
-    receipts: Sequence[Mapping[str, Any]],
-    depot_code: str,
+    store: Store, actor: str, po_id: int, receipts: Sequence[Mapping[str, Any]], depot_code: str
 ) -> dict[str, Any]:
     """Receive goods against a placed order, creating the assets.
 

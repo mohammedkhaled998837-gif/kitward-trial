@@ -14,7 +14,9 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.capacity_planning_support import RENTABLE, WEEK, merged, orders, overlap, selected
+from kitward.asset_report_support import selected_rows as selected
+from kitward.capacity_planning_support import RENTABLE, WEEK, orders, overlap
+from kitward.scoped_trend_support import merged_intervals as merged
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 

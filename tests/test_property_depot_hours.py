@@ -5,19 +5,28 @@ from __future__ import annotations
 
 import copy
 import random
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from cli_drivers import run_cli_json, write_json_file
-from conftest import BrokenTz, OffsetlessTz, WideTz, audit_count, raises_code, seed_fleet
+from conftest import (
+    UTC,
+    BrokenTz,
+    OffsetlessTz,
+    WideTz,
+    audit_count,
+    raises_code,
+    seed_fleet,
+    seeded_fleet_store,
+)
+from conftest import stamp_utc as stamp
 from kitward import depot_hours
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 Interval = tuple[int, int]
 Entry = dict[str, Any]
@@ -25,10 +34,6 @@ Entry = dict[str, Any]
 
 def clock(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def merged(intervals: list[Interval]) -> list[Interval]:
@@ -119,10 +124,7 @@ def spell(rng: random.Random, intervals: list[Interval]) -> list[Any]:
     return pairs
 
 
-@pytest.fixture()
-def yard(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+yard = seeded_fleet_store
 
 
 def test_seeded_validate_model() -> None:
@@ -360,8 +362,7 @@ def test_horizon_inactive_and_midnight_exact(yard: Store) -> None:
         "seconds_until_opening": 3 * 3600}
     before = depot_hours.check_open(yard, hours, "NORTH", datetime(2026, 2, 2, 7, tzinfo=UTC))
     assert before["opens_at"] is None and before["next_opening_at"] == "2026-02-02T08:00:00Z"
-    night = {"SOUTH": {"weekly": {"monday": [["20:00", "24:00"]],
-                                  "tuesday": [["00:00", "06:00"]]}}}
+    night = {"SOUTH": {"weekly": {"monday": [["20:00", "24:00"]], "tuesday": [["00:00", "06:00"]]}}}
     late_at = datetime(2026, 2, 2, 23, 59, 59, tzinfo=UTC)
     late = depot_hours.check_open(yard, night, "SOUTH", late_at)
     assert late["open"] is True and late["closes_at"] == "2026-02-03T00:00:00Z"

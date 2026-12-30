@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from conftest import (
+    UTC,
     OffsetlessTz,
     audit_count,
     balance_cents,
@@ -33,6 +34,7 @@ from conftest import (
     insert_payment,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward.claims import (
     CLAIM_STATUSES,
@@ -49,7 +51,6 @@ from kitward.errors import ConflictError, NotFoundError, StateError, ValidationE
 from kitward.ledger import MAX_AMOUNT_CENTS
 from kitward.store import Store
 
-UTC = timezone.utc
 ACTOR = "tester"
 SETTLED_AT = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 ADMITTED = {
@@ -115,10 +116,8 @@ def snapshot(store: Store) -> tuple[Any, ...]:
 
 def expect_refusal(store: Store, error: type[Exception], code: str, call: Callable[[], Any]) -> Any:
     """A typed refusal with the given code that leaves no trace at all."""
-    before = snapshot(store)
-    with raises_code(error, code) as caught:
+    with unchanged(store, snapshot), raises_code(error, code) as caught:
         call()
-    assert snapshot(store) == before
     return caught
 
 
@@ -154,7 +153,7 @@ def drive_to(
 
 
 def claim_moves(
-    store: Store, claim_id: int, assessed: int = 1_000
+    store: Store, claim_id: int, assessed: int = 1000
 ) -> dict[str, Callable[[], dict[str, Any]]]:
     """The four lifecycle verbs against one claim, bound by value."""
     return {
@@ -512,10 +511,7 @@ def test_validation_and_precedence_law(store: Store) -> None:
     # Membership is judged before duplication: a foreign asset refuses
     # as not-on-rental even while an active claim blocks its own pair.
     expect_refusal(
-        store,
-        ConflictError,
-        "asset_not_on_rental",
-        lambda: open_claim(store, ACTOR, 1, "SAW-1", 1),
+        store, ConflictError, "asset_not_on_rental", lambda: open_claim(store, ACTOR, 1, "SAW-1", 1)
     )
     # Assess: amount before existence and before the state machine.
     for error, code, call in (

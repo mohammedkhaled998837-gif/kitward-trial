@@ -36,16 +36,18 @@ from kitward.asset_reliability_scoring import DAY_SECONDS as _DAY
 from kitward.asset_reliability_scoring import entry as _entry
 from kitward.asset_reliability_scoring import pooled as _pooled
 from kitward.asset_reliability_scoring import rollups as _rollups
-from kitward.asset_reliability_scoring import round2 as _round2
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
-from kitward.asset_report_support import report_asset_entry as _report_asset_entry
+from kitward.asset_report_support import single_window_asset as _single_window_asset
+from kitward.asset_report_support import two_decimals as _two_decimals
+from kitward.asset_report_support import window_asset_entries as _window_asset_entries
+from kitward.asset_report_support import window_report_envelope as _window_report_envelope
 from kitward.store import Store
-from kitward.timeparse import aware_instant, format_instant, parse_instant, require_window
+from kitward.timeparse import aware_instant, require_window
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
-from kitward.trend_support import require_window_cap
-from kitward.validation import require_code
-
-Instant = datetime | str
+from kitward.trend_support import median_fraction as _median_fraction
 
 __all__ = [
     "BANDS",
@@ -54,8 +56,6 @@ __all__ = [
     "reliability_report",
     "reliability_rows",
 ]
-
-_EXCLUDED_STATUSES = ("retired", "lost")
 
 
 def _instant(value: Instant, *, field: str) -> datetime:
@@ -82,27 +82,19 @@ def _report(
     orders = _orders(store, start, end)
     inspections = _inspections(store, start, end)
     hire = _hire(store, start, end)
-    entries: list[dict[str, Any]] = []
-    excluded_assets = 0
-    excluded_not_in_service = 0
-    for row in rows:
-        if parse_instant(str(row["created_at"]), field="created_at") >= end:
-            excluded_not_in_service += 1
-            continue
-        if not include_excluded_statuses and row["status"] in _EXCLUDED_STATUSES:
-            excluded_assets += 1
-            continue
-        asset_id = int(row["id"])
-        entries.append(
-            _entry(
-                row,
-                orders.get(asset_id, []),
-                inspections.get(asset_id, {"pass": 0, "fail": 0, "damage_cents": 0}),
-                hire.get(asset_id, {"intervals": [], "started": 0, "completed": 0}),
-                start,
-                end,
-            )
-        )
+    entries, excluded_assets, excluded_not_in_service = _window_asset_entries(
+        rows,
+        end,
+        include_excluded_statuses,
+        lambda row: _entry(
+            row,
+            orders.get(int(row["id"]), []),
+            inspections.get(int(row["id"]), {"pass": 0, "fail": 0, "damage_cents": 0}),
+            hire.get(int(row["id"]), {"intervals": [], "started": 0, "completed": 0}),
+            start,
+            end,
+        ),
+    )
     entries.sort(
         key=lambda entry: (
             Fraction(int(entry["uptime_seconds"]), int(entry["exposure_seconds"])),
@@ -113,20 +105,14 @@ def _report(
     for rank, entry in enumerate(entries, start=1):
         entry["rank"] = rank
     totals = _pooled(entries)
-    band_counts = {band: 0 for band in BANDS}
-    for entry in entries:
-        band_counts[str(entry["band"])] += 1
-    mtbfs = sorted(
+    band_counts = _band_counts(entries, BANDS)
+    mtbfs = [
         Fraction(int(entry["uptime_seconds"]), int(entry["failure_count"]) * _DAY)
         for entry in entries
         if int(entry["failure_count"]) > 0
-    )
-    median_mtbf = None
-    if mtbfs:
-        middle = len(mtbfs) // 2
-        median_mtbf = _round2(
-            mtbfs[middle] if len(mtbfs) % 2 else (mtbfs[middle - 1] + mtbfs[middle]) / 2
-        )
+    ]
+    median = _median_fraction(mtbfs)
+    median_mtbf = _two_decimals(median) if median is not None else None
     totals.update(
         {
             "excluded_assets": excluded_assets,
@@ -144,43 +130,35 @@ def _report(
             "worst_asset_code": entries[0]["asset_code"] if entries else None,
         }
     )
-    return {
-        "starts_at": format_instant(start),
-        "ends_at": format_instant(end),
-        "window_seconds": int((end - start).total_seconds()),
-        "assets": entries[:cap] if cap is not None else entries,
-        "totals": totals,
-        "by_depot": _rollups(entries, "depot_code", "depot_code"),
-        "by_category": _rollups(entries, "category_code", "category_code"),
-    }
+    return _window_report_envelope(
+        start,
+        end,
+        entries[:cap] if cap is not None else entries,
+        totals,
+        {
+            "by_depot": _rollups(entries, "depot_code", "depot_code"),
+            "by_category": _rollups(entries, "category_code", "category_code"),
+        },
+    )
 
 
-def reliability_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def reliability_report(call: TrendCall) -> dict[str, Any]:
     """Fleet reliability over the window, worst availability first."""
-    return _report(store, starts_at, ends_at, None, depot_code, category_code, limit, False)
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    return _report(
+        store, starts_at, ends_at, None, call.depot_code, call.category_code, call.limit, False
+    )
 
 
 def asset_reliability(
     store: Store, asset_code: str, starts_at: Instant, ends_at: Instant
 ) -> dict[str, Any]:
     """One asset's entry; retired/lost still answer, unborn refuse."""
-    code = require_code(asset_code, field="asset_code")
-    report = _report(store, starts_at, ends_at, code, None, None, None, True)
-    return _report_asset_entry(
+    return _single_window_asset(
         store,
-        report,
-        code,
-        ("starts_at", "ends_at"),
-        missing_message=f"asset {code!r} entered service at or after {report['ends_at']}",
-        check_registered=False,
+        asset_code,
+        lambda code: _report(store, starts_at, ends_at, code, None, None, None, True),
     )
 
 

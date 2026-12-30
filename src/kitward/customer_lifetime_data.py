@@ -9,9 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.ledger_rows import CHARGE_KINDS as _CHARGE_KINDS
 from kitward.store import Store
-
-_CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 
 
 def _customer_rows(

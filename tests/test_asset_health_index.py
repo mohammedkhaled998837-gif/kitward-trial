@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from functools import partial
 
-import pytest
-
-from conftest import insert_category, insert_depot
+from conftest import asset_entry as entry
+from conftest import asset_row, audit_count, order_row, raises_code, unchanged
+from conftest import inspection_row as make_inspection
 from kitward import asset_health_index
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -15,50 +15,7 @@ from kitward.store import Store
 AS_OF = "2026-07-01T00:00:00Z"
 
 
-def make_asset(
-    store: Store,
-    code: str,
-    *,
-    created_at: str = "2025-07-01T00:00:00Z",
-    depot_code: str = "NORTH",
-    status: str = "available",
-    replacement_cents: int = 100000,
-    meter_hours: int = 0,
-    service_interval_hours: int | None = None,
-    last_service_meter: int = 0,
-) -> int:
-    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
-    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
-    category = store.fetch_one("SELECT id FROM categories WHERE code = 'POWER'")
-    category_id = int(category["id"]) if category else insert_category(store, "POWER")
-    cursor = store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, meter_hours, service_interval_hours, "
-        "last_service_meter, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?, ?, ?, ?)",
-        (
-            code,
-            f"Asset {code}",
-            category_id,
-            depot_id,
-            replacement_cents,
-            meter_hours,
-            service_interval_hours,
-            last_service_meter,
-            status,
-            created_at,
-        ),
-    )
-    return int(cursor.lastrowid)
-
-
-def make_inspection(
-    store: Store, asset_id: int, result: str, created_at: str, *, damage_cents: int = 0
-) -> None:
-    store.connection.execute(
-        "INSERT INTO inspections(asset_id, result, damage_cents, created_at) VALUES (?, ?, ?, ?)",
-        (asset_id, result, damage_cents, created_at),
-    )
+make_asset = partial(asset_row, replacement_cents=100000, created_at="2025-07-01T00:00:00Z")
 
 
 def make_claim(
@@ -103,15 +60,7 @@ def make_claim(
 def make_order(
     store: Store, asset_id: int, status: str, starts_at: str, ends_at: str, created_at: str
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "created_at) VALUES (?, 'service', ?, ?, ?, ?)",
-        (asset_id, starts_at, ends_at, status, created_at),
-    )
-
-
-def entry(report: dict[str, Any], code: str) -> dict[str, Any]:
-    return next(asset for asset in report["assets"] if asset["asset_code"] == code)
+    order_row(store, asset_id, "service", starts_at, ends_at, status, created_at=created_at)
 
 
 def seed_fleet(store: Store) -> None:
@@ -177,11 +126,8 @@ def seed_fleet(store: Store) -> None:
 
 def test_health_index_exact_components_and_totals(store: Store) -> None:
     seed_fleet(store)
-    audit_before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = asset_health_index.health_report(store, as_of=AS_OF)
-    audit_after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert audit_before is not None and audit_after is not None
-    assert audit_after["n"] == audit_before["n"]
+    with unchanged(store, audit_count):
+        report = asset_health_index.health_report(store, as_of=AS_OF)
 
     assert [asset["asset_code"] for asset in report["assets"]] == [
         "CRITICAL-1",
@@ -298,11 +244,7 @@ def test_filters_limit_single_and_rows(store: Store) -> None:
 
 def test_stale_pass_near_due_and_zero_replacement(store: Store) -> None:
     asset = make_asset(
-        store,
-        "OLD-1",
-        replacement_cents=0,
-        meter_hours=80,
-        service_interval_hours=100,
+        store, "OLD-1", replacement_cents=0, meter_hours=80, service_interval_hours=100
     )
     make_inspection(store, asset, "pass", "2024-01-01T00:00:00Z", damage_cents=1)
     make_claim(store, asset, "2026-06-01T00:00:00Z", claimed_cents=1, status="open")
@@ -327,17 +269,14 @@ def test_empty_store(store: Store) -> None:
 
 def test_validation_matrix(store: Store) -> None:
     seed_fleet(store)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         asset_health_index.health_report(store, as_of="2026-07-01T00:00:00.500Z")
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         asset_health_index.health_report(store, as_of=datetime(2026, 7, 1))
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         asset_health_index.health_report(
             store, as_of=datetime(2026, 7, 1, 0, 0, 0, 1, tzinfo=timezone.utc)
         )
-    assert caught.value.code == "bad_time"
     for kwargs in (
         {"window_days": 0},
         {"window_days": 3651},
@@ -346,21 +285,15 @@ def test_validation_matrix(store: Store) -> None:
         {"limit": True},
         {"limit": 10**5000},
     ):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             asset_health_index.health_report(store, as_of=AS_OF, **kwargs)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_int"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "depot_not_found"):
         asset_health_index.health_report(store, as_of=AS_OF, depot_code="NOWHERE")
-    assert caught.value.code == "depot_not_found"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "category_not_found"):
         asset_health_index.health_report(store, as_of=AS_OF, category_code="NOWHERE")
-    assert caught.value.code == "category_not_found"
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         asset_health_index.asset_health(store, "NOPE-1", as_of=AS_OF)
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         asset_health_index.asset_health(store, "FUTURE-1", as_of=AS_OF)
-    assert caught.value.code == "bad_time"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_report"):
         asset_health_index.health_rows({"assets": [{"asset_code": "X-1"}]})
-    assert caught.value.code == "bad_report"

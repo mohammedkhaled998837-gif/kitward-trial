@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from datetime import datetime
 from typing import Any
 
 from kitward import (
@@ -75,15 +74,15 @@ from kitward.cli_dispatch_ops import dispatch_retention as dispatch_retention
 from kitward.cli_dispatch_ops import dispatch_stocktake as dispatch_stocktake
 from kitward.cli_dispatch_ops import dispatch_turnaround as dispatch_turnaround
 from kitward.cli_dispatch_registry import dispatch_registry as dispatch_registry
+from kitward.cli_dispatch_report_support import Now as Now
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.cli_dispatch_waitlist import dispatch_waitlist as dispatch_waitlist
 from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
 
-Now = Callable[[], datetime]
 PricingRule = Callable[[argparse.Namespace], Any]
 JsonListFile = Callable[[str], list[Any]]
-Result = tuple[Any, int]
 
 
 def dispatch_reservation(
@@ -241,7 +240,9 @@ def dispatch_rental(store: Store, actor: str, args: argparse.Namespace, *, now: 
     if action == "list":
         return rentals.list_rentals(store, status=args.status, overdue_as_of=args.overdue_as_of), 0
     if action == "charge":
-        return ledger.add_charge(store, actor, args.id, args.kind, args.amount, note=args.note), 0
+        return ledger.add_charge(
+            store, actor, args.id, args.kind, args.amount, note=args.note, event_at=args.at
+        ), 0
     if action == "pay":
         return ledger.record_payment(
             store,
@@ -252,6 +253,7 @@ def dispatch_rental(store: Store, actor: str, args: argparse.Namespace, *, now: 
             rental_id=args.rental,
             method=args.method,
             note=args.note,
+            event_at=args.at,
         ), 0
     if action == "handover":
         return labels.rental_handover_sheet(store, args.id, width=args.width), 0

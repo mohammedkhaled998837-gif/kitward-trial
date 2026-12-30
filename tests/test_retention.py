@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import insert_customer
+from conftest import UTC, insert_customer, raises_code
 from kitward import retention
 from kitward.errors import StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 CUTOFF = "2026-06-01T00:00:00Z"
 NOW = datetime(2026, 7, 1, tzinfo=UTC)
 
@@ -69,15 +68,7 @@ def seed(store: Store) -> None:
                     "returned",
                     "2025-04-29T00:00:00Z",
                 ),
-                (
-                    2,
-                    7,
-                    "2026-05-30T00:00:00Z",
-                    CUTOFF,
-                    CUTOFF,
-                    "returned",
-                    "2026-05-30T00:00:00Z",
-                ),
+                (2, 7, "2026-05-30T00:00:00Z", CUTOFF, CUTOFF, "returned", "2026-05-30T00:00:00Z"),
                 (
                     3,
                     8,
@@ -168,16 +159,7 @@ def test_report_is_read_only_and_accepts_offsets(store: Store) -> None:
         for table in ("audit_log", "notifications", "reservations", "rentals")
     }
     assert report["cutoff"] == CUTOFF
-    assert (
-        before
-        == after
-        == {
-            "audit_log": 4,
-            "notifications": 6,
-            "reservations": 9,
-            "rentals": 4,
-        }
-    )
+    assert before == after == {"audit_log": 4, "notifications": 6, "reservations": 9, "rentals": 4}
 
 
 def test_empty_database_reports_zeroes_and_no_ages(store: Store) -> None:
@@ -193,15 +175,10 @@ def test_empty_database_reports_zeroes_and_no_ages(store: Store) -> None:
     assert report["total_candidates"] == 0
 
 
-@pytest.mark.parametrize(
-    "cutoff",
-    [datetime(2026, 6, 1), "2026-06-01", "not a time", 20260601],
-)
+@pytest.mark.parametrize("cutoff", [datetime(2026, 6, 1), "2026-06-01", "not a time", 20260601])
 def test_bad_cutoff_is_typed(store: Store, cutoff: object) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time", exit_status=2):
         retention.retention_report(store, cutoff)  # type: ignore[arg-type]
-    assert raised.value.code == "bad_time"
-    assert raised.value.exit_status == 2
 
 
 def test_purge_deletes_exactly_the_purgeable_set_and_audits(store: Store) -> None:
@@ -236,8 +213,7 @@ def test_purge_deletes_exactly_the_purgeable_set_and_audits(store: Store) -> Non
 
 
 @pytest.mark.parametrize(
-    "before",
-    ["2026-06-02T00:00:00Z", "2026-07-01T00:00:00Z", "2027-01-01T00:00:00Z"],
+    "before", ["2026-06-02T00:00:00Z", "2026-07-01T00:00:00Z", "2027-01-01T00:00:00Z"]
 )
 def test_purge_refuses_recent_cutoff_and_deletes_nothing(store: Store, before: str) -> None:
     seed(store)
@@ -265,10 +241,8 @@ def test_purge_boundary_is_exactly_thirty_days(store: Store) -> None:
 
 def test_purge_refuses_blank_actor_and_naive_now(store: Store) -> None:
     seed(store)
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "blank"):
         retention.purge_notifications(store, "  ", CUTOFF, now=NOW)
-    assert raised.value.code == "blank"
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         retention.purge_notifications(store, "tester", CUTOFF, now=datetime(2026, 7, 1))
-    assert raised.value.code == "bad_time"
     assert store.fetch_one("SELECT COUNT(*) AS n FROM notifications")["n"] == 6

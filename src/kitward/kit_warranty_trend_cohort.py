@@ -17,18 +17,18 @@ from kitward import warranty_claims
 from kitward.asset_warranty_trend import _SUM_KEYS, _add_claim, _blank_month
 from kitward.scoped_trend_support import aggregate_setup, finish_beside_counts, finish_seen_counts
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 PREFIXES = ("distinct", "unkitted")
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     kits_of_asset: dict[int, list[int]],
 ) -> dict[str, Any]:
     """Per-kit monthly claims, plus distinct/unkitted reconciliation."""
+    start_text, end_text, segments = cohort
     blank, monthly, _scope_rentals_by_month, _window_rentals = aggregate_setup(segments)
     documents_seen: dict[tuple[int, str], set[int]] = {}
     assets_seen: dict[tuple[int, str], set[int]] = {}

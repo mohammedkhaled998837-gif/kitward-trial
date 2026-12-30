@@ -4,29 +4,31 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from conftest import TREND_JUL_END as END
+from conftest import TREND_START as START
 from conftest import (
+    assert_count_values,
+    assert_customer_rate_filter_limit_single_rows,
+    assert_customer_rate_partial,
+    assert_empty_trend,
+    assert_fields,
+    assert_offset_same_totals,
     assert_trend_validation,
-    audit_count,
     by_code,
     hire_returned_at,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
     insert_still_out_hire,
     month_field,
-    raises_code,
+    read_only,
+    seed_customer_rate_registry,
+    trend_world,
 )
 from kitward.customer_late_trend import (
     customer_late_trend,
     customer_late_trend_report,
     customer_late_trend_rows,
 )
-from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 7, 1, tzinfo=timezone.utc)
 CREATED = "2025-12-01T09:00:00Z"
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 _ids = [0]
@@ -72,16 +74,7 @@ def _return(
 
 def _seed(store: Store) -> None:
     _ids[0] = 0
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
-    gen = insert_asset(store, "GEN-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, lift)
-    alpha = insert_customer(store, "ALPHA")
-    beta = insert_customer(store, "BETA")
-    gamma = insert_customer(store, "GAMMA", blocked=1)
-    insert_customer(store, "EMPTY")
+    gen, saw, alpha, beta, gamma = seed_customer_rate_registry(store)
     # ALPHA is late 1..6 of 10 a month, charged in full; BETA
     # mirrors 6..1 with half of each late fee waived. One ALPHA
     # January return lands inside grace. Blocked GAMMA: two
@@ -114,11 +107,12 @@ def _seed(store: Store) -> None:
     insert_still_out_hire(store, alpha, [gen])
 
 
-def test_exact_trend(store: Store) -> None:
-    _seed(store)
-    before = audit_count(store)
-    report = customer_late_trend_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+world = trend_world(_seed)
+
+
+def test_exact_trend(world: Store) -> None:
+    with read_only(world):
+        report = customer_late_trend_report(world, START, END)
     entries = by_code(report["customers"], "customer_code")
     alpha, beta, gamma, empty = (entries[code] for code in ("ALPHA", "BETA", "GAMMA", "EMPTY"))
 
@@ -127,18 +121,24 @@ def test_exact_trend(store: Store) -> None:
     assert alpha["late_rate_percent"] == 35.0
     assert alpha["slope_points_per_month"] == 10.0
     assert alpha["intercept_percent"] == 10.0
-    assert alpha["direction"] == "strong_worsening"
-    assert alpha["first_half_rate_percent"] == 20.0
-    assert alpha["second_half_rate_percent"] == 50.0
-    assert alpha["half_rate_change_points"] == 30.0
-    assert alpha["first_half_share_percent"] == 26.09  # 6 of 23
-    assert alpha["second_half_share_percent"] == 71.43  # 15 of 21
-    assert alpha["share_shift_points"] == 45.34
-    assert alpha["recent_momentum_points"] == 30.0
-    assert alpha["volatility_points"] == 17.08
-    assert alpha["coefficient_of_variation_percent"] == 48.8
-    assert alpha["peak_month"] == "2026-06" and alpha["peak_rate_percent"] == 60.0
-    assert alpha["trough_month"] == "2026-01" and alpha["trough_rate_percent"] == 10.0
+    # Half shares: 6 of 23, then 15 of 21.
+    assert_fields(
+        alpha,
+        direction="strong_worsening",
+        first_half_rate_percent=20.0,
+        second_half_rate_percent=50.0,
+        half_rate_change_points=30.0,
+        first_half_share_percent=26.09,
+        second_half_share_percent=71.43,
+        share_shift_points=45.34,
+        recent_momentum_points=30.0,
+        volatility_points=17.08,
+        coefficient_of_variation_percent=48.8,
+        peak_month="2026-06",
+        peak_rate_percent=60.0,
+        trough_month="2026-01",
+        trough_rate_percent=10.0,
+    )
     assert alpha["within_grace_count"] == 1 and alpha["early_count"] == 0
     assert alpha["total_late_days"] == 63 and alpha["mean_late_days"] == 3.0
     assert alpha["max_late_days"] == 3
@@ -152,13 +152,16 @@ def test_exact_trend(store: Store) -> None:
     assert alpha["late_variance_cents"] == 0
     assert alpha["share_percent"] == 47.73  # 21 of 44
     assert alpha["rank"] == 1
-    assert alpha["reasons"] == [
-        "late_rate_rising",
-        "high_late_rate",
-        "repeat_late",
-        "share_gaining",
-        "recent_surge",
-    ]
+    assert_fields(
+        alpha,
+        reasons=[
+            "late_rate_rising",
+            "high_late_rate",
+            "repeat_late",
+            "share_gaining",
+            "recent_surge",
+        ],
+    )
 
     assert beta["slope_points_per_month"] == -10.0
     assert beta["direction"] == "strong_improving"
@@ -168,14 +171,17 @@ def test_exact_trend(store: Store) -> None:
     assert beta["late_expected_cents"] == 315000
     assert beta["late_variance_cents"] == -157500
     assert beta["rank"] == 2
-    assert beta["reasons"] == [
-        "late_rate_falling",
-        "high_late_rate",
-        "repeat_late",
-        "fees_waived",
-        "share_losing",
-        "recent_drop",
-    ]
+    assert_fields(
+        beta,
+        reasons=[
+            "late_rate_falling",
+            "high_late_rate",
+            "repeat_late",
+            "fees_waived",
+            "share_losing",
+            "recent_drop",
+        ],
+    )
 
     assert gamma["returns"] == 2 and gamma["late"] == 2
     assert gamma["late_rate_percent"] == 100.0
@@ -186,13 +192,10 @@ def test_exact_trend(store: Store) -> None:
     assert gamma["late_expected_cents"] == 30000
     assert gamma["late_variance_cents"] == -30000
     assert gamma["rank"] == 3
-    assert gamma["reasons"] == [
-        "blocked_customer",
-        "high_late_rate",
-        "fees_waived",
-        "share_losing",
-        "sparse",
-    ]
+    assert_fields(
+        gamma,
+        reasons=["blocked_customer", "high_late_rate", "fees_waived", "share_losing", "sparse"],
+    )
 
     assert empty["direction"] == "no_returns" and empty["rank"] == 4
     assert empty["late_rate_percent"] is None
@@ -222,78 +225,66 @@ def test_exact_trend(store: Store) -> None:
     assert totals["top_late_customer"] == "ALPHA"
     assert totals["top_late_share_percent"] == 47.73
     assert totals["late_concentration_hhi"] == 4576.45
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["strong_improving"] == 1
-    assert totals["direction_counts"]["insufficient_data"] == 1
-    assert totals["direction_counts"]["no_returns"] == 1
+    assert_count_values(
+        totals,
+        "direction_counts",
+        strong_worsening=1,
+        strong_improving=1,
+        insufficient_data=1,
+        no_returns=1,
+    )
 
 
-def test_filters_limit_single_rows(store: Store) -> None:
-    _seed(store)
-    north = customer_late_trend_report(store, START, END, depot_code="NORTH")
-    assert north["totals"]["returns"] == 62 and north["totals"]["late"] == 23
-    assert by_code(north["customers"], "customer_code")["BETA"]["direction"] == "no_returns"
-    lift = customer_late_trend_report(store, START, END, category_code="LIFT")
-    assert lift["totals"]["returns"] == 60 and lift["totals"]["late"] == 21
-
-    limited = customer_late_trend_report(store, START, END, limit=2)
-    assert [e["customer_code"] for e in limited["customers"]] == ["ALPHA", "BETA"]
-    assert limited["totals"]["late"] == 44
-
-    single = customer_late_trend(store, "BETA", START, END)
-    assert single["rank"] == 2 and single["fleet_late"] == 44
-    assert single["direction"] == "strong_improving"
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_late_trend(store, "NOPE", START, END)
-
-    rows = customer_late_trend_rows(customer_late_trend_report(store, START, END))
-    assert len(rows) == 24
-    assert sum(row["returns"] for row in rows) == 122
-    assert sum(row["late"] for row in rows) == 44
-    assert sum(row["late_charged_cents"] for row in rows) == 472500
-    with raises_code(ValidationError, "bad_report"):
-        customer_late_trend_rows({"customers": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        customer_late_trend_rows({"customers": [{"customer_code": "X"}]})
+def test_filters_limit_single_rows(world: Store) -> None:
+    assert_customer_rate_filter_limit_single_rows(
+        customer_late_trend_report,
+        customer_late_trend,
+        customer_late_trend_rows,
+        world,
+        START,
+        END,
+        count_field="returns",
+        bad_field="late",
+        no_direction="no_returns",
+        money_field="late_charged_cents",
+        money_total=472500,
+    )
 
 
-def test_partial_months(store: Store) -> None:
-    _seed(store)
-    report = customer_late_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
-    assert month_field(report["months"], "complete") == [False, True, False]
-    # January returns landed on the 10th/13th, before the window.
-    assert month_field(report["months"], "returns") == [0, 20, 20]
-    assert report["months"][0]["late_rate_percent"] is None
+def test_partial_months(world: Store) -> None:
+    assert_customer_rate_partial(customer_late_trend_report, world, "late_rate_percent")
 
 
 def test_empty_store(store: Store) -> None:
-    report = customer_late_trend_report(store, START, END)
-    assert report["customers"] == []
-    assert report["totals"]["returns"] == 0
-    assert report["totals"]["late_rate_percent"] is None
-    assert report["totals"]["top_late_customer"] is None
-    assert report["totals"]["late_concentration_hhi"] is None
-
-
-def test_offset_equivalence(store: Store) -> None:
-    _seed(store)
-    utc = customer_late_trend_report(store, START, END)
-    offset = customer_late_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+    assert_empty_trend(
+        customer_late_trend_report,
+        store,
+        START,
+        END,
+        "customers",
+        returns=0,
+        late_rate_percent=None,
+        top_late_customer=None,
+        late_concentration_hhi=None,
     )
-    assert offset["totals"] == utc["totals"]
-    assert offset["starts_at"] == utc["starts_at"]
 
 
-def test_validation(store: Store) -> None:
-    _seed(store)
+def test_offset_equivalence(world: Store) -> None:
+    assert_offset_same_totals(
+        customer_late_trend_report,
+        world,
+        START,
+        END,
+        "2026-01-01T02:00:00+02:00",
+        "2026-07-01T02:00:00+02:00",
+    )
+
+
+def test_validation(world: Store) -> None:
     assert_trend_validation(
-        customer_late_trend_report, store, "2026-01-01T00:00:00Z", "2026-07-01T00:00:00Z"
+        customer_late_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-07-01T00:00:00Z",
+        filters={"depot_code": "NOPE", "category_code": "NOPE", "customer_code": "NOPE"},
     )
-    for kwargs, code in (
-        ({"depot_code": "NOPE"}, "depot_not_found"),
-        ({"category_code": "NOPE"}, "category_not_found"),
-        ({"customer_code": "NOPE"}, "customer_not_found"),
-    ):
-        with raises_code(NotFoundError, code):
-            customer_late_trend_report(store, START, END, **kwargs)

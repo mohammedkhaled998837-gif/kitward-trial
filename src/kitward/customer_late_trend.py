@@ -21,15 +21,10 @@ list only; window capped at ten years. Read-only."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.category_demand_trend import (
-    _checked_limit,
-    _percent,
-    _rounded,
-)
+from kitward.category_demand_trend import _checked_limit, _percent, _rounded
 from kitward.customer_late_trend_entry import accumulate as _accumulate
 from kitward.customer_late_trend_entry import blank as _blank
 from kitward.customer_late_trend_entry import customer_entry as _customer_entry
@@ -40,8 +35,7 @@ from kitward.customer_late_trend_reading import trend as _trend
 from kitward.late_return_analytics_data import _cohort
 from kitward.scoped_trend_support import complete_flags as _complete_flags
 from kitward.scoped_trend_support import customer_scope_filters as _customer_scope_filters
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import rate_window as _rate_window
@@ -49,10 +43,9 @@ from kitward.scoped_trend_support import scoped_code_filter as _scope_filter
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "DIRECTIONS",
@@ -66,18 +59,13 @@ __all__ = [
 ]
 
 
-def customer_late_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def customer_late_trend_report(call: TrendCall) -> dict[str, Any]:
     """Late-rate trend per customer; ranked by late returns, then
     exact rate, then billable late days, then code."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, depot_code = call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     starts, ends, segments, month_index, _exposure, labels = _rate_window(starts_at, ends_at)
     wanted, depot, category = _customer_scope_filters(
         store, customer_code, depot_code, category_code
@@ -116,10 +104,9 @@ def customer_late_trend_report(
         for code, blocked in customers
     ]
     ranked = _rank_entries(ranked, _rank_key)
-    worsening, improving = _finish_exact(
-        ranked, slope_key="_exact_slope", drop_keys=("_exact_share_shift",)
+    worsening, improving, direction_counts = _finish_exact_counts(
+        ranked, DIRECTIONS, slope_key="_exact_slope", drop_keys=("_exact_share_shift",)
     )
-    direction_counts = _direction_counts(ranked, DIRECTIONS)
     fleet_trend = _trend(fleet_returns, fleet_late, fleet_late, labels)
     top = ranked[0] if ranked and int(ranked[0]["late"]) > 0 else None
     concentration = None

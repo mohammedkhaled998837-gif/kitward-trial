@@ -19,9 +19,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    Capsys,
     balances_row_cli,
     charges_by_kind,
     checkout_cli,
@@ -55,7 +54,7 @@ MONDAY = "2026-02-02T09:00:00Z"
 THURSDAY = "2026-02-05T09:00:00Z"  # three billable days after MONDAY
 
 
-def seed(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+def seed(db: str, capsys: Capsys) -> None:
     """One depot, two assets and a customer, created through the CLI.
 
     GEN-1 at 100.00/day with a 500.00 deposit, DRILL-1 at 40.00/day
@@ -74,7 +73,7 @@ def seed(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     )
 
 
-def test_week_in_the_life(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_week_in_the_life(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed(db, capsys)
 
@@ -282,10 +281,7 @@ def test_week_in_the_life(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert statement["status"] == "returned"
 
 
-def test_double_booking_and_blocked_customer_are_refused(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_double_booking_and_blocked_customer_are_refused(db: str, capsys: Capsys) -> None:
     seed(db, capsys)
     ok(db, capsys, "customer", "add", "--code", "BETA", "--name", "Beta Hire")
 
@@ -331,7 +327,7 @@ def test_double_booking_and_blocked_customer_are_refused(
     assert confirmed["status"] == "confirmed"
 
 
-def test_corrupt_and_partial_imports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_corrupt_and_partial_imports(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed(db, capsys)
 

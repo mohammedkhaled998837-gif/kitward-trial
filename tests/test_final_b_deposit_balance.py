@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from conftest import START, at, confirm_ok
+from conftest import START, at, confirm_ok, raises_code
 from kitward import (
     booking_lifecycle,
     bookings,
@@ -139,6 +139,5 @@ def test_credit_limit_400_less_50_over_300_refused(store: Store, actor: str) -> 
     )
     assert draft["quoted_cents"] == 40_000
     confirm_ok(store, actor, int(draft["id"]))
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "credit_limit"):
         rentals.checkout(store, actor, int(draft["id"]), START, deposit_held_cents=5_000)
-    assert caught.value.code == "credit_limit"

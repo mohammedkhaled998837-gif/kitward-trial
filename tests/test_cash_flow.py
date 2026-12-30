@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
@@ -14,6 +15,7 @@ from conftest import (
     insert_payment,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward.cash_flow import cash_flow, cash_flow_rows
 from kitward.errors import NotFoundError, ValidationError
@@ -70,9 +72,8 @@ def _seed(store: Store) -> None:
 
 def test_weekly_cash_flow_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = cash_flow(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = cash_flow(store, START, END)
     weeks = report["weeks"]
     assert [week["week_start"] for week in weeks] == [
         "2026-02-02T00:00:00Z",
@@ -185,10 +186,10 @@ def test_rows_flatten_and_foreign_refused(store: Store) -> None:
     rows = cash_flow_rows(report)
     assert rows == report["weeks"]
     assert rows[1]["net_cash_cents"] == -37000
-    with raises_code(ValidationError, "bad_report"):
-        cash_flow_rows({"weeks": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        cash_flow_rows({"totals": {}})
+    assert_validation_refusals(
+        ("bad_report", lambda: cash_flow_rows({"weeks": "nope"})),
+        ("bad_report", lambda: cash_flow_rows({"totals": {}})),
+    )
 
 
 @pytest.mark.parametrize(

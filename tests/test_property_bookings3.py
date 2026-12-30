@@ -23,12 +23,14 @@ from datetime import datetime, timedelta, timezone
 from conftest import (
     START,
     OffsetlessTz,
+    assert_refusals,
     audit_actions,
     audit_count,
     insert_reservation,
     raises_code,
     seed_fleet,
     stamp,
+    unchanged,
 )
 from kitward import bookings
 from kitward.errors import NotFoundError, StateError, ValidationError
@@ -297,12 +299,12 @@ def test_hostile_inputs_refuse_typed_without_a_trace(store: Store, actor: str) -
         with raises_code(ValidationError, "bad_int"):
             bookings.get_reservation(store, bad_id)  # type: ignore[arg-type]
         assert snapshot(store) == before, repr(bad_id)[:20]
-    before = snapshot(store)
-    with raises_code(NotFoundError, "not_found"):
-        bookings.confirm_reservation(store, actor, draft_id + 1000)
-    with raises_code(NotFoundError, "not_found"):
-        bookings.get_reservation(store, draft_id + 1000)
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        assert_refusals(
+            NotFoundError,
+            ("not_found", lambda: bookings.confirm_reservation(store, actor, draft_id + 1000)),
+            ("not_found", lambda: bookings.get_reservation(store, draft_id + 1000)),
+        )
     # The untouched draft still confirms after every refusal.
     assert bookings.confirm_reservation(store, actor, draft_id)["status"] == "confirmed"
 
@@ -315,10 +317,8 @@ def test_blocked_customer_drafts_but_never_confirms(store: Store, actor: str) ->
         store, actor, "CUST-BAD", START, ends, asset_codes=["GEN-1"]
     )
     assert draft["quoted_cents"] == 2 * FLEET_RATES["GEN-1"]
-    before = snapshot(store)
-    with raises_code(StateError, "customer_blocked"):
+    with unchanged(store, snapshot), raises_code(StateError, "customer_blocked"):
         bookings.confirm_reservation(store, actor, int(draft["id"]))
-    assert snapshot(store) == before
     # ...and the draft can still be cancelled, audited in order.
     bookings.cancel_reservation(store, actor, int(draft["id"]))
     assert audit_actions(store, "reservation", int(draft["id"])) == [
@@ -332,10 +332,8 @@ def test_blocked_customer_drafts_but_never_confirms(store: Store, actor: str) ->
     )
     with store.transaction() as conn:
         conn.execute("UPDATE customers SET blocked = 1 WHERE code = 'CUST-1'")
-    before = snapshot(store)
-    with raises_code(StateError, "customer_blocked"):
+    with unchanged(store, snapshot), raises_code(StateError, "customer_blocked"):
         bookings.confirm_reservation(store, actor, int(early["id"]))
-    assert snapshot(store) == before
     with store.transaction() as conn:
         conn.execute("UPDATE customers SET blocked = 0 WHERE code = 'CUST-1'")
     assert bookings.confirm_reservation(store, actor, int(early["id"]))["status"] == "confirmed"

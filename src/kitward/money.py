@@ -379,10 +379,10 @@ def parse_money(text: str, *, field: str = "amount") -> int:
             or _other_digit_amount(cleaned)
         )
         if foreign is not None:
-            named, advice, corrected = foreign
-            raise _refuse(f"{field} {_shown_value(text)} uses {named}; {advice} ({corrected})")
+            named, advice, corrected_text = foreign
+            raise _refuse(f"{field} {_shown_value(text)} uses {named}; {advice} ({corrected_text})")
         if _US_THOUSANDS_COMMA.match(cleaned) or _US_GROUPED_INTEGER.match(cleaned):
-            corrected = cleaned.replace(",", "")
+            corrected: str | None = cleaned.replace(",", "")
             raise _refuse(
                 f"{field} {_shown_value(text)} uses a thousands comma; write it "
                 f"without the comma instead ({corrected})"

@@ -69,7 +69,7 @@ from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
-from kitward.validation import require_code
+from kitward.trend_support import TrendCall, single_entry, trend_report
 
 __all__ = [
     "Instant",
@@ -81,22 +81,18 @@ __all__ = [
 _SCENARIO_COUNTS = (1, 3, 5)
 
 
-def customer_concentration_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def customer_concentration_report(call: TrendCall) -> dict[str, Any]:
     """Customer dependency concentration for the window. Read-only.
 
     ``limit`` caps the ranked customer list only; totals,
     dimensions, scenarios and flags cover every customer.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _ordered_window(starts_at, ends_at, _moment)
     if (end - start).days > _MAX_WINDOW_DAYS:
         raise ValidationError("window is longer than 3660 days", code="bad_window")
-    cap = _checked_limit(limit)
+    cap = _checked_limit(call.limit)
     end_text = format_instant(end)
     prior_start = start - timedelta(seconds=int((end - start).total_seconds()))
 
@@ -203,19 +199,19 @@ def customer_concentration(
 ) -> dict[str, Any]:
     """One customer's dependency row, keeping its fleet rank.
 
-    An unknown code is ``customer_not_found``, never an empty row.
-    """
-    code = require_code(customer_code, field="customer_code")
-    report = customer_concentration_report(store, starts_at, ends_at)
-    for customer in report["customers"]:
-        if customer["customer_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "totals": report["totals"],
-                "customer": customer,
-            }
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    An unknown code is ``customer_not_found``, never an empty row."""
+    return single_entry(
+        customer_code,
+        field="customer_code",
+        report=lambda: customer_concentration_report(store, starts_at, ends_at),
+        list_key="customers",
+        code_key="customer_code",
+        header=("starts_at", "ends_at", "totals"),
+        wrap_key="customer",
+        missing=lambda code: NotFoundError(
+            f"customer {code!r} does not exist", code="customer_not_found"
+        ),
+    )
 
 
 customer_concentration_rows = _customer_rows_fn(

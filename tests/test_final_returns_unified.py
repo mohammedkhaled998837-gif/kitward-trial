@@ -30,14 +30,7 @@ def two_out(store: Store, actor: str, *, waiver_percent: int | None = None) -> d
     """
     depot_id, category_id = ensure_depot_category(store)
     for code in ("A-1", "B-1"):
-        insert_asset(
-            store,
-            code,
-            depot_id,
-            category_id,
-            daily_rate_cents=2_500,
-            deposit_cents=5_000,
-        )
+        insert_asset(store, code, depot_id, category_id, daily_rate_cents=2500, deposit_cents=5000)
     insert_customer(store, "CUST-1")
     reservation = bookings.create_reservation(
         store,

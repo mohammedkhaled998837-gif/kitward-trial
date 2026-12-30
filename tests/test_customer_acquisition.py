@@ -2,70 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
-from kitward.customer_acquisition import (
-    acquisition_report,
-    acquisition_rows,
-    customer_acquisition,
+from conftest import (
+    OffsetlessTz,
+    assert_offset_report_read_only,
+    assert_validation_refusals,
+    raises_code,
 )
+from conftest import customer_rental_row as _rental
+from conftest import registered_customer_row as _customer
+from kitward.customer_acquisition import acquisition_report, acquisition_rows, customer_acquisition
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-07-01T09:00:00Z"
-
-
-def _customer(store: Store, code: str, registered_at: str) -> int:
-    customer_id = insert_customer(store, code)
-    store.connection.execute(
-        "UPDATE customers SET created_at = ? WHERE id = ?",
-        (registered_at, customer_id),
-    )
-    return customer_id
-
-
-def _rental(
-    store: Store,
-    customer_id: int,
-    checked_out_at: str,
-    returned_at: str | None,
-    charge_cents: int,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, 0, ?)",
-        (
-            customer_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            charge_cents,
-            checked_out_at,
-        ),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            returned_at,
-            "returned" if returned_at else "out",
-            checked_out_at,
-        ),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    if charge_cents:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, 'rental', ?, '', ?)",
-            (rental_id, charge_cents, checked_out_at),
-        )
-    return rental_id
 
 
 def _seed(store: Store) -> None:
@@ -320,14 +273,8 @@ def test_past_instant_reproduces_that_day(store: Store) -> None:
 def test_limit_keeps_recent_months_totals_intact(store: Store) -> None:
     _seed(store)
     report = acquisition_report(store, as_of=AS_OF, limit=2)
-    assert list(_by_period(report["registration_cohorts"])) == [
-        "2026-06",
-        "2026-07",
-    ]
-    assert list(_by_period(report["acquisition_months"])) == [
-        "2026-06",
-        "2026-07",
-    ]
+    assert list(_by_period(report["registration_cohorts"])) == ["2026-06", "2026-07"]
+    assert list(_by_period(report["acquisition_months"])) == ["2026-06", "2026-07"]
     totals = report["totals"]
     assert isinstance(totals, dict)
     assert totals["registered_customers"] == 10
@@ -377,14 +324,12 @@ def test_single_customer_and_rows(store: Store) -> None:
 
     with raises_code(NotFoundError, "customer_not_found"):
         customer_acquisition(store, "NOPE-1", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        customer_acquisition(store, "FUTURE-REG", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_code"):
-        customer_acquisition(store, "bad code!", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_report"):
-        acquisition_rows({"acquisition_months": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        acquisition_rows({})
+    assert_validation_refusals(
+        ("bad_time", lambda: customer_acquisition(store, "FUTURE-REG", as_of=AS_OF)),
+        ("bad_code", lambda: customer_acquisition(store, "bad code!", as_of=AS_OF)),
+        ("bad_report", lambda: acquisition_rows({"acquisition_months": "nope"})),
+        ("bad_report", lambda: acquisition_rows({})),
+    )
 
 
 def test_acquired_before_registration_is_shown_not_clamped(store: Store) -> None:
@@ -404,11 +349,7 @@ def test_acquired_before_registration_is_shown_not_clamped(store: Store) -> None
 
 def test_offset_text_and_read_only(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    by_offset = acquisition_report(store, as_of="2026-07-01T11:00:00+02:00")
-    aware = acquisition_report(store, as_of=datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc))
-    assert by_offset == aware == acquisition_report(store, as_of=AS_OF)
-    assert audit_count(store) == before
+    assert_offset_report_read_only(store, acquisition_report, AS_OF)
 
 
 def test_empty_store(store: Store) -> None:
@@ -434,25 +375,7 @@ def test_empty_store(store: Store) -> None:
     assert acquisition_rows(report) == []
 
 
-class _OffsetLess(tzinfo):
-    """A tzinfo that names no offset: naive in effect."""
-
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"limit": 0},
-        {"limit": -1},
-        {"limit": 1001},
-        {"limit": True},
-    ],
-)
+@pytest.mark.parametrize("kwargs", [{"limit": 0}, {"limit": -1}, {"limit": 1001}, {"limit": True}])
 def test_limit_validation(store: Store, kwargs: dict[str, object]) -> None:
     with raises_code(ValidationError, "bad_int"):
         acquisition_report(store, as_of=AS_OF, **kwargs)  # type: ignore[arg-type]
@@ -460,21 +383,24 @@ def test_limit_validation(store: Store, kwargs: dict[str, object]) -> None:
 
 def test_absurd_limit_and_bad_instants(store: Store) -> None:
     # Refused typed, without rendering the absurd value.
-    with raises_code(ValidationError, "bad_int"):
-        acquisition_report(store, as_of=AS_OF, limit=10**5000)
-    with raises_code(ValidationError, "bad_time"):
-        acquisition_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        acquisition_report(store, as_of="2026-07-01T09:00:00")
-    with raises_code(ValidationError, "bad_time"):
-        acquisition_report(store, as_of=datetime(2026, 7, 1, 9, 0))
-    with raises_code(ValidationError, "bad_time"):
-        acquisition_report(store, as_of=datetime(2026, 7, 1, 9, 0, tzinfo=_OffsetLess()))
-    with raises_code(ValidationError, "bad_time"):
-        acquisition_report(
-            store,
-            as_of=datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=timezone.utc),
-        )
+    assert_validation_refusals(
+        ("bad_int", lambda: acquisition_report(store, as_of=AS_OF, limit=10**5000)),
+        ("bad_time", lambda: acquisition_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: acquisition_report(store, as_of="2026-07-01T09:00:00")),
+        ("bad_time", lambda: acquisition_report(store, as_of=datetime(2026, 7, 1, 9, 0))),
+        (
+            "bad_time",
+            lambda: acquisition_report(
+                store, as_of=datetime(2026, 7, 1, 9, 0, tzinfo=OffsetlessTz())
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: acquisition_report(
+                store, as_of=datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=timezone.utc)
+            ),
+        ),
+    )
 
 
 def test_absurd_span_is_refused(store: Store) -> None:

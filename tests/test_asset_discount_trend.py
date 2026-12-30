@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
     assert_discount_trend_validation,
     assert_fields,
@@ -14,18 +15,20 @@ from conftest import (
     assert_kit_trend_rows,
     assert_month_fields,
     assert_payment_totals_reconcile,
-    audit_count,
+    assert_unknown_trend_filters,
     book_discount,
     book_monthly_discounts,
     book_reservation,
     by_code,
     empty_trend_report,
+    entry_codes,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
     month_field,
     raises_code,
+    read_only,
     seed_discount_registry,
 )
 from kitward.asset_discount_trend import (
@@ -35,9 +38,7 @@ from kitward.asset_discount_trend import (
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited
 
 
 @pytest.fixture()
@@ -77,10 +78,9 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = asset_discount_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
-    assert month_field(report["assets"], "asset_code") == [
+    with read_only(world):
+        report = asset_discount_trend_report(world, START, END)
+    assert entry_codes(report, "assets", "asset_code") == [
         "GEN-1",
         "SAW-1",
         "OLD-1",
@@ -124,10 +124,7 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
 
     assert_fields(assets["GEN-2"], discount_cents=999, quoted_cents=9001)
     assert assets["OLD-1"]["discount_cents"] == 1000
-    assert assets["OLD-1"]["reasons"] == [
-        "single_active_month",
-        "discounts_after_retirement",
-    ]
+    assert assets["OLD-1"]["reasons"] == ["single_active_month", "discounts_after_retirement"]
     idle = assets["IDLE-1"]
     assert_fields(idle, discount_cents=-1000, gross_discount_cents=0)
     assert_fields(idle, gross_uplift_cents=1000, premium_count=1)
@@ -187,10 +184,17 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert month_field(tool["assets"], "asset_code") == ["SAW-1", "EMPTY-1", "IDLE-1"]
     assert tool["totals"]["discount_cents"] == 19000
 
-    limited = asset_discount_trend_report(world, START, END, limit=2)
-    assert month_field(limited["assets"], "asset_code") == ["GEN-1", "SAW-1"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["discount_cents"] == 40999
+    assert_trend_limited(
+        asset_discount_trend_report,
+        world,
+        START,
+        END,
+        "assets",
+        "asset_code",
+        ["GEN-1", "SAW-1"],
+        limit=2,
+        totals={"discount_cents": 40999},
+    )
 
     single = asset_discount_trend(world, "GEN-1", START, END)
     assert single["asset"]["rank"] == 1
@@ -249,7 +253,6 @@ def test_partial_offset_empty_and_validation(world: Store, tmp_path: Path) -> No
     assert_fields(empty["totals"], discount_cents=0, window_reservation_count=0)
 
     assert_discount_trend_validation(asset_discount_trend_report, world, END)
-    with raises_code(NotFoundError, "depot_not_found"):
-        asset_discount_trend_report(world, START, END, depot_code="NOPE")
-    with raises_code(NotFoundError, "category_not_found"):
-        asset_discount_trend_report(world, START, END, category_code="NOPE")
+    assert_unknown_trend_filters(
+        asset_discount_trend_report, world, START, END, "depot", "category"
+    )

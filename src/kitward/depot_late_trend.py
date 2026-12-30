@@ -39,39 +39,20 @@ cap; ``limit`` caps the ranked list only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
 from kitward.asset_late_trend import DIRECTIONS, _trend
-from kitward.category_demand_trend import (
-    _checked_limit,
-    _percent,
-)
+from kitward.category_demand_trend import _percent
 from kitward.depot_late_trend_cohort import blank as _blank
 from kitward.depot_late_trend_cohort import cohort as _cohort
 from kitward.depot_late_trend_cohort import grouped as _grouped
 from kitward.depot_late_trend_cohort import still_out as _still_out
 from kitward.depot_late_trend_entry import depot_entries as _depot_entries
+from kitward.depot_trend_report import depot_rate_report_fn, rate_totals_tail
 from kitward.rentals import LATE_GRACE
-from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
-from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
-from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
-from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import month_ints as _month_ints
-from kitward.scoped_trend_support import rate_window as _rate_window
-from kitward.scoped_trend_support import require_category_code as _require_category_code
-from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
-from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
-from kitward.timeparse import format_instant
-from kitward.validation import require_code
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
 
 __all__ = [
     "Instant",
@@ -85,117 +66,80 @@ __all__ = [
 ]
 
 
-def depot_late_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Late trend per depot; read-only, zero-filled, ranked by late."""
-    starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
-    category = require_code(category_code, field="category_code") if category_code else None
-    _require_category_code(store, category)
-    cap = _checked_limit(limit)
-    cohort = _cohort(store, starts, ends, category, month_index)
-    still_out = _still_out(store, ends, category)
-    fleet_months = _cohort_fleet_months(
-        _blank,
-        cohort.values(),
-        segments,
-        union_keys=("customers", "assets"),
-        max_keys=("max_late_days",),
+def _entries(
+    depots: Any,
+    shapes: Any,
+    cohort: Any,
+    extra: Any,
+    labels: Any,
+    fleet_trend: Any,
+    fleet_months: Any,
+    segments: Any,
+) -> list[dict[str, Any]]:
+    return _depot_entries(shapes, cohort, extra, labels, int(fleet_trend["late"]))
+
+
+def _month(_pos: int, fleet: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        **_month_ints(fleet, ("returns", "late")),
+        late_rate_percent=_percent(int(fleet["late"]), int(fleet["returns"])),
+        **_month_ints(fleet, ("late_days", "expected_cents", "charged_cents")),
     )
-    fleet_trend = _trend(fleet_months, labels)
-    depots = _depot_register(store, "fleet")
-    shapes: list[dict[str, Any]] = [
-        dict(
-            **_depot_entry_head(depot),
-            fleet_assets=int(depot["fleet_assets"]),
-            rentable_assets=int(depot["rentable_assets"]),
-        )
-        for depot in depots
-    ]
-    if "unattributed" in cohort or "unattributed" in still_out:
-        shapes.append(
-            dict(
-                depot_code="unattributed",
-                name="Unattributed",
-                active=True,
-                fleet_assets=0,
-                rentable_assets=0,
-            )
-        )
-    entries = _depot_entries(shapes, cohort, still_out, labels, int(fleet_trend["late"]))
-    fastest, worst = _finish_exact(
-        entries,
-        slope_key="_exact_slope",
-        rate_key="_exact_rate",
-        event_key="late",
-        eligible=lambda e: e["depot_code"] != "unattributed",
-    )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
-    complete = _complete_flags(segments)
+
+
+def _totals(ctx: dict[str, Any]) -> dict[str, Any]:
+    entries, cohort, fleet_trend = ctx["entries"], ctx["cohort"], ctx["fleet_trend"]
+    worst = ctx["worst"]
     return {
-        "starts_at": format_instant(starts),
-        "ends_at": format_instant(ends),
-        "category_code": category,
-        "grace_seconds": int(LATE_GRACE.total_seconds()),
-        "months": [
-            {
-                **_month_head(year, month, labels, exposure, pos, complete[pos]),
-                **_month_ints(fleet_months[pos], ("returns", "late")),
-                "late_rate_percent": _percent(
-                    int(fleet_months[pos]["late"]), int(fleet_months[pos]["returns"])
-                ),
-                **_month_ints(fleet_months[pos], ("late_days", "expected_cents", "charged_cents")),
-            }
-            for pos, (year, month, _) in enumerate(segments)
-        ],
-        "depots": _select_entries(entries, code_key="depot_code", wanted=None, limit=cap)[0],
-        "totals": {
-            "returns": fleet_trend["returns"],
-            "late": fleet_trend["late"],
-            "within_grace": _total(entries, "within_grace"),
-            "early": _total(entries, "early"),
-            "on_time": _total(entries, "on_time"),
-            "late_rate_percent": fleet_trend["late_rate_percent"],
-            "late_days": _total(entries, "late_days"),
-            "late_seconds": _total(entries, "late_seconds"),
-            "expected_cents": _total(entries, "expected_cents"),
-            "charged_cents": _total(entries, "charged_cents"),
-            "variance_cents": _total(entries, "variance_cents"),
-            "still_out_overdue": _total(entries, "still_out_overdue"),
-            "still_out_billable": _total(entries, "still_out_billable"),
-            "months_touched": len(segments),
-            "complete_months": sum(complete),
-            "depots": len(depots),
-            "active_depots": sum(1 for depot in depots if depot["active"]),
-            "depots_with_late": sum(
+        "returns": fleet_trend["returns"],
+        "late": fleet_trend["late"],
+        "within_grace": _total(entries, "within_grace"),
+        "early": _total(entries, "early"),
+        "on_time": _total(entries, "on_time"),
+        "late_rate_percent": fleet_trend["late_rate_percent"],
+        "late_days": _total(entries, "late_days"),
+        "late_seconds": _total(entries, "late_seconds"),
+        "expected_cents": _total(entries, "expected_cents"),
+        "charged_cents": _total(entries, "charged_cents"),
+        "variance_cents": _total(entries, "variance_cents"),
+        "still_out_overdue": _total(entries, "still_out_overdue"),
+        "still_out_billable": _total(entries, "still_out_billable"),
+        **rate_totals_tail(
+            ctx,
+            with_key="depots_with_late",
+            with_count=sum(
                 1 for e in entries if int(e["late"]) > 0 and e["depot_code"] != "unattributed"
             ),
-            "unattributed_returns": (
+            unattributed_key="unattributed_returns",
+            unattributed_value=(
                 _total(cohort["unattributed"], "returns") if "unattributed" in cohort else 0
             ),
-            "fleet_direction": fleet_trend["direction"],
-            "fleet_slope_points_per_month": fleet_trend["slope_points_per_month"],
-            "direction_counts": direction_counts,
-            "fastest_worsening_depot": str(fastest["depot_code"]) if fastest else None,
-            "highest_rate_depot": str(worst["depot_code"]) if worst else None,
-        },
+            slope_name="fleet_slope_points_per_month",
+            highest_name="highest_rate_depot",
+            highest_value=str(worst["depot_code"]) if worst else None,
+        ),
     }
 
 
-depot_late_trend = _rate_single_fn(
-    depot_late_trend_report, {"fleet_late": "late"}, head=("category_code",), pick=True
-)
-
-
-depot_late_trend_rows = _scoped_rows_fn(
-    "depot",
-    "report is not a depot late trend report",
-    (
+depot_late_trend_report, depot_late_trend, depot_late_trend_rows = depot_rate_report_fn(
+    name="depot_late_trend_report",
+    doc="Late trend per depot; read-only, zero-filled, ranked by late.",
+    blank=_blank,
+    cohort_fn=_cohort,
+    extra_fn=_still_out,
+    fleet_kwargs=dict(union_keys=("customers", "assets"), max_keys=("max_late_days",)),
+    trend_fn=_trend,
+    entries_fn=lambda depots, shapes, cohort, extra, labels, fleet_trend, fleet_months, segments: (
+        _depot_entries(shapes, cohort, extra, labels, int(fleet_trend["late"]))
+    ),
+    event_key="late",
+    directions=DIRECTIONS,
+    head_extra={"grace_seconds": int(LATE_GRACE.total_seconds())},
+    month_fn=_month,
+    totals_fn=_totals,
+    single_map={"fleet_late": "late"},
+    rows_message="report is not a depot late trend report",
+    rows_keys=(
         "label",
         "returns",
         "late",

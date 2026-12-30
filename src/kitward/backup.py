@@ -53,11 +53,7 @@ def _checked_overwrite(value: bool) -> bool:
 
 
 def _publish_copy(
-    source: sqlite3.Connection,
-    destination: Path,
-    *,
-    overwrite: bool,
-    exists_code: str,
+    source: sqlite3.Connection, destination: Path, *, overwrite: bool, exists_code: str
 ) -> int:
     """Copy a database to ``destination`` via a verified temporary file."""
     if destination.exists() and destination.is_dir():
@@ -96,6 +92,12 @@ def _publish_copy(
         # failure. The temporary file is already owner-only, and link
         # and replace both carry that mode to the destination.
         size = temp.stat().st_size
+        # A stale sidecar beside the destination belongs to the file
+        # being replaced, not to the copy: left in place, SQLite
+        # replays its WAL frames over the published copy on next open
+        # and the old database resurrects over the restored one.
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(f"{destination}{suffix}").unlink(missing_ok=True)
         if overwrite:
             os.replace(temp, destination)
         else:
@@ -263,8 +265,7 @@ def restore_database(
             ).fetchone()
             if has_migrations is None:
                 raise EnvironmentError_(
-                    f"backup {source_path} has no schema_migrations table",
-                    code="bad_backup",
+                    f"backup {source_path} has no schema_migrations table", code="bad_backup"
                 )
             applied = [
                 row[0] for row in connection.execute("SELECT version FROM schema_migrations")
@@ -280,8 +281,7 @@ def restore_database(
                 )
             if sorted(applied) != list(range(1, version + 1)):
                 raise EnvironmentError_(
-                    f"backup {source_path} migration sequence has a gap",
-                    code="bad_backup",
+                    f"backup {source_path} migration sequence has a gap", code="bad_backup"
                 )
             # A version claim without exactly the schema that version
             # creates is not a Kitward database: tables with the wrong
@@ -296,8 +296,7 @@ def restore_database(
                 )
             if connection.execute("PRAGMA foreign_key_check").fetchall():
                 raise EnvironmentError_(
-                    f"backup {source_path} has foreign-key violations",
-                    code="bad_backup",
+                    f"backup {source_path} has foreign-key violations", code="bad_backup"
                 )
         except sqlite3.Error as exc:
             raise EnvironmentError_(

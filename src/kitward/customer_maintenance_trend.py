@@ -27,36 +27,19 @@ ten-year cap. Read-only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
-from kitward.category_demand_trend import (
-    _checked_limit,
-    _percent,
-)
+from kitward.category_demand_trend import _checked_limit, _percent
 from kitward.customer_late_trend import _scope_filter
-from kitward.customer_maintenance_trend_cohort import (
-    ATTRIBUTION_DAYS as _ATTRIBUTION_DAYS,
-)
-from kitward.customer_maintenance_trend_cohort import (
-    OPEN as _OPEN,
-)
-from kitward.customer_maintenance_trend_cohort import (
-    attribute as _attribute,
-)
-from kitward.customer_maintenance_trend_cohort import (
-    hire_history as _hire_history,
-)
-from kitward.customer_maintenance_trend_cohort import (
-    month as _month,
-)
-from kitward.customer_maintenance_trend_cohort import (
-    orders as _orders,
-)
-from kitward.customer_maintenance_trend_entry import (
-    customer_entries as _customer_entries,
-)
+from kitward.customer_maintenance_trend_cohort import ATTRIBUTION_DAYS as _ATTRIBUTION_DAYS
+from kitward.customer_maintenance_trend_cohort import OPEN as _OPEN
+from kitward.customer_maintenance_trend_cohort import attribute as _attribute
+from kitward.customer_maintenance_trend_cohort import hire_history as _hire_history
+from kitward.customer_maintenance_trend_cohort import month as _month
+from kitward.customer_maintenance_trend_cohort import orders as _orders
+from kitward.customer_maintenance_trend_entry import customer_entries as _customer_entries
 from kitward.depot_maintenance_trend_reading import trend as _trend
 from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
 from kitward.scoped_trend_support import complete_flags as _complete_flags
@@ -66,8 +49,9 @@ from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -76,7 +60,6 @@ __all__ = [
     "customer_maintenance_trend_rows",
 ]
 
-Instant = datetime | str
 _FLEET_KEYS = ("orders", "done", "cancelled", "done_cost_cents", "downtime_seconds", "returns")
 _TOTAL_KEYS: tuple[str, ...] = ("scheduled", "in_progress", "done", "cancelled", "resolved")
 _TOTAL_KEYS += ("open_orders",)
@@ -84,19 +67,18 @@ _TOTAL_KEYS += ("open_cost_cents", "cancelled_cost_cents", "downtime_seconds", "
 _TOTAL_KEYS += ("returns",)
 
 
-def customer_maintenance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def customer_maintenance_trend_report(call: TrendCall) -> dict[str, Any]:
     """Maintenance trend per customer; read-only, zero-filled, by cost."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, depot_code = call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
-    codes = {"customer": customer_code, "depot": depot_code, "category": category_code}
+    codes = {
+        "customer": customer_code,
+        "depot": depot_code,
+        "category": category_code,
+    }
     scopes = {
         name: _scope_filter(
             store, codes[name], table=table, field=f"{name}_code", error=f"{name}_not_found"
@@ -183,18 +165,14 @@ def customer_maintenance_trend_report(
     fleet_months = _cohort_fleet_months(
         _month,
         per_customer.values(),
-        segments,
+        [{} for _ in segments],  # cohort_fleet_months reads only the count
         union_keys=("assets", "kinds", "rentals"),
         max_keys=("max_downtime_seconds", "max_done_cost_cents"),
     )
     fleet_trend = _trend(fleet_months, labels)
     customers = store.fetch_all("SELECT code, blocked FROM customers ORDER BY code")
     entries, direction_counts, fastest = _customer_entries(
-        customers,
-        per_customer,
-        labels=labels,
-        fleet_trend=fleet_trend,
-        overdue=overdue,
+        customers, per_customer, labels=labels, fleet_trend=fleet_trend, overdue=overdue
     )
     complete = _complete_flags(segments)
     listed, _truncated = _select_entries(

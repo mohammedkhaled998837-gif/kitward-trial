@@ -13,7 +13,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from kitward.blocks import asset_by_code, check_window_free, require_serviceable, window_text
+from kitward.blocks import (
+    asset_by_code,
+    check_window_free,
+    filtered_asset_window_rows,
+    require_serviceable,
+    window_text,
+)
 from kitward.errors import StateError, ValidationError
 from kitward.maintenance_support import checked_cost as _checked_cost
 from kitward.maintenance_support import checked_id as _checked_id
@@ -226,18 +232,15 @@ def list_maintenance(
     store: Store, asset_code: str | None = None, status: str | None = None
 ) -> list[dict[str, Any]]:
     """Maintenance orders, earliest window first, optionally filtered."""
-    asset_id = asset_by_code(store, asset_code)["id"] if asset_code is not None else None
-    if status is not None and status not in MAINTENANCE_STATUSES:
-        # Hand-checked so an absurd value is never rendered into the error.
-        raise ValidationError(
-            f"status must be one of {', '.join(MAINTENANCE_STATUSES)}", code="bad_choice"
-        )
-    return store.fetch_all(
+    return filtered_asset_window_rows(
+        store,
+        asset_code,
+        status,
+        MAINTENANCE_STATUSES,
         "SELECT m.*, a.code AS asset_code FROM maintenance_orders m "
         "JOIN assets a ON a.id = m.asset_id "
         "WHERE (? IS NULL OR m.asset_id = ?) AND (? IS NULL OR m.status = ?) "
         "ORDER BY m.starts_at, m.id",
-        (asset_id, asset_id, status, status),
     )
 
 

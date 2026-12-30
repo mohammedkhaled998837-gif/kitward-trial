@@ -32,40 +32,30 @@ Everything is judged at ``as_of``; the report is read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
-from fractions import Fraction
 from typing import Any
 
 from kitward.customer_churn_risk_history import history as _history
 from kitward.customer_churn_risk_history import return_instants as _return_instants
-from kitward.customer_churn_risk_scoring import BANDS as _BANDS
 from kitward.customer_churn_risk_scoring import row as _row
-from kitward.customer_churn_risk_scoring import two_decimals as _two_decimals
 from kitward.customer_segments_support import aware_evaluation_instant as _evaluation_instant
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
-from kitward.errors import NotFoundError, ValidationError
+from kitward.customer_segments_support import risk_ranking as _risk_ranking
+from kitward.customer_segments_support import risk_totals as _risk_totals
+from kitward.customer_segments_support import risk_watchlist as _risk_watchlist
+from kitward.customer_segments_support import single_customer_risk as _single_customer_risk
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.validation import require_code
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
+from kitward.validation import bounded_check
 
 __all__ = ["Instant", "churn_risk_report", "churn_risk_rows", "customer_churn_risk"]
 
 
-def _checked_int(value: int, *, field: str, low: int, high: int) -> int:
-    """Hand-checked bounds; absurd values are never rendered."""
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValidationError(f"{field} must be between {low} and {high}", code="bad_int")
-    return value
+_checked_int = bounded_check("{field} must be between {low} and {high}")
 
 
 def churn_risk_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    window_days: int = 90,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, window_days: int = 90, limit: int | None = None
 ) -> dict[str, Any]:
     """Read-only churn-risk scores for every customer at ``as_of``.
 
@@ -86,49 +76,26 @@ def churn_risk_report(
     rows = [
         _row(row, returns.get(str(row["customer_code"]), []), moment, window) for row in history
     ]
-    rated = [row for row in rows if row["_score_exact"] is not None]
-    rated.sort(
-        key=lambda r: (
-            -r["_score_exact"],
-            -int(r["spend_trailing_365_cents"]),
-            str(r["customer_code"]),
-        )
+    rated, unrated, ranked = _risk_ranking(rows, lambda r: int(r["spend_trailing_365_cents"]))
+    watchlist = _risk_watchlist(
+        rated,
+        "rank customer_code name contact blocked band risk_score "
+        "last_returned_at recency_days spend_trailing_365_cents "
+        "value_at_risk_cents reasons",
     )
-    unrated = sorted(
-        (row for row in rows if row["_score_exact"] is None), key=lambda r: str(r["customer_code"])
-    )
-    ranked = rated + unrated
-    for position, row in enumerate(rated, start=1):
-        row["rank"] = position
-    for row in unrated:
-        row["rank"] = None
-
-    counts = {band: sum(1 for row in rows if row["band"] == band) for band in _BANDS}
-    scores = sorted(row["_score_exact"] for row in rated)
-    average = sum(scores, Fraction(0)) / len(scores) if scores else None
-    median = None
-    if scores:
-        middle = len(scores) // 2
-        median = scores[middle] if len(scores) % 2 else (scores[middle - 1] + scores[middle]) / 2
-    watchlist = [
-        {
-            "rank": row["rank"],
-            "customer_code": row["customer_code"],
-            "name": row["name"],
-            "contact": row["contact"],
-            "blocked": row["blocked"],
-            "band": row["band"],
-            "risk_score": row["risk_score"],
-            "last_returned_at": row["last_returned_at"],
-            "recency_days": row["recency_days"],
-            "spend_trailing_365_cents": row["spend_trailing_365_cents"],
-            "value_at_risk_cents": row["value_at_risk_cents"],
-            "reasons": row["reasons"],
-        }
-        for row in rated
-        if row["band"] in ("critical", "high")
-    ]
     customers = ranked if cap is None else ranked[:cap]
+    totals = _risk_totals(
+        rows,
+        rated,
+        unrated,
+        excluded,
+        {
+            "spend_trailing_365_cents": sum(int(row["spend_trailing_365_cents"]) for row in rated),
+            "value_at_risk_cents": sum(int(row["value_at_risk_cents"]) for row in rated),
+        },
+        watchlist,
+        "watchlist_value_at_risk_cents",
+    )
     for row in ranked:
         del row["_score_exact"]
     return {
@@ -136,21 +103,7 @@ def churn_risk_report(
         "window_days": window,
         "customers": customers,
         "watchlist": watchlist,
-        "totals": {
-            "customer_count": len(rows),
-            "rated_count": len(rated),
-            "unrated_count": len(unrated),
-            "excluded_not_registered_count": excluded,
-            "band_counts": counts,
-            "average_score": _two_decimals(average) if average is not None else None,
-            "median_score": _two_decimals(median) if median is not None else None,
-            "spend_trailing_365_cents": sum(int(row["spend_trailing_365_cents"]) for row in rated),
-            "value_at_risk_cents": sum(int(row["value_at_risk_cents"]) for row in rated),
-            "watchlist_count": len(watchlist),
-            "watchlist_value_at_risk_cents": sum(
-                int(entry["value_at_risk_cents"]) for entry in watchlist
-            ),
-        },
+        "totals": totals,
     }
 
 
@@ -163,18 +116,14 @@ def customer_churn_risk(
     registered after ``as_of`` is ``bad_time``; neither reads as an
     unrated customer.
     """
-    code = require_code(customer_code, field="customer code")
     moment = _evaluation_instant(as_of)
-    found = store.fetch_one("SELECT created_at FROM customers WHERE code = ?", (code,))
-    if found is None:
-        raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
-    if str(found["created_at"]) > format_instant(moment):
-        raise ValidationError(f"customer {code!r} was not registered at as_of", code="bad_time")
-    report = churn_risk_report(store, as_of=moment, window_days=window_days)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {"as_of": report["as_of"], "window_days": report["window_days"], **row}
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    return _single_customer_risk(
+        store,
+        customer_code,
+        moment,
+        lambda: churn_risk_report(store, as_of=moment, window_days=window_days),
+        ("as_of", "window_days"),
+    )
 
 
 churn_risk_rows = _customer_rows_fn(

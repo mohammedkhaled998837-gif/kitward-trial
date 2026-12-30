@@ -2,42 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
     insert_reservation,
+    order_row,
     raises_code,
 )
 from kitward import maintenance_costs
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 2, 1, tzinfo=UTC)
 END = datetime(2026, 3, 1, tzinfo=UTC)
 
 
-def _order(
-    store: Store,
-    asset_id: int,
-    kind: str,
-    starts_at: str,
-    ends_at: str,
-    status: str,
-    cost_cents: int,
-) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-        (asset_id, kind, starts_at, ends_at, status, cost_cents),
-    )
+_order = partial(order_row, created_at="2026-01-01T00:00:00Z")
 
 
 def _reading(store: Store, asset_id: int, delta: int, recorded_at: str) -> None:
@@ -185,12 +174,7 @@ def test_asset_figures_exact(world: Store) -> None:
     assert report["starts_at"] == "2026-02-01T00:00:00Z"
     assert report["ends_at"] == "2026-03-01T00:00:00Z"
     assert report["window_seconds"] == 28 * 86400
-    assert [row["asset_code"] for row in report["assets"]] == [
-        "EXC-1",
-        "GEN-1",
-        "GEN-2",
-        "IDLE-1",
-    ]
+    assert [row["asset_code"] for row in report["assets"]] == ["EXC-1", "GEN-1", "GEN-2", "IDLE-1"]
     rows = _by_code(report)
 
     gen1 = rows["GEN-1"]
@@ -312,10 +296,7 @@ def test_repeat_window_is_configurable(world: Store) -> None:
 
 def test_filters_and_iso_text_window(world: Store) -> None:
     one = maintenance_costs.maintenance_cost_report(
-        world,
-        "2026-02-01T02:00:00+02:00",
-        "2026-03-01T00:00:00Z",
-        asset_code="GEN-1",
+        world, "2026-02-01T02:00:00+02:00", "2026-03-01T00:00:00Z", asset_code="GEN-1"
     )
     assert [row["asset_code"] for row in one["assets"]] == ["GEN-1"]
     assert one["totals"]["maintenance_cost_cents"] == 45000

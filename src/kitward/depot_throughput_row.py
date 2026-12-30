@@ -11,8 +11,8 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.depot_throughput_counts import MOVEMENT_KEYS as _MOVEMENT_KEYS
-from kitward.depot_throughput_counts import SECONDS_PER_DAY
 from kitward.depot_throughput_counts import percent as _percent
 from kitward.trend_support import rounded as _two_decimals
 

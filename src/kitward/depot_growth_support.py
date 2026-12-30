@@ -11,13 +11,11 @@ from datetime import datetime
 from fractions import Fraction
 
 from kitward import markers
-from kitward.errors import ValidationError
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import MAX_WINDOW_DAYS as MAX_WINDOW_DAYS
+from kitward.trend_support import merged_seconds as merged_seconds
 from kitward.trend_support import rounded as two_decimals
 
-Instant = datetime | str
-
-SECONDS_PER_DAY = 86_400
-MAX_WINDOW_DAYS = 3_660
 ANNUALISED_MIN_DAYS = 90
 
 
@@ -34,18 +32,16 @@ def share(part: int, whole: int) -> float | None:
 
 def moment(value: Instant, *, field: str) -> datetime:
     """A whole-second instant; fractional or offset-less refused."""
-    if isinstance(value, str):
-        if "." in value:
-            raise ValidationError(f"{field} must be a whole second", code="bad_time")
-        return markers.stored_moment(value, field=field)
-    if not isinstance(value, datetime):
-        # Never render the value: absurd digit counts crash formatting.
-        raise ValidationError(f"{field} must be an aware datetime", code="bad_time")
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValidationError(f"{field} must carry an offset", code="bad_time")
-    if value.microsecond:
-        raise ValidationError(f"{field} must be a whole second", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    result = markers.checked_moment(
+        value,
+        field=field,
+        fractional_message=f"{field} must be a whole second",
+        naive_message=f"{field} must carry an offset",
+        type_message=f"{field} must be an aware datetime",
+        micro_message=f"{field} must be a whole second",
+    )
+    assert result is not None  # a required instant never defaults
+    return result
 
 
 def band(current_net: int, prior_net: int) -> str:
@@ -69,14 +65,3 @@ def annualised(current_net: int, prior_net: int, window_days: Fraction) -> float
     if not math.isfinite(rate):
         return None
     return two_decimals(Fraction(rate).limit_denominator(10**12) * 100)
-
-
-def merged_seconds(intervals: list[tuple[datetime, datetime]]) -> int:
-    merged: list[tuple[datetime, datetime]] = []
-    for start, end in sorted(intervals):
-        if merged and start <= merged[-1][1]:
-            if end > merged[-1][1]:
-                merged[-1] = (merged[-1][0], end)
-        else:
-            merged.append((start, end))
-    return sum(int((end - start).total_seconds()) for start, end in merged)

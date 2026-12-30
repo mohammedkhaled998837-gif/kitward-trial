@@ -29,8 +29,7 @@ def validate_limits(
     """
     if not isinstance(limits, Mapping):
         raise ValidationError(
-            f"limits must map depot codes to category limits, got {limits!r}",
-            code="bad_limits",
+            f"limits must map depot codes to category limits, got {limits!r}", code="bad_limits"
         )
     normalised: dict[str, dict[str, int]] = {}
     for depot_code, per_category in limits.items():

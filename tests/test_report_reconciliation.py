@@ -40,6 +40,7 @@ from conftest import (
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_vendor,
     statement_charge_cents,
@@ -74,18 +75,13 @@ def _received_asset(
     store.connection.execute(
         "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
         "VALUES ('tester', 'asset.create', 'asset', ?, ?, ?)",
-        (
-            asset_id,
-            f"{code} at {depot_code} from purchase order {po_id} line {line_id}",
-            CREATED,
-        ),
+        (asset_id, f"{code} at {depot_code} from purchase order {po_id} line {line_id}", CREATED),
     )
 
 
 def seed_world(store: Store) -> None:
     """The February world described in the module docstring."""
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     east = insert_depot(store, "EAST")
     category = insert_category(store, "POWER")
     acme = insert_customer(store, "ACME")
@@ -416,17 +412,19 @@ def test_statements_reconcile_with_balances_and_revenue(world: Store) -> None:
 
 def test_aging_buckets_sum_to_outstanding_balances(world: Store) -> None:
     aging = ledger_reports.receivables_aging(world, "2026-03-08T09:00:00Z")
-    # GAMMA owes nothing and is omitted. ACME's balance is allocated
-    # oldest-due first: rental 3 (due 20 January, 47 days) still
-    # carries 10000, rental 1 (due 6 February, exactly 30 days)
-    # carries the remaining 56279. BETA's 8888 sits on rental 2, due
-    # 9 February, 27 days past due.
+    # GAMMA owes nothing and is omitted. Each charge ages from the
+    # later of its due date and its own date (case 9), and only
+    # movements up to 8 March count: rental 3's January charge less
+    # the January payment leaves 5000 at 47 days and its 1 February
+    # cleaning 999 at 35 days, while its 10 February late charge
+    # 4001 is 26 days old; rental 1 carries 56279 at 30 days or less.
+    # BETA's 8888 sits on rental 2, due 9 February, 27 days past due.
     assert [row["customer_code"] for row in aging["customers"]] == ["ACME", "BETA"]
     acme, beta = aging["customers"]
     assert acme["balance_cents"] == 66_279
     assert acme["current_cents"] == 0
-    assert acme["days_1_30_cents"] == 56_279
-    assert acme["days_31_60_cents"] == 10_000
+    assert acme["days_1_30_cents"] == 60_280
+    assert acme["days_31_60_cents"] == 5_999
     assert acme["days_61_90_cents"] == 0
     assert acme["days_over_90_cents"] == 0
     assert acme["oldest_due_at"] == "2026-01-20T09:00:00Z"
@@ -435,8 +433,8 @@ def test_aging_buckets_sum_to_outstanding_balances(world: Store) -> None:
     assert aging["totals"] == {
         "balance_cents": 75_167,
         "current_cents": 0,
-        "days_1_30_cents": 65_167,
-        "days_31_60_cents": 10_000,
+        "days_1_30_cents": 69_168,
+        "days_31_60_cents": 5_999,
         "days_61_90_cents": 0,
         "days_over_90_cents": 0,
     }

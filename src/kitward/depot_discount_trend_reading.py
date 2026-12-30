@@ -15,8 +15,9 @@ from typing import Any
 
 from kitward.asset_charge_trend import _trend as _series_trend
 from kitward.scoped_trend_support import money_decorate_fn, money_reasons, renamed_trend_fn
+from kitward.trend_support import MONEY_DIRECTIONS
 
-DIRECTIONS = ("growing", "stable", "declining", "insufficient_data")
+DIRECTIONS = MONEY_DIRECTIONS
 
 
 # Slope, direction, momentum and streaks for monthly net discount.

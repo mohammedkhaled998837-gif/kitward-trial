@@ -10,44 +10,49 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
+from conftest import (
+    Capsys,
+    charge_rental_cli,
+    checkout_cli,
+    confirm_reservation_cli,
+    create_payment_plan_cli,
+    create_reservation_cli,
+    customer_balance_cli,
+    pay_rental_cli,
+    quote_reservation_cli,
+    refund_deposit_cli,
+    return_rental_cli,
+    run_cli_json,
+    seed_cli,
+    show_invoice_cli,
+    show_rental_cli,
+    turnaround_ready_cli,
+    write_json_file,
+)
 
-from conftest import cli_ok, create_reservation_cli, run_cli_json, seed_cli, write_json_file
 
-
-def test_grace_boundary_to_the_second(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_grace_boundary_to_the_second(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
 
     # 26 hours bills one day; one second more bills two.
-    quote = cli_ok(
+    quote = quote_reservation_cli(
         db,
         capsys,
-        "reservation",
-        "quote",
-        "--customer",
         "CUST-1",
-        "--from",
         "2026-02-02T09:00:00Z",
-        "--to",
         "2026-02-03T11:00:00Z",
-        "--asset",
         "DRILL-1",
+        ok_only=True,
     )
     assert quote["quoted_cents"] == 2_500
-    quote = cli_ok(
+    quote = quote_reservation_cli(
         db,
         capsys,
-        "reservation",
-        "quote",
-        "--customer",
         "CUST-1",
-        "--from",
         "2026-02-02T09:00:00Z",
-        "--to",
         "2026-02-03T11:00:01Z",
-        "--asset",
         "DRILL-1",
+        ok_only=True,
     )
     assert quote["quoted_cents"] == 5_000
 
@@ -55,73 +60,42 @@ def test_grace_boundary_to_the_second(tmp_path: Path, capsys: pytest.CaptureFixt
     reservation = create_reservation_cli(
         db, capsys, "CUST-1", "2026-02-02T09:00:00Z", "2026-02-03T09:00:00Z", "DRILL-1"
     )
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-02T09:00:00Z",
-        "--deposit-held",
-        "100.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-02T09:00:00Z", deposit_held="100.00"
     )
-    returned = cli_ok(
-        db, capsys, "rental", "return", str(rental["id"]), "--at", "2026-02-03T11:00:00Z"
-    )
+    returned = return_rental_cli(db, capsys, str(rental["id"]), at="2026-02-03T11:00:00Z")
     assert returned["late_days"] == 0
-    statement = cli_ok(db, capsys, "rental", "show", str(rental["id"]))
+    statement = show_rental_cli(db, capsys, str(rental["id"]))
     assert statement["charges_cents"] == 2_500
     # Returned kit sits in turnaround until marked ready; the next
     # hire cannot confirm or check out before that (README depot control).
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-02-03T12:00:00Z")
+    turnaround_ready_cli(db, capsys, "DRILL-1", at="2026-02-03T12:00:00Z")
 
     # One second past the grace on the next hire: one late day.
     reservation = create_reservation_cli(
         db, capsys, "CUST-1", "2026-02-09T09:00:00Z", "2026-02-10T09:00:00Z", "DRILL-1"
     )
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-09T09:00:00Z",
-        "--deposit-held",
-        "100.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-09T09:00:00Z", deposit_held="100.00"
     )
-    returned = cli_ok(
-        db, capsys, "rental", "return", str(rental["id"]), "--at", "2026-02-10T11:00:01Z"
-    )
+    returned = return_rental_cli(db, capsys, str(rental["id"]), at="2026-02-10T11:00:01Z")
     assert returned["late_days"] == 1
-    statement = cli_ok(db, capsys, "rental", "show", str(rental["id"]))
+    statement = show_rental_cli(db, capsys, str(rental["id"]))
     assert statement["charges_cents"] == 5_000
 
 
-def test_ledger_caps_refuse_and_exact_caps_settle(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_ledger_caps_refuse_and_exact_caps_settle(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     reservation = create_reservation_cli(
         db, capsys, "CUST-1", "2026-02-02T09:00:00Z", "2026-02-03T09:00:00Z", "DRILL-1"
     )
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-02T09:00:00Z",
-        "--deposit-held",
-        "100.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-02T09:00:00Z", deposit_held="100.00"
     )
-    cli_ok(db, capsys, "rental", "return", str(rental["id"]), "--at", "2026-02-03T09:00:00Z")
+    return_rental_cli(db, capsys, str(rental["id"]), at="2026-02-03T09:00:00Z")
     rental_id = str(rental["id"])
 
     # Writeoff above the 25.00 owed is refused and writes nothing.
@@ -141,24 +115,11 @@ def test_ledger_caps_refuse_and_exact_caps_settle(
     )
     assert code == 1
     assert document["error"] == "writeoff_exceeds_balance"
-    balance = cli_ok(db, capsys, "customer", "balance", "CUST-1")
+    balance = customer_balance_cli(db, capsys, "CUST-1")
     assert balance["balance_cents"] == 2_500
 
     # Pay in full, then a refund above net cash received is refused.
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "25.00",
-        "--rental",
-        rental_id,
-        "--method",
-        "card",
-    )
+    pay_rental_cli(db, capsys, "CUST-1", rental_id, "25.00", "card")
     code, document = run_cli_json(
         db,
         capsys,
@@ -183,62 +144,29 @@ def test_ledger_caps_refuse_and_exact_caps_settle(
     )
     assert code == 1
     assert document["error"] == "deposit_exceeded"
-    cli_ok(db, capsys, "rental", "refund-deposit", rental_id, "--amount", "100.00")
-    statement = cli_ok(db, capsys, "rental", "show", rental_id)
+    refund_deposit_cli(db, capsys, rental_id, "100.00")
+    statement = show_rental_cli(db, capsys, rental_id)
     assert statement["balance_cents"] == 0
     assert statement["deposit_refunded_cents"] == 10_000
 
 
-def test_plan_remainder_and_negative_invoice(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_plan_remainder_and_negative_invoice(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys)
     reservation = create_reservation_cli(
         db, capsys, "CUST-1", "2026-02-02T09:00:00Z", "2026-02-03T09:00:00Z", "DRILL-1"
     )
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-02T09:00:00Z",
-        "--deposit-held",
-        "0",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-02T09:00:00Z", deposit_held="0"
     )
-    cli_ok(db, capsys, "rental", "return", str(rental["id"]), "--at", "2026-02-03T09:00:00Z")
+    return_rental_cli(db, capsys, str(rental["id"]), at="2026-02-03T09:00:00Z")
     rental_id = str(rental["id"])
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        rental_id,
-        "--kind",
-        "other",
-        "--amount",
-        "75.01",
-        "--note",
-        "Agreed extra",
-    )
+    charge_rental_cli(db, capsys, rental_id, "other", "75.01", note="Agreed extra")
 
     # 100.01 over three instalments: remainder cents to the earliest.
-    plan = cli_ok(
-        db,
-        capsys,
-        "payment-plan",
-        "create",
-        "--customer",
-        "CUST-1",
-        "--instalments",
-        "3",
-        "--first-due",
-        "2026-03-01T09:00:00Z",
-        "--interval-days",
-        "30",
+    plan = create_payment_plan_cli(
+        db, capsys, "CUST-1", instalments="3", first_due="2026-03-01T09:00:00Z", interval_days="30"
     )
     amounts = [entry["amount_cents"] for entry in plan["schedule"]]
     assert amounts == [3_334, 3_334, 3_333]
@@ -261,20 +189,8 @@ def test_plan_remainder_and_negative_invoice(
     assert status["arrears_cents"] == 3_334
 
     # A goodwill adjustment outweighing charges: invoice tax floors at 0.
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        rental_id,
-        "--kind",
-        "other",
-        "--amount",
-        "-200.00",
-        "--note",
-        "Goodwill",
-    )
-    invoice = cli_ok(db, capsys, "invoice", "show", rental_id, "--tax-percent", "10")
+    charge_rental_cli(db, capsys, rental_id, "other", "-200.00", note="Goodwill")
+    invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10")
     assert invoice["subtotal_cents"] == -9_999
     assert invoice["tax_cents"] == 0
     assert invoice["total_cents"] == -9_999

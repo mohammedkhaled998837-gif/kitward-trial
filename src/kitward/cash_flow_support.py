@@ -9,10 +9,14 @@ same movements instead of each counting one table of three.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from kitward.asset_report_support import WEEK as WEEK
 from kitward.errors import ValidationError
+from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
+from kitward.scoped_trend_support import UTC as UTC
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import required_moment as moment  # noqa: F401  (re-exported)
 
@@ -87,16 +91,10 @@ def is_internal_deposit(movement: dict[str, Any]) -> bool:
     return movement["source"] == "payments" and str(movement["method"]).strip().lower() == "deposit"
 
 
-Instant = datetime | str
-
-UTC = timezone.utc
-
-DEPOSIT_REFUND_MARKER = "deposit refund"
 # Ten years of weekly buckets is far beyond any real reporting
 # window; the cap keeps a forged or mistyped window from building an
 # unbounded week list.
 MAX_WEEKS = 520
-WEEK = timedelta(days=7)
 
 
 class Week:

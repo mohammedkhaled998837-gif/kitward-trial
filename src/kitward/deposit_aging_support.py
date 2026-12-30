@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import age_bucket as bucket  # noqa: F401  (re-exported)
 from kitward.asset_report_support import evaluation_instant as evaluation_instant
-from kitward.errors import NotFoundError
+from kitward.asset_report_support import registered_filter
 from kitward.store import Store
-from kitward.validation import require_code
-
-Instant = datetime | str
+from kitward.timeparse import Instant as Instant
 
 BUCKETS = ("days_0_7", "days_8_30", "days_31_60", "days_61_90", "days_over_90", "unknown")
 
@@ -19,28 +17,8 @@ BUCKETS = ("days_0_7", "days_8_30", "days_31_60", "days_61_90", "days_over_90", 
 REFUND_MARKER = "deposit refund%"
 
 
-def bucket(age_days: int | None) -> str:
-    if age_days is None:
-        return "unknown"
-    if age_days <= 7:
-        return "days_0_7"
-    if age_days <= 30:
-        return "days_8_30"
-    if age_days <= 60:
-        return "days_31_60"
-    if age_days <= 90:
-        return "days_61_90"
-    return "days_over_90"
-
-
 def customer_filter(store: Store, customer_code: str | None) -> str | None:
-    if customer_code is None:
-        return None
-    code = require_code(customer_code, field="customer_code")
-    row = store.fetch_one("SELECT code FROM customers WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"no customer with code {code!r}", code="customer_not_found")
-    return code
+    return registered_filter(store, "customers", customer_code, field="customer_code")
 
 
 def load(store: Store, code: str | None) -> list[dict[str, Any]]:

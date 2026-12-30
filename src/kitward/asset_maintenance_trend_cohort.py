@@ -42,10 +42,7 @@ def month_bounds(
 
 
 def orders(
-    store: Store,
-    starts: datetime,
-    ends: datetime,
-    segments: list[tuple[int, int, int]],
+    store: Store, starts: datetime, ends: datetime, segments: list[tuple[int, int, int]]
 ) -> dict[str, list[dict[str, Any]]]:
     """Order counts, cost and downtime per asset-month."""
     rows = store.fetch_all(
@@ -106,8 +103,7 @@ def open_orders(store: Store, ends: datetime) -> dict[str, dict[str, int]]:
     per_asset: dict[str, dict[str, int]] = {}
     for row in rows:
         entry = per_asset.setdefault(
-            str(row["asset_code"]),
-            {"open_orders": 0, "open_overdue": 0, "open_committed_cents": 0},
+            str(row["asset_code"]), {"open_orders": 0, "open_overdue": 0, "open_committed_cents": 0}
         )
         entry["open_orders"] += 1
         entry["open_committed_cents"] += int(row["cost_cents"])

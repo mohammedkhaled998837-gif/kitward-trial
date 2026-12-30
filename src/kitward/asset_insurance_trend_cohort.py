@@ -15,6 +15,7 @@ from typing import Any
 from kitward import insurance
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import CohortMoments as _CohortMoments
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 
 SUM_KEYS = (
@@ -32,9 +33,7 @@ blank_month = _blank_month_fn(SUM_KEYS, ("insurer_count",))
 
 def aggregates(
     store: Store,
-    start: datetime,
-    end: datetime,
-    segments: list[dict[str, Any]],
+    cohort: _CohortMoments,
     scope_codes: set[str],
 ) -> dict[str, Any]:
     """Per-asset monthly cover/premium in scope, plus reconciliation.
@@ -42,6 +41,7 @@ def aggregates(
     Policies come from the insurance register itself, so readable
     and unreadable markers are judged exactly as everywhere else.
     """
+    start, end, segments = cohort
     bounds = {
         str(s["month"]): (
             parse_instant(str(s["starts_at"]), field="starts_at"),

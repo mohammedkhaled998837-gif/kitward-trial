@@ -28,27 +28,28 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from fractions import Fraction
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
 from kitward.category_demand_trend import (
     _checked_limit,
     _percent,
-    _rounded,
 )
 from kitward.depot_maintenance_trend_reading import DIRECTIONS
+from kitward.depot_maintenance_trend_reading import ROWS_KEYS as _ROWS_KEYS
 from kitward.depot_maintenance_trend_reading import blank as _blank
+from kitward.depot_maintenance_trend_reading import entry_fields as _entry_fields
 from kitward.depot_maintenance_trend_reading import month_entry as _month_entry
 from kitward.depot_maintenance_trend_reading import trend as _trend
 from kitward.kit_maintenance_trend_cohort import book as _book
 from kitward.kit_maintenance_trend_cohort import cohort as _cohort
 from kitward.kit_maintenance_trend_cohort import open_overdue as _open_overdue
+from kitward.scoped_trend_support import MAINTENANCE_FLEET_KEYS as _FLEET_KEYS
+from kitward.scoped_trend_support import MAINTENANCE_TOTAL_KEYS as _TOTAL_KEYS
 from kitward.scoped_trend_support import checked_kit_components as _checked_kit_components
 from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
 from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import month_ints as _month_ints
@@ -57,9 +58,8 @@ from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import flags
+from kitward.trend_support import TrendCall, maintenance_reasons, trend_report
 from kitward.validation import require_code
 
 __all__ = [
@@ -72,55 +72,21 @@ __all__ = [
 
 Instant = datetime | str
 _SEVERE_DOWNTIME_SECONDS = 14 * 86400
-_FLEET_KEYS = ("orders", "done", "cancelled", "done_cost_cents", "downtime_seconds")
-_TOTAL_KEYS = (
-    "scheduled",
-    "in_progress",
-    "done",
-    "cancelled",
-    "resolved",
-    "open_orders",
-    "open_cost_cents",
-    "cancelled_cost_cents",
-    "downtime_seconds",
-    "open_overdue",
-)
 
 
 def _reasons(entry: Mapping[str, Any]) -> list[str]:
     """Deterministic flags beside one kit's maintenance figures."""
-    direction = str(entry["direction"])
-    if direction == "no_orders":
-        reasons = ["no_orders"]
-    else:
-        resolved = int(entry["resolved"])
-        checks = [
-            (direction in ("strong_worsening", "worsening"), "cost_worsening"),
-            (direction in ("strong_improvement", "improving"), "cost_improving"),
-            (direction == "no_done_cost", "no_done_cost"),
-            (resolved >= 4 and int(entry["cancelled"]) * 4 >= resolved, "high_cancellation"),
-            (int(entry["max_downtime_seconds"]) >= _SEVERE_DOWNTIME_SECONDS, "severe_downtime"),
-            (int(entry["assets"]) == 1 and int(entry["orders"]) >= 4, "single_asset"),
-        ]
-        reasons = flags(checks)
-    if int(entry["open_overdue"]) > 0:
-        reasons.append("open_overdue")
-    if entry["empty"]:
-        reasons.append("empty")
-    if int(entry["unrentable_components"]) > 0:
-        reasons.append("unrentable_component")
-    return reasons
+    return maintenance_reasons(
+        entry,
+        tail_extra=(["unrentable_component"] if int(entry["unrentable_components"]) > 0 else []),
+    )
 
 
-def kit_maintenance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("kit_code", "limit")
+def kit_maintenance_trend_report(call: TrendCall) -> dict[str, Any]:
     """Maintenance trend per kit; read-only, zero-filled, ranked by cost."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    kit_code, limit = call.kit_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
     cap = _checked_limit(limit)
     wanted = require_code(kit_code, field="kit_code") if kit_code is not None else None
@@ -130,7 +96,7 @@ def kit_maintenance_trend_report(
     fleet_months = _cohort_fleet_months(
         _blank,
         cohort.values(),
-        segments,
+        [{"year": year, "month": month, "seconds": seconds} for year, month, seconds in segments],
         union_keys=("assets", "kinds"),
         max_keys=("max_downtime_seconds",),
     )
@@ -141,39 +107,19 @@ def kit_maintenance_trend_report(
         members = components[kit_id]
         months = cohort[kit_id]
         trend = _trend(months, labels)
-        done = _total(months, "done")
-        cancelled = _total(months, "cancelled")
-        resolved = done + cancelled
         entry: dict[str, Any] = {
             **_kit_entry_head(kit, members),
             "months_touched": len(segments),
         }
         entry.update(
-            scheduled=_total(months, "scheduled"),
-            in_progress=_total(months, "in_progress"),
-            done=done,
-            cancelled=cancelled,
-            resolved=resolved,
-            open_orders=_total(months, "scheduled") + _total(months, "in_progress"),
-            completion_rate_percent=_percent(done, resolved),
-            cancellation_rate_percent=_percent(cancelled, resolved),
-            open_cost_cents=_total(months, "open_cost_cents"),
-            cancelled_cost_cents=_total(months, "cancelled_cost_cents"),
-            average_done_cost_cents=(
-                _rounded(Fraction(int(trend["done_cost_cents"]), done)) if done else None
-            ),
-            share_of_done_cost_percent=_percent(
-                int(trend["done_cost_cents"]), int(fleet_trend["done_cost_cents"])
-            ),
-            cost_per_component_cents=(
-                _rounded(Fraction(int(trend["done_cost_cents"]), len(members))) if members else None
-            ),
-            downtime_seconds=_total(months, "downtime_seconds"),
-            max_downtime_seconds=max(int(month["max_downtime_seconds"]) for month in months),
-            assets=len(set().union(*(month["assets"] for month in months))),
-            kinds=len(set().union(*(month["kinds"] for month in months))),
-            **overdue[kit_id],
-            **trend,
+            _entry_fields(
+                months,
+                trend,
+                fleet_trend,
+                overdue[kit_id],
+                cost_per_key="cost_per_component_cents",
+                cost_per_divisor=len(members),
+            )
         )
         entry["months"] = [_month_entry(months[pos], labels[pos]) for pos in range(len(segments))]
         entry["reasons"] = _reasons(entry)
@@ -181,8 +127,9 @@ def kit_maintenance_trend_report(
     entries = _rank_entries(
         entries, lambda e: (-int(e["done_cost_cents"]), -int(e["orders"]), e["kit_code"])
     )
-    fastest, _steepest = _finish_exact(entries, slope_key="_exact_slope_percent")
-    direction_counts = _direction_counts(entries, DIRECTIONS)
+    fastest, _steepest, direction_counts = _finish_exact_counts(
+        entries, DIRECTIONS, slope_key="_exact_slope_percent"
+    )
     complete = _complete_flags(segments)
     shown, _truncated = _select_entries(entries, code_key="kit_code", wanted=wanted, limit=cap)
     return {
@@ -235,21 +182,6 @@ kit_maintenance_trend = _rate_single_fn(
 kit_maintenance_trend_rows = _scoped_rows_fn(
     "kit",
     "report is not a kit maintenance trend report",
-    (
-        "label",
-        "orders",
-        "scheduled",
-        "in_progress",
-        "done",
-        "cancelled",
-        "completion_rate_percent",
-        "done_cost_cents",
-        "open_cost_cents",
-        "cancelled_cost_cents",
-        "downtime_seconds",
-        "max_downtime_seconds",
-        "assets",
-        "kinds",
-    ),
+    _ROWS_KEYS,
     entry_fields=("kit_code", "components", "empty", "rank", "direction"),
 )

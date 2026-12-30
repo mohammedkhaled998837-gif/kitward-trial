@@ -2,16 +2,11 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
+from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, round_half_away as rc, ymd_h as D, unchanged
 from kitward import customer_wallet as cw
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rc(fr):
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
 # code, registered, credit limit, blocked
 CUSTOMERS = [("ALPHA-1", D(2025, 1, 1), 10000, 0), ("BRAVO-1", D(2025, 2, 1), 5000, 1),
     ("CHARLIE-1", D(2025, 3, 1), 0, 0), ("DELTA-1", D(2025, 4, 1), 0, 0),
@@ -128,24 +123,25 @@ def model(as_of, window_days=90, limit=None):
     return {"as_of": stamp(as_of), "window_days": window_days, "window_starts_at": stamp(start),
         "customers": rows[:limit] if limit is not None else rows, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys((*BANDS, "watch", "truncated", "excluded", "over", "idle", "covered_reason"), 0)
-    fixed = [D(2025, 1, 1), D(2025, 6, 4), D(2026, 1, 1), D(2026, 6, 1), D(2027, 3, 1)]
-    cases = [(at, w, lim) for at in fixed for w, lim in ((90, None), (1, 1), (3650, 1000))]
-    for _ in range(160):
-        at = D(2025, 1, 1) + timedelta(days=rng.randrange(0, 900), hours=rng.randrange(0, 24))
-        cases.append((at, rng.choice((1, 30, 90, 365, 3650)), rng.choice((None, 1, 3, 1000))))
-    for at, window, limit in cases:
-        got = cw.wallet_report(store, as_of=stamp(at), window_days=window, limit=limit)
-        assert got == model(at, window, limit)
-        full = model(at, window)
-        for row in full["customers"]:
-            seen[row["band"]] += 1; seen["over"] += row["over_refunded_cents"] > 0
-            seen["idle"] += "credit_idle" in row["reasons"]
-            seen["covered_reason"] += "custody_covers_balance" in row["reasons"]
-        seen["watch"] += bool(full["totals"]["watchlist"]); seen["excluded"] += full["totals"]["excluded_count"] > 0
-        seen["truncated"] += limit is not None and len(got["customers"]) < len(full["customers"])
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys((*BANDS, "watch", "truncated", "excluded", "over", "idle", "covered_reason"), 0)
+        fixed = [D(2025, 1, 1), D(2025, 6, 4), D(2026, 1, 1), D(2026, 6, 1), D(2027, 3, 1)]
+        cases = [(at, w, lim) for at in fixed for w, lim in ((90, None), (1, 1), (3650, 1000))]
+        for _ in range(160):
+            at = D(2025, 1, 1) + timedelta(days=rng.randrange(0, 900), hours=rng.randrange(0, 24))
+            cases.append((at, rng.choice((1, 30, 90, 365, 3650)), rng.choice((None, 1, 3, 1000))))
+        for at, window, limit in cases:
+            got = cw.wallet_report(store, as_of=stamp(at), window_days=window, limit=limit)
+            assert got == model(at, window, limit)
+            full = model(at, window)
+            for row in full["customers"]:
+                seen[row["band"]] += 1; seen["over"] += row["over_refunded_cents"] > 0
+                seen["idle"] += "credit_idle" in row["reasons"]
+                seen["covered_reason"] += "custody_covers_balance" in row["reasons"]
+            seen["watch"] += bool(full["totals"]["watchlist"]); seen["excluded"] += full["totals"]["excluded_count"] > 0
+            seen["truncated"] += limit is not None and len(got["customers"]) < len(full["customers"])
     assert all(seen[k] >= 3 for k in seen), seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = cw.wallet_report(store, as_of="2026-07-01T00:00:00Z")
@@ -183,12 +179,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             datetime(2026, 1, 1), datetime(2026, 1, 1, tzinfo=OffsetlessTz()),
             datetime(2026, 1, 1, 0, 0, 0, 500000, tzinfo=UTC)):
         if bad is None: continue  # as_of=None defaults to now, checked below
-        with raises_code(ValidationError, "bad_time") as caught: cw.wallet_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
+        with raises_code(ValidationError, "bad_time", short=True): cw.wallet_report(store, as_of=bad)  # type: ignore[arg-type]
     now_report = cw.wallet_report(store)
     assert now_report["window_days"] == 90 and now_report["totals"]["customer_count"] >= 7
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     store = Store.open(db)
     cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "

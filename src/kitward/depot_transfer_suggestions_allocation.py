@@ -10,17 +10,11 @@ pairing, and the public report shapes.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 
 from kitward import depot_capacity
 from kitward.errors import ValidationError
 from kitward.store import Store
-
-
-def rounded(value: Fraction, places: str) -> float:
-    decimal = Decimal(value.numerator) / Decimal(value.denominator)
-    return float(decimal.quantize(Decimal(places), rounding=ROUND_HALF_UP))
 
 
 def checked_limits(

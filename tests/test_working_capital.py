@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
@@ -16,6 +17,7 @@ from conftest import (
     insert_returned_rental,
     insert_vendor,
     raises_code,
+    unchanged,
 )
 from kitward.errors import ValidationError
 from kitward.store import Store
@@ -83,28 +85,14 @@ def _seed(store: Store) -> None:
     insert_payment(store, cust1, 1, "deposit", 50000, "2026-06-01T09:00:00Z")
     insert_payment(store, cust1, 1, "payment", 40000, "2026-06-10T09:00:00Z")
     insert_payment(
-        store,
-        cust1,
-        1,
-        "refund",
-        20000,
-        "2026-06-20T09:00:00Z",
-        note="Deposit refund partial",
+        store, cust1, 1, "refund", 20000, "2026-06-20T09:00:00Z", note="Deposit refund partial"
     )
     insert_charge(store, 2, "rental", 30000, "2026-05-03T09:00:00Z")
     insert_payment(store, cust2, 2, "payment", 45000, "2026-05-10T09:00:00Z")
     insert_payment(store, cust2, 2, "refund", 5000, "2026-05-12T09:00:00Z")
     insert_charge(store, 3, "rental", 20000, "2026-06-06T09:00:00Z")
     insert_payment(store, cust3, 3, "writeoff", 20000, "2026-06-25T09:00:00Z")
-    insert_payment(
-        store,
-        cust4,
-        4,
-        "refund",
-        13000,
-        "2026-06-17T09:00:00Z",
-        note="deposit refund",
-    )
+    insert_payment(store, cust4, 4, "refund", 13000, "2026-06-17T09:00:00Z", note="deposit refund")
     # Recorded after as_of: invisible to the snapshot.
     insert_charge(store, 1, "rental", 77777, "2026-07-02T09:00:00Z")
     insert_payment(store, cust1, 1, "payment", 50000, "2026-07-02T10:00:00Z")
@@ -174,9 +162,8 @@ def _seed(store: Store) -> None:
 
 def test_working_capital_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = working_capital_report(store, as_of=AS_OF, months=3)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = working_capital_report(store, as_of=AS_OF, months=3)
     totals = report["totals"]
     assert totals["receivables_cents"] == 50000
     assert totals["customer_credit_cents"] == 10000
@@ -255,12 +242,7 @@ def test_trend_and_past_instant(store: Store) -> None:
         "2026-06-30T23:59:59Z",
         "2026-07-01T00:00:00Z",
     ]
-    assert [point["net_working_capital_cents"] for point in trend] == [
-        0,
-        -10000,
-        13000,
-        13000,
-    ]
+    assert [point["net_working_capital_cents"] for point in trend] == [0, -10000, 13000, 13000]
     assert [point["change_cents"] for point in trend] == [None, -10000, 23000, 0]
     assert trend[0]["current_ratio"] is None
     assert trend[1]["customer_credit_cents"] == 10000
@@ -276,10 +258,7 @@ def test_trend_and_past_instant(store: Store) -> None:
 def test_limit_rows_and_offset(store: Store) -> None:
     _seed(store)
     limited = working_capital_report(store, as_of=AS_OF, limit=2)
-    assert [entry["customer_code"] for entry in limited["customers"]] == [
-        "CUST-1",
-        "CUST-2",
-    ]
+    assert [entry["customer_code"] for entry in limited["customers"]] == ["CUST-1", "CUST-2"]
     assert limited["customer_count"] == 4
     assert limited["totals"]["receivables_cents"] == 50000
 
@@ -328,9 +307,8 @@ def test_validation_matrix(store: Store, kwargs: dict[str, object]) -> None:
 
 
 def test_absurd_and_fractional_inputs(store: Store) -> None:
-    with raises_code(ValidationError, "bad_int"):
-        working_capital_report(store, as_of=AS_OF, limit=10**5000)
-    with raises_code(ValidationError, "bad_time"):
-        working_capital_report(store, as_of="2026-07-01T00:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        working_capital_report(store, as_of="2026-07-01T00:00:00")
+    assert_validation_refusals(
+        ("bad_int", lambda: working_capital_report(store, as_of=AS_OF, limit=10**5000)),
+        ("bad_time", lambda: working_capital_report(store, as_of="2026-07-01T00:00:00.500Z")),
+        ("bad_time", lambda: working_capital_report(store, as_of="2026-07-01T00:00:00")),
+    )

@@ -8,11 +8,14 @@ from typing import Any
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_payment,
     insert_returned_rental,
@@ -28,10 +31,8 @@ END = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
     # Replacement values are exact multiples of a 10-year daily charge:
@@ -233,12 +234,7 @@ def test_single_limit_and_rows(world: Store) -> None:
 
     report = category_profitability.category_profitability_report(world, START, END)
     rows = category_profitability.category_profitability_rows(report)
-    assert [row["category_code"] for row in rows] == [
-        "TOOL",
-        "EMPTY",
-        "unattributed",
-        "POWER",
-    ]
+    assert [row["category_code"] for row in rows] == ["TOOL", "EMPTY", "unattributed", "POWER"]
     with raises_code(ValidationError, "bad_report"):
         category_profitability.category_profitability_rows({"categories": "nope"})
     with raises_code(ValidationError, "bad_report"):
@@ -284,25 +280,19 @@ def test_empty_store(store: Store) -> None:
 
 def test_validation(world: Store) -> None:
     report = category_profitability.category_profitability_report
-    with raises_code(ValidationError, "bad_window"):
-        report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        report(world, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        report(world, START, START + timedelta(days=3661))
-    with raises_code(ValidationError, "bad_time"):
-        report(world, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        report(world, datetime(2026, 2, 1), END)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, limit=True)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, life_years=0)
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, life_years=51)
-    with raises_code(ValidationError, "bad_code"):
-        category_profitability.category_profitability(world, "not a code", START, END)
+    assert_validation_refusals(
+        ("bad_window", lambda: report(world, END, START)),
+        ("bad_window", lambda: report(world, START, START)),
+        ("bad_window", lambda: report(world, START, START + timedelta(days=3661))),
+        ("bad_time", lambda: report(world, "2026-02-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: report(world, datetime(2026, 2, 1), END)),
+        ("bad_int", lambda: report(world, START, END, limit=0)),
+        ("bad_int", lambda: report(world, START, END, limit=True)),
+        ("bad_int", lambda: report(world, START, END, limit=10**5000)),
+        ("bad_int", lambda: report(world, START, END, life_years=0)),
+        ("bad_int", lambda: report(world, START, END, life_years=51)),
+        (
+            "bad_code",
+            lambda: category_profitability.category_profitability(world, "not a code", START, END),
+        ),
+    )

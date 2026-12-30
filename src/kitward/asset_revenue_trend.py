@@ -34,8 +34,7 @@ from kitward.asset_revenue_trend_cohort import split as _split
 from kitward.asset_revenue_trend_reading import decorate as _decorate
 from kitward.asset_revenue_trend_reading import reasons as _reasons
 from kitward.asset_revenue_trend_reading import trend as _trend
-from kitward.store import Store
-from kitward.trend_support import Instant
+from kitward.trend_support import Instant, TrendCall, trend_report
 from kitward.trend_support import asset_scaffold_fn as _scaffold_fn
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
@@ -67,8 +66,7 @@ __all__ = [
 ]
 
 
-_scaffold = _scaffold_fn(
-    "replacement_cents", _aggregates, _blank_month, _SUM_KEYS, "charge_count",
+_scaffold = _scaffold_fn("replacement_cents", _aggregates, _blank_month, _SUM_KEYS, "charge_count",
     _extra_fn(kinds=_KINDS))  # fmt: skip
 
 _report = _report_fn(
@@ -89,17 +87,12 @@ _report = _report_fn(
 )
 
 
-def asset_revenue_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_revenue_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly revenue trend per asset; read-only. Bad instants, reversed/empty
     or >10-year windows and unknown filters refused; ``limit`` caps the list."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
 
     # Rental count is distinct rentals billed, not asset incidences.
     return _report(store, starts_at, ends_at, depot_code, category_code, limit)

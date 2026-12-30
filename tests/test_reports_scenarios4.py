@@ -6,104 +6,34 @@ February ledger; payment risk, customer concentration and service
 quality over the same two customers; and fleet availability, depot
 inventory and fleet renewal over one future booking.
 
-Charges and payments are stamped when they are recorded, so money
-windows are deliberately wide and instants that judge recorded money
-sit after the run; hire windows themselves are exact.
+Charges are dated by their event and payments when recorded, so
+money windows are deliberately wide and instants that judge the
+money sit after the run; hire windows themselves are exact.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
-from pathlib import Path
-
-import pytest
 
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
     WIDE_REPORT_WINDOW,
-    add_customer_cli,
+    Capsys,
     confirm_reservation_cli,
     create_reservation_cli,
-    hire_cli,
-    pay_rental_cli,
-    refund_deposit_cli,
     report_cli,
-    return_rental_cli,
-    schedule_maintenance_cli,
     seed_cli,
-    settle_rental_cli,
     stamp,
     window_cli_args,
 )
-from conftest import cli_ok as ok
+from conftest import february_ledger as _february_ledger
 
 FLEET = (GENERATOR_CLI_ASSET, DRILL_CLI_ASSET)
 FEBRUARY = window_cli_args("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z")
 
 
-def _february_ledger(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    """Two February hires and one completed maintenance order.
-
-    CUST-1 hires the generator for two days at 100.00 a day, returns
-    it with 20.00 damage and 5.00 cleaning, pays 125.00 of the
-    225.00 billed and gets 200.00 of the 500.00 deposit back, so
-    100.00 is still owed and 300.00 of custody is still held.
-    CUST-2 hires the drill for one day at 40.00 and settles in full.
-    Completed maintenance starting in February costs 75.00.
-    """
-    seed_cli(db, capsys, assets=FLEET)
-    add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
-
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
-    return_rental_cli(
-        db,
-        capsys,
-        str(rental_one),
-        at="2026-02-04T09:00:00Z",
-        damage="20.00",
-        cleaning="5.00",
-    )
-    pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "125.00", "card")
-    refund_deposit_cli(db, capsys, str(rental_one), "200.00")
-
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-02-02T09:00:00Z",
-        "2026-02-03T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
-    )
-    return_rental_cli(db, capsys, str(rental_two), at="2026-02-03T09:00:00Z")
-    settle_rental_cli(db, capsys, "CUST-2", str(rental_two), "40.00", "card", "200.00")
-
-    code, order = schedule_maintenance_cli(
-        db,
-        capsys,
-        "GEN-1",
-        kind="service",
-        starts_at="2026-02-10T09:00:00Z",
-        ends_at="2026-02-11T09:00:00Z",
-    )
-    assert code == 0, order
-    ok(db, capsys, "maintenance", "start", str(order["id"]))
-    ok(db, capsys, "maintenance", "complete", str(order["id"]), "--cost", "75.00")
-
-
-def test_realization_cost_structure_and_booking_quality_agree(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_realization_cost_structure_and_booking_quality_agree(db: str, capsys: Capsys) -> None:
     _february_ledger(db, capsys)
 
     revenue = report_cli(db, capsys, "revenue", *WIDE_REPORT_WINDOW)
@@ -160,13 +90,7 @@ def test_realization_cost_structure_and_booking_quality_agree(
     assert totals["mean_score"] == 94.31
     assert totals["median_score"] == 94.31
     assert totals["quoted_weighted_mean_score"] == 90.51
-    assert totals["band_counts"] == {
-        "excellent": 1,
-        "good": 1,
-        "fair": 0,
-        "poor": 0,
-        "critical": 0,
-    }
+    assert totals["band_counts"] == {"excellent": 1, "good": 1, "fair": 0, "poor": 0, "critical": 0}
     assert totals["perfect_count"] == 1
     assert totals["provisional_count"] == 0
     assert totals["quoted_cents"] == 24_000
@@ -180,28 +104,27 @@ def test_realization_cost_structure_and_booking_quality_agree(
     assert totals["at_risk_count"] == 0
 
 
-def test_payment_risk_concentration_and_service_quality(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_payment_risk_concentration_and_service_quality(db: str, capsys: Capsys) -> None:
     _february_ledger(db, capsys)
 
     # Judged 91 days after the run, CUST-1's unpaid 100.00 is a lot
     # over ninety days old: full arrears points, exposure and
-    # overdue shares of 100.00 against 225.00 billed, and the same
-    # share not paid in cash within thirty days. CUST-2 paid in
-    # full at once and scores nothing.
+    # overdue shares of 100.00 against 225.00 billed. The February
+    # charges were paid at recording time, months later, so no
+    # cash landed within thirty days of a charge and settlement
+    # speed takes its full points. CUST-2 owes nothing but paid
+    # just as late, so settlement speed alone puts it on watch.
     as_of = stamp(datetime.now(timezone.utc) + timedelta(days=91))
     risk = report_cli(db, capsys, "customer-payment-risk", "--at", as_of)
     rows = {row["customer_code"]: row for row in risk["customers"]}
     slow = rows["CUST-1"]
     assert slow["rank"] == 1
     assert slow["band"] == "high"
-    assert slow["risk_score"] == 58.89
+    assert slow["risk_score"] == 70.0
     assert slow["components"] == {
         "arrears_age": 30.0,
         "exposure": 11.11,
-        "settlement_speed": 8.89,
+        "settlement_speed": 20.0,
         "writeoff_history": 0.0,
         "overdue_share": 8.89,
     }
@@ -209,25 +132,25 @@ def test_payment_risk_concentration_and_service_quality(
     assert slow["open_cents"] == 10_000
     assert slow["unallocated_cents"] == 0
     assert slow["overdue_cents"] == 10_000
-    assert slow["paid_within_30_cents"] == 12_500
-    assert slow["paid_within_30_percent"] == 55.56
+    assert slow["paid_within_30_cents"] == 0
+    assert slow["paid_within_30_percent"] == 0.0
     assert slow["deposit_custody_cents"] == 30_000
-    assert slow["expected_loss_cents"] == 5_889
+    assert slow["expected_loss_cents"] == 7_000
     prompt = rows["CUST-2"]
-    assert prompt["band"] == "low"
-    assert prompt["risk_score"] == 0.0
+    assert prompt["band"] == "watch"
+    assert prompt["risk_score"] == 20.0
     assert prompt["balance_cents"] == 0
     assert prompt["expected_loss_cents"] == 0
     totals = risk["totals"]
     assert totals["customer_count"] == 2
     assert totals["rated_count"] == 2
-    assert totals["average_score"] == 29.44
-    assert totals["median_score"] == 29.44
+    assert totals["average_score"] == 45.0
+    assert totals["median_score"] == 45.0
     assert totals["gross_billed_cents"] == 26_500
     assert totals["balance_owed_cents"] == 10_000
     assert totals["overdue_cents"] == 10_000
     assert totals["writeoff_cents"] == 0
-    assert totals["expected_loss_cents"] == 5_889
+    assert totals["expected_loss_cents"] == 7_000
     assert totals["watchlist_count"] == 1
     assert [entry["customer_code"] for entry in risk["watchlist"]] == ["CUST-1"]
 
@@ -291,10 +214,7 @@ def test_payment_risk_concentration_and_service_quality(
     assert totals["watchlist_count"] == 0
 
 
-def test_availability_inventory_and_renewal_over_one_booking(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_availability_inventory_and_renewal_over_one_booking(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
 
     # The generator is confirmed out for the first two days of a
@@ -343,11 +263,7 @@ def test_availability_inventory_and_renewal_over_one_booking(
     # sit in the one depot and partition its fleet exactly.
     inventory = report_cli(db, capsys, "depot-inventory", "--at", stamp(start))
     totals = inventory["totals"]
-    assert totals["homed"] == {
-        "count": 2,
-        "replacement_cents": 545_000,
-        "daily_rate_cents": 14_000,
-    }
+    assert totals["homed"] == {"count": 2, "replacement_cents": 545000, "daily_rate_cents": 14000}
     assert totals["on_hand"]["count"] == 2
     assert totals["on_hand"]["replacement_cents"] == 545_000
     assert totals["out_on_hire"]["count"] == 0

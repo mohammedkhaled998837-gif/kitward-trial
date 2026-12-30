@@ -27,30 +27,22 @@ from kitward.ledger import (
     reservation_lines,
 )
 from kitward.money import format_money
-from kitward.rentals_availability import (
-    require_assets_available as _require_assets_available,
-)
+from kitward.rentals_availability import require_assets_available as _require_assets_available
 from kitward.rentals_availability import (
     require_early_checkout_clear as _require_early_checkout_clear,
 )
 from kitward.rentals_checks import LATE_GRACE, RENTAL_STATUSES
-from kitward.rentals_checks import MAX_STORED_INT as _MAX_STORED_INT
 from kitward.rentals_checks import checked_id as _checked_id
 from kitward.rentals_checks import checked_nonnegative_cents as _checked_nonnegative_cents
 from kitward.rentals_checks import require_aware as _require_aware
 from kitward.rentals_checks import reservation_row as _reservation_row
-from kitward.store import Store, utc_now
+from kitward.store import Store, refuse_future_money_event, utc_now
 from kitward.timeparse import format_instant, late_days, parse_instant
 from kitward.turnaround import queue_returned_assets
+from kitward.validation import MAX_ID as _MAX_STORED_INT
 from kitward.validation import optional_text, require_actor
 
-__all__ = [
-    "LATE_GRACE",
-    "RENTAL_STATUSES",
-    "checkout",
-    "list_rentals",
-    "return_rental",
-]
+__all__ = ["LATE_GRACE", "RENTAL_STATUSES", "checkout", "list_rentals", "return_rental"]
 
 
 def checkout(
@@ -73,6 +65,7 @@ def checkout(
     reservation_id = _checked_id(reservation_id, field="reservation_id")
     checked_out_at = _require_aware(checked_out_at, field="checked_out_at")
     deposit_held_cents = _checked_nonnegative_cents(deposit_held_cents, field="deposit_held_cents")
+    refuse_future_money_event(store, checked_out_at, event="checkout")
     with store.transaction():
         reservation = _reservation_row(store, reservation_id)
         if reservation["status"] != "confirmed":
@@ -175,7 +168,14 @@ def checkout(
             ),
         )
         rental_id = int(cursor.lastrowid or 0)
-        insert_charge(store, rental_id, "rental", int(reservation["quoted_cents"]), "quoted rental")
+        insert_charge(
+            store,
+            rental_id,
+            "rental",
+            int(reservation["quoted_cents"]),
+            "quoted rental",
+            event_at=checked_out_at,
+        )
         if waiver["percent"]:
             insert_charge(
                 store,
@@ -183,6 +183,7 @@ def checkout(
                 "other",
                 waiver["fee_cents"],
                 damage_waiver.terms(waiver["percent"], waiver["fee_cents"], waiver["cap_cents"]),
+                event_at=checked_out_at,
             )
         if deposit_held_cents > 0:
             insert_payment(
@@ -193,6 +194,7 @@ def checkout(
                 deposit_held_cents,
                 "",
                 "deposit held at checkout",
+                event_at=checked_out_at,
             )
         store.connection.execute(
             "UPDATE reservations SET status = 'fulfilled' WHERE id = ?", (reservation_id,)
@@ -249,6 +251,7 @@ def return_rental(
     if not isinstance(note, str):
         raise ValidationError("note must be text", code="bad_text")
     note = optional_text(note, field="note")
+    refuse_future_money_event(store, returned_at, event="return")
     with store.transaction():
         rental = rental_row(store, rental_id)
         if rental["status"] != "out":
@@ -276,8 +279,7 @@ def return_rental(
         lines = [line for line in lines if int(line["asset_id"]) not in already_returned]
         if not lines:
             raise StateError(
-                f"rental {rental_id} has no assets still out; it cannot be returned",
-                code="not_out",
+                f"rental {rental_id} has no assets still out; it cannot be returned", code="not_out"
             )
         if meter_hours is not None:
             if len(lines) != 1:
@@ -312,6 +314,7 @@ def return_rental(
                     "late",
                     days_late * daily_total,
                     f"{days_late} late day(s) at {format_money(daily_total)} per day",
+                    event_at=returned_at,
                 )
             )
         # Same waiver assessment as a partial return: the cap is once
@@ -328,11 +331,20 @@ def return_rental(
                     f"shop absorbed {format_money(damage_waived)}"
                 )
             charges_added.append(
-                insert_charge(store, rental_id, "damage", damage_charged, damage_note)
+                insert_charge(
+                    store, rental_id, "damage", damage_charged, damage_note, event_at=returned_at
+                )
             )
         if cleaning_cents > 0:
             charges_added.append(
-                insert_charge(store, rental_id, "cleaning", cleaning_cents, note or "cleaning")
+                insert_charge(
+                    store,
+                    rental_id,
+                    "cleaning",
+                    cleaning_cents,
+                    note or "cleaning",
+                    event_at=returned_at,
+                )
             )
         store.connection.execute(
             "UPDATE rentals SET status = 'returned', returned_at = ? WHERE id = ?",
@@ -341,11 +353,7 @@ def return_rental(
         # Returned equipment goes through turnaround (cleaning and
         # inspection) before it can be booked or checked out again.
         turnaround_codes = queue_returned_assets(
-            store,
-            actor,
-            rental_id,
-            [int(line["asset_id"]) for line in lines],
-            at=returned_at,
+            store, actor, rental_id, [int(line["asset_id"]) for line in lines], at=returned_at
         )
         store.audit(
             actor,
@@ -367,9 +375,7 @@ def return_rental(
 
 
 def list_rentals(
-    store: Store,
-    status: str | None = None,
-    overdue_as_of: datetime | None = None,
+    store: Store, status: str | None = None, overdue_as_of: datetime | None = None
 ) -> list[dict[str, Any]]:
     """Rentals in due order, optionally filtered by status or overdue-ness.
 

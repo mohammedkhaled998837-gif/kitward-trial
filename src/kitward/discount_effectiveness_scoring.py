@@ -8,12 +8,12 @@ discount-code usage beside the quote figures.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.discount_codes import DISCOUNT_ACTION
+from kitward.discount_codes_usage import DETAIL as DETAIL
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import percent as percent
@@ -21,9 +21,6 @@ from kitward.trend_support import rounded as rounded
 
 BANDS = ("premium", "none", "shallow", "standard", "deep", "extreme", "no_list")
 OUTCOMES = ("returned", "out", "confirmed_pending", "draft_pending", "cancelled", "expired")
-DETAIL = re.compile(
-    r"^code (\S+) customer (\S+) quoted_cents (\d+) discount_cents (\d+) total_cents (\d+)$"
-)
 
 
 def per_day(total: int, line_days: int) -> float | None:

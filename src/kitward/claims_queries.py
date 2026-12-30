@@ -21,9 +21,7 @@ def get_claim(store: Store, claim_id: int) -> dict[str, Any]:
 
 
 def list_claims(
-    store: Store,
-    rental_id: int | None = None,
-    status: str | None = None,
+    store: Store, rental_id: int | None = None, status: str | None = None
 ) -> list[dict[str, Any]]:
     """Claims in opening order, optionally filtered.
 

@@ -9,31 +9,22 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.asset_report_support import scoped_assets as _scoped_assets
-from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.timeparse import parse_instant
-from kitward.validation import require_code
+from kitward.trend_support import known_filter_codes
 
 
 def _assets(
-    store: Store,
-    asset_code: str | None,
-    depot_code: str | None,
-    category_code: str | None,
+    store: Store, asset_code: str | None, depot_code: str | None, category_code: str | None
 ) -> list[dict[str, Any]]:
-    asset = require_code(asset_code, field="asset_code") if asset_code is not None else None
-    depot = require_code(depot_code, field="depot_code") if depot_code is not None else None
-    category = (
-        require_code(category_code, field="category_code") if category_code is not None else None
+    asset, depot, category = known_filter_codes(
+        store,
+        (
+            (asset_code, "asset_code", "asset"),
+            (depot_code, "depot_code", "depot"),
+            (category_code, "category_code", "category"),
+        ),
     )
-    checks = (
-        (asset, "SELECT id FROM assets WHERE code = ?", "asset"),
-        (depot, "SELECT id FROM depots WHERE code = ?", "depot"),
-        (category, "SELECT id FROM categories WHERE code = ?", "category"),
-    )
-    for code, query, label in checks:
-        if code is not None and store.fetch_one(query, (code,)) is None:
-            raise NotFoundError(f"no {label} with code {code!r}", code=f"{label}_not_found")
     return _scoped_assets(
         store,
         "a.id AS id, a.code AS code, a.status AS status, "

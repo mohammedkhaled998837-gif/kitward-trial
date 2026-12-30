@@ -2,21 +2,17 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+import random; from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
     insert_category, insert_charge, insert_customer, insert_depot, raises_code,
-    run_cli_json, seed_cli)
+    run_cli_json, seed_cli,
+    UTC, fraction_2dp as rnd, stamp,
+    unchanged, md_h as M, percent_2dp as pct,
+)
 from kitward import late_return_analytics as late; from kitward.store import Store
 from kitward.errors import NotFoundError, ValidationError
-UTC = timezone.utc; BASE = datetime(2026, 1, 1, tzinfo=UTC); GRACE = 7200
-def M(m, d, h=9, mi=0, s=0): return datetime(2026, m, d, h, mi, s, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to 2dp, half away from zero
-    scaled = abs(fr * 100)
-    return (-1 if fr < 0 else 1) * ((2 * scaled.numerator + scaled.denominator)
-                                    // (2 * scaled.denominator)) / 100
-def pct(part, total): return None if total <= 0 else rnd(Fraction(part * 100, total))
+BASE = datetime(2026, 1, 1, tzinfo=UTC); GRACE = 7200
 ASSETS = {"GEN-1": ("NORTH", "POWER"), "DRILL-1": ("NORTH", "LIFT"), "SAW-1": ("SOUTH", "LIFT"),
           "VAN-1": ("SOUTH", "POWER"), "OLD-1": ("EAST", "POWER")}
 # customer, lines (asset, rate), due, returned (None = still out), charges
@@ -148,36 +144,38 @@ def model(start, end, customer=None, depot=None, category=None, limit=None):
             "total_overdue_seconds": sum(r["overdue_seconds"] for r in overdue),
             "max_overdue_seconds": max((r["overdue_seconds"] for r in overdue), default=None)}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20260214)
-    windows = [(M(1, 1, 0), M(3, 1, 0)), (M(2, 1, 0), M(3, 1, 0)), (BASE, M(5, 1, 0)),
-               (M(4, 1, 0), M(4, 3, 0)), (M(3, 20, 0), M(3, 21, 0)), (M(4, 1, 0), M(4, 2, 10)),
-               (M(2, 24, 0), M(2, 25, 10)), (M(3, 4, 0), M(3, 5, 10))]
-    for _ in range(160):
-        start = BASE + timedelta(days=rng.randrange(110), hours=rng.choice((0, 9)))
-        windows.append((start, start + timedelta(days=rng.randrange(1, 61))))
-    seen: dict[str, Any] = {key: 0 for key in ("truncated", "unattributed", "repeat",
-        "billable", "grace_out", "early", "within_grace", "waived", "extra", "empty")}; seen["buckets"] = set()
-    for index, (start, end) in enumerate(windows):
-        customer = rng.choice((None, None, "CUST-1", "CUST-3", "CUST-5"))
-        depot = rng.choice((None, None, "NORTH", "SOUTH", "EAST"))
-        category = rng.choice((None, None, "POWER", "LIFT", "EMPTYCAT"))
-        limit = rng.choice((None, 1, 2, 1000))
-        if index < 8: customer = depot = category = None; limit = 1  # fixed: every state
-        report = late.late_return_report(store, start, end, customer_code=customer,
-            depot_code=depot, category_code=category, limit=limit)
-        assert report == model(start, end, customer, depot, category, limit), \
-            (start, end, customer, depot, category, limit)
-        t, o = report["totals"], report["still_out_overdue"]
-        for key, hit in (("truncated", len(report["by_customer"]) < report["customer_count"]),
-                ("unattributed", t["unattributed_rentals"] > 0), ("early", t["early_count"] > 0),
-                ("repeat", report["repeat_offender_count"] > 0), ("billable", o["billable_count"]),
-                ("grace_out", o["count"] > o["billable_count"]), ("empty", not t["returned_count"]),
-                ("within_grace", t["within_grace_count"] > 0), ("waived", t["late_variance_cents"] < 0),
-                ("extra", t["late_variance_cents"] > 0)): seen[key] += bool(hit)
-        seen["buckets"].update(b["bucket"] for b in report["buckets"] if b["returned_count"])
-    for key, count in seen.items():
-        if key != "buckets": assert count >= 3, (key, seen)  # sweep reached every state
-    assert seen["buckets"] == {name for name, _, _ in BUCKETS}; assert audit_count(store) == before
+    world(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20260214)
+        windows = [(M(1, 1, 0), M(3, 1, 0)), (M(2, 1, 0), M(3, 1, 0)), (BASE, M(5, 1, 0)),
+                   (M(4, 1, 0), M(4, 3, 0)), (M(3, 20, 0), M(3, 21, 0)), (M(4, 1, 0), M(4, 2, 10)),
+                   (M(2, 24, 0), M(2, 25, 10)), (M(3, 4, 0), M(3, 5, 10))]
+        for _ in range(160):
+            start = BASE + timedelta(days=rng.randrange(110), hours=rng.choice((0, 9)))
+            windows.append((start, start + timedelta(days=rng.randrange(1, 61))))
+        seen: dict[str, Any] = {key: 0 for key in ("truncated", "unattributed", "repeat",
+            "billable", "grace_out", "early", "within_grace", "waived", "extra", "empty")}; seen["buckets"] = set()
+        for index, (start, end) in enumerate(windows):
+            customer = rng.choice((None, None, "CUST-1", "CUST-3", "CUST-5"))
+            depot = rng.choice((None, None, "NORTH", "SOUTH", "EAST"))
+            category = rng.choice((None, None, "POWER", "LIFT", "EMPTYCAT"))
+            limit = rng.choice((None, 1, 2, 1000))
+            if index < 8: customer = depot = category = None; limit = 1  # fixed: every state
+            report = late.late_return_report(store, start, end, customer_code=customer,
+                depot_code=depot, category_code=category, limit=limit)
+            assert report == model(start, end, customer, depot, category, limit), \
+                (start, end, customer, depot, category, limit)
+            t, o = report["totals"], report["still_out_overdue"]
+            for key, hit in (("truncated", len(report["by_customer"]) < report["customer_count"]),
+                    ("unattributed", t["unattributed_rentals"] > 0), ("early", t["early_count"] > 0),
+                    ("repeat", report["repeat_offender_count"] > 0), ("billable", o["billable_count"]),
+                    ("grace_out", o["count"] > o["billable_count"]), ("empty", not t["returned_count"]),
+                    ("within_grace", t["within_grace_count"] > 0), ("waived", t["late_variance_cents"] < 0),
+                    ("extra", t["late_variance_cents"] > 0)): seen[key] += bool(hit)
+            seen["buckets"].update(b["bucket"] for b in report["buckets"] if b["returned_count"])
+        for key, count in seen.items():
+            if key != "buckets": assert count >= 3, (key, seen)  # sweep reached every state
+        assert seen["buckets"] == {name for name, _, _ in BUCKETS}
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = late.late_return_report(store, M(2, 1, 0), M(3, 1, 0))
     assert empty["totals"]["returned_count"] == 0 and empty["by_customer"] == []
@@ -219,12 +217,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
                 20260201, datetime(2026, 2, 1), datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC),
                 *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz))):
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught:
+            with raises_code(ValidationError, "bad_time", short=True):
                 late.late_return_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
     with raises_code(NotFoundError, "customer_not_found"): late.customer_late_returns(store, "NOPE", start, end)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); opened = Store.open(db)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); opened = Store.open(db)
     cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
     asset = int(opened.fetch_one("SELECT id FROM assets", ())["id"])  # type: ignore
     rental(opened, 900, cust, [(asset, 10000)], M(2, 9), M(2, 12, 12))

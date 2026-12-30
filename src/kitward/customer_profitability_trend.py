@@ -32,16 +32,13 @@ everyone, and a customer filter keeps the fleet rank. Exact cents.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
-from kitward.customer_profitability_trend_cohort import KINDS as _KINDS
+from kitward.asset_report_support import CHARGE_KINDS as _KINDS
 from kitward.customer_profitability_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.customer_profitability_trend_cohort import aggregates as _aggregates
 from kitward.customer_profitability_trend_entry import entries_and_fleet as _entries_and_fleet
-from kitward.customer_profitability_trend_reading import (
-    DIRECTIONS as _DIRECTIONS,
-)
+from kitward.customer_profitability_trend_reading import DIRECTIONS as _DIRECTIONS
 from kitward.scoped_trend_support import direction_counts as _direction_counts
 from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
@@ -50,9 +47,8 @@ from kitward.scoped_trend_support import require_known_code as _require_known_co
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -62,14 +58,8 @@ __all__ = [
 ]
 
 
-def profitability_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def profitability_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly profitability trend per customer; read-only.
 
     Fractional, naive or offset-less instants, reversed/empty windows
@@ -77,6 +67,8 @@ def profitability_trend_report(
     only that customer (unknown is ``customer_not_found``) at its fleet
     rank; fleet months and totals always cover every customer.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, limit = call.customer_code, call.limit
     win = _report_window(starts_at, ends_at, limit, customer_code, field="customer_code")
     _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
 

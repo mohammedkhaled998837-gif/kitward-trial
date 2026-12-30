@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
 
 from conftest import (
+    OffsetlessTz,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_payment,
     insert_returned_rental,
     raises_code,
+    unchanged,
 )
 from kitward import depot_profitability as dp
 from kitward import profit_waterfall
@@ -28,8 +32,7 @@ FEB = ("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z")
 
 
 def seed_world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST")
     power = insert_category(store, "POWER")
     acme = insert_customer(store, "ACME")
@@ -108,9 +111,8 @@ def by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def test_exact_walk_wear_and_capital_return(store: Store) -> None:
     seed_world(store)
-    before = audit_count(store)
-    report = dp.depot_profitability_report(store, *FEB)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = dp.depot_profitability_report(store, *FEB)
     assert report["prior_starts_at"] == "2026-01-04T00:00:00Z"
     assert report["band"] == "healthy"
     assert report["flags"] == ["writeoffs_present"]
@@ -260,10 +262,10 @@ def test_limit_single_and_rows(store: Store) -> None:
     assert north["prior_net_revenue_cents"] == 50_000
     assert north["reasons"] == "low_utilization"
     assert "prior" not in north
-    with raises_code(ValidationError, "bad_report"):
-        dp.depot_profitability_rows({"depots": [{"depot_code": "NORTH"}]})
-    with raises_code(ValidationError, "bad_report"):
-        dp.depot_profitability_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: dp.depot_profitability_rows({"depots": [{"depot_code": "NORTH"}]})),
+        ("bad_report", lambda: dp.depot_profitability_rows({})),
+    )
 
 
 def test_registration_clips_exposure_wear_and_booked_time(store: Store) -> None:
@@ -314,14 +316,6 @@ def test_empty_store(store: Store) -> None:
     assert report["totals"]["economic_margin_percent"] is None
 
 
-class _OffsetLess(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_validation_and_offset_equivalence(store: Store) -> None:
     seed_world(store)
     aware = dp.depot_profitability_report(
@@ -335,7 +329,7 @@ def test_validation_and_offset_equivalence(store: Store) -> None:
     bad_windows = [
         ("2026-02-01T00:00:00.500Z", FEB[1]),
         (datetime(2026, 2, 1), FEB[1]),
-        (datetime(2026, 2, 1, tzinfo=_OffsetLess()), FEB[1]),
+        (datetime(2026, 2, 1, tzinfo=OffsetlessTz()), FEB[1]),
         (10**5000, FEB[1]),
         (FEB[1], FEB[0]),
         (FEB[0], FEB[0]),

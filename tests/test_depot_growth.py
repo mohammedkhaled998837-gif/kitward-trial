@@ -2,38 +2,36 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta
 
 import pytest
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_returned_rental,
     raises_code,
     stamp,
 )
+from conftest import OffsetlessTz as _NoOffset
 from kitward import depot_growth
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 END = START + timedelta(days=28)
 DAY = 86_400
 
 
 def _rental(
-    store: Store,
-    rental_id: int,
-    customer: int,
-    assets: list[int],
-    checkout: datetime,
-    days: int,
+    store: Store, rental_id: int, customer: int, assets: list[int], checkout: datetime, days: int
 ) -> None:
     insert_returned_rental(
         store,
@@ -48,8 +46,7 @@ def _rental(
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     east = insert_depot(store, "EAST", active=0)
     insert_depot(store, "WEST")
     power = insert_category(store, "POWER")
@@ -98,12 +95,7 @@ def test_growth_exact(world: Store) -> None:
     assert report["prior_starts_at"] == "2026-02-01T09:00:00Z"
     assert report["prior_ends_at"] == "2026-03-01T09:00:00Z"
     assert report["window_days"] == 28.0
-    assert [entry["depot_code"] for entry in report["depots"]] == [
-        "SOUTH",
-        "NORTH",
-        "EAST",
-        "WEST",
-    ]
+    assert [entry["depot_code"] for entry in report["depots"]] == ["SOUTH", "NORTH", "EAST", "WEST"]
     depots = _by_code(report)
 
     south = depots["SOUTH"]
@@ -214,10 +206,10 @@ def test_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["depot_code"] == "SOUTH"
     assert rows[0]["net_growth_percent"] == 100.0
     assert rows[1]["reasons"] == "fleet_growing"
-    with raises_code(ValidationError, "bad_report"):
-        depot_growth.growth_rows({"depots": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        depot_growth.growth_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: depot_growth.growth_rows({"depots": "nope"})),
+        ("bad_report", lambda: depot_growth.growth_rows({})),
+    )
 
 
 def test_new_and_declining_bands(store: Store) -> None:
@@ -279,33 +271,23 @@ def test_empty_store_and_offset_equivalence(store: Store) -> None:
     assert offset == aware
 
 
-class _NoOffset(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_validation(store: Store) -> None:
     insert_depot(store, "ONLY")
-    with raises_code(ValidationError, "bad_window"):
-        depot_growth.growth_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_growth.growth_report(store, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_growth.growth_report(store, START, START + timedelta(days=3_661))
-    with raises_code(ValidationError, "bad_time"):
-        depot_growth.growth_report(store, START.replace(microsecond=1), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_growth.growth_report(store, START.replace(tzinfo=None), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_growth.growth_report(store, START.replace(tzinfo=_NoOffset()), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_growth.growth_report(store, "2026-03-01T09:00:00.500Z", END)
+    assert_validation_refusals(
+        ("bad_window", lambda: depot_growth.growth_report(store, END, START)),
+        ("bad_window", lambda: depot_growth.growth_report(store, START, START)),
+        (
+            "bad_window",
+            lambda: depot_growth.growth_report(store, START, START + timedelta(days=3_661)),
+        ),
+        ("bad_time", lambda: depot_growth.growth_report(store, START.replace(microsecond=1), END)),
+        ("bad_time", lambda: depot_growth.growth_report(store, START.replace(tzinfo=None), END)),
+        (
+            "bad_time",
+            lambda: depot_growth.growth_report(store, START.replace(tzinfo=_NoOffset()), END),
+        ),
+        ("bad_time", lambda: depot_growth.growth_report(store, "2026-03-01T09:00:00.500Z", END)),
+    )
     for bad_limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             depot_growth.growth_report(store, START, END, limit=bad_limit)  # type: ignore[arg-type]

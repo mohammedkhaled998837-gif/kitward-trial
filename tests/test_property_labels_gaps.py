@@ -33,6 +33,7 @@ from conftest import (
     run_cli,
     seed_fleet,
 )
+from conftest import money_text as money
 from kitward import labels
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -64,12 +65,6 @@ def bad(value: object) -> Any:
 
 def cleaned(text: str) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in text).split())
-
-
-def money(cents: int) -> str:
-    sign = "-" if cents < 0 else ""
-    whole, part = divmod(abs(cents), 100)
-    return f"{sign}{whole}.{part:02d}"
 
 
 def wrap(text: str, width: int, indent: str = "") -> list[str]:
@@ -275,8 +270,7 @@ def seed_rental(store: Store, rental_id: int, lines: list[tuple[int, int, int]],
     insert_returned_rental(store, rental_id, 1, [line[0] for line in lines],
                            checked_out_at=OUT, due_at=DUE, deposit_held_cents=10**14)
     conn = store.connection
-    conn.execute("UPDATE reservations SET quoted_cents=1,deposit_cents=0 WHERE id=?",
-                 (rental_id,))
+    conn.execute("UPDATE reservations SET quoted_cents=1,deposit_cents=0 WHERE id=?", (rental_id,))
     conn.executemany(
         "UPDATE reservation_lines SET daily_rate_cents=?,deposit_cents=? "
         "WHERE reservation_id=? AND asset_id=?",
@@ -382,8 +376,7 @@ def test_corrupt_fields_the_sibling_matrix_misses(store: Store) -> None:
     assert labels.asset_label(store, "GEN-1") == label_model(BY_CODE["GEN-1"], 42)
     assert labels.label_sheet(store, ["GEN-1"]) == \
         "Page 1 of 1\n\n" + label_model(BY_CODE["GEN-1"], 42)
-    assert labels.kit_packing_list(store, "KIT-X") == \
-        kit_model("KIT-X", "Kit", ["GEN-1"], 72)
+    assert labels.kit_packing_list(store, "KIT-X") == kit_model("KIT-X", "Kit", ["GEN-1"], 72)
     with raises_code(ValidationError, "label_record_corrupt"):
         labels.label_sheet(store)  # the all-assets sheet does read it
 

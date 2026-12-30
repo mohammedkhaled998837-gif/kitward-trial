@@ -10,9 +10,6 @@ from kitward.category_demand_trend import _percent
 from kitward.customer_maintenance_trend_cohort import (
     EXPENSIVE_CENTS as _EXPENSIVE_CENTS,
 )
-from kitward.customer_maintenance_trend_cohort import (
-    SEVERE_DOWNTIME_SECONDS as _SEVERE_DOWNTIME_SECONDS,
-)
 from kitward.customer_maintenance_trend_cohort import month as _month
 from kitward.depot_maintenance_trend_reading import DIRECTIONS
 from kitward.depot_maintenance_trend_reading import trend as _trend
@@ -20,6 +17,7 @@ from kitward.scoped_trend_support import direction_counts as _direction_counts
 from kitward.scoped_trend_support import maintenance_month_entry as _maintenance_month_entry
 from kitward.scoped_trend_support import per_unit as _per_unit
 from kitward.scoped_trend_support import rank_entries as _rank_entries
+from kitward.trend_support import maintenance_reasons
 
 
 def ratio(numerator: int, denominator: int) -> float | None:
@@ -40,25 +38,16 @@ def month_entry(month: Mapping[str, Any], label: str) -> dict[str, Any]:
 
 def reasons(entry: Mapping[str, Any]) -> list[str]:
     """Deterministic flags beside one customer's maintenance figures."""
-    direction = str(entry["direction"])
-    flags = ["blocked_customer"] if entry["blocked"] else []
-    if direction == "no_orders":
-        return [*flags, "no_orders"]
-    resolved = int(entry["resolved"])
-    checks = (
-        (direction in ("strong_worsening", "worsening"), "cost_worsening"),
-        (direction in ("strong_improvement", "improving"), "cost_improving"),
-        (direction == "no_done_cost", "no_done_cost"),
-        (resolved >= 4 and int(entry["cancelled"]) * 4 >= resolved, "high_cancellation"),
-        (int(entry["max_downtime_seconds"]) >= _SEVERE_DOWNTIME_SECONDS, "severe_downtime"),
-        (int(entry["max_done_cost_cents"]) >= _EXPENSIVE_CENTS, "expensive_order"),
-        (int(entry["assets"]) == 1 and int(entry["orders"]) >= 4, "single_asset"),
-        (int(entry["returns"]) == 0, "no_returns_in_window"),
+    return maintenance_reasons(
+        entry,
+        head_extra=["blocked_customer"] if entry["blocked"] else [],
+        no_orders_tail=False,
+        checks_before_single=[
+            (int(entry["max_done_cost_cents"]) >= _EXPENSIVE_CENTS, "expensive_order")
+        ],
+        checks_extra=[(int(entry["returns"]) == 0, "no_returns_in_window")],
+        empty_flag=False,
     )
-    flags += [name for applies, name in checks if applies]
-    if int(entry["open_overdue"]) > 0:
-        flags.append("open_overdue")
-    return flags
 
 
 def customer_entries(

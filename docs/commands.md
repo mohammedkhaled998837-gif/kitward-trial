@@ -200,9 +200,12 @@ Rental days bill in whole days with a two-hour grace on the last day.
   broken asset goes into maintenance on a breakdown order.
 - `rental list [--status out|returned] [--overdue-as-of TIME]`
 - `rental charge ID --kind rental|late|damage|cleaning|delivery|other
-  --amount 10.00 [--note ...]` — negative amounts are explicit adjustments.
+  --amount 10.00 [--at TIME] [--note ...]` — negative amounts are explicit
+  adjustments; `--at` dates the charge when it happened (a correction
+  recorded in April belongs to April, not to the recording day).
 - `rental pay --customer CODE --amount 50.00
-  [--kind payment|refund|writeoff] [--rental ID] [--method ...] [--note ...]`
+  [--kind payment|refund|writeoff] [--rental ID] [--method ...] [--at TIME]
+  [--note ...]` — `--at` dates the movement when it happened.
 - `rental refund-deposit ID --amount 100.00 [--method ...]` — after return,
   never more than the deposit held.
 - `invoice show RENTAL_ID [--tax-percent N] [--at TIME] [--terms-days N]` —
@@ -1099,8 +1102,8 @@ cancelled only before any goods arrive. Receiving creates real assets,
 ## Asset disposal
 
 - `disposal propose ASSET_CODE --reason "..." --expected-proceeds MONEY
-  [--method straight_line|declining_balance] [--life-years N]
-  [--salvage-percent N] [--at TIME]` — retired/lost assets only.
+  [--method straight_line|declining_balance] --life-years N
+  --salvage-percent N [--at TIME]` — retired/lost assets only.
 - `disposal approve ASSET_CODE [--at TIME]` — approver differs from
   proposer.
 - `disposal reject ASSET_CODE [--reason "..."] [--at TIME]`

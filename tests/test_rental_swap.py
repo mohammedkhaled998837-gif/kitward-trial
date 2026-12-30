@@ -6,18 +6,18 @@ Seed fleet: GEN-1 100.00/day deposit 500.00, GEN-2 150.00/day deposit
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from conftest import (
     START,
+    Capsys,
     at,
     audit_actions,
     charges_for,
     hire_cli,
     insert_asset,
     insert_category,
+    raises_code,
     run_cli,
     seed_cli,
     seed_fleet,
@@ -88,8 +88,7 @@ def test_swap_to_dearer_asset_charges_remaining_days_and_tops_up_deposit(
     broken = store.fetch_one("SELECT status FROM assets WHERE code = 'GEN-1'")
     assert broken is not None and broken["status"] == "maintenance"
     order = store.fetch_one(
-        "SELECT kind, status FROM maintenance_orders WHERE id = ?",
-        (swap["maintenance_order_id"],),
+        "SELECT kind, status FROM maintenance_orders WHERE id = ?", (swap["maintenance_order_id"],)
     )
     assert order == {"kind": "breakdown", "status": "in_progress"}
     record = store.fetch_one("SELECT * FROM rental_swaps WHERE rental_id = ?", (rental_id,))
@@ -127,9 +126,8 @@ def test_swap_refuses_booked_replacement_and_writes_nothing(store: Store, rental
     )
     bookings.confirm_reservation(store, ACTOR, int(other["id"]))
     charges_before = charges_for(store, rental_id)
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "booking_conflict"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=1))
-    assert caught.value.code == "booking_conflict"
     assert charges_for(store, rental_id) == charges_before
     assert store.fetch_all("SELECT id FROM rental_swaps") == []
     broken = store.fetch_one("SELECT status FROM assets WHERE code = 'GEN-1'")
@@ -137,43 +135,33 @@ def test_swap_refuses_booked_replacement_and_writes_nothing(store: Store, rental
 
 
 def test_swap_refusals(store: Store, rental_id: int) -> None:
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "asset_not_on_rental"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "DRILL-1", "GEN-2", at(days=1))
-    assert caught.value.code == "asset_not_on_rental"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "same_asset"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-1", at(days=1))
-    assert caught.value.code == "same_asset"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "swap_after_due"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=2))
-    assert caught.value.code == "swap_after_due"
-    with pytest.raises(ConflictError) as caught:
+    with raises_code(ConflictError, "deposit_exceeded"):
         rental_swap.swap_asset(
             store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=1), deposit_delta_cents=-50001
         )
-    assert caught.value.code == "deposit_exceeded"
     other_category = insert_category(store, "LIFT")
     insert_asset(store, "LIFT-1", 1, other_category)
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "category_mismatch"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "LIFT-1", at(days=1))
-    assert caught.value.code == "category_mismatch"
     rentals.return_rental(store, ACTOR, rental_id, at(days=2))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "not_out"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=1))
-    assert caught.value.code == "not_out"
 
 
 def test_swap_unreadable_rate_is_a_read_error_not_empty(store: Store, rental_id: int) -> None:
     store.connection.execute("UPDATE assets SET daily_rate_cents = 'broken' WHERE code = 'GEN-2'")
-    with pytest.raises(EnvironmentError_) as caught:
+    with raises_code(EnvironmentError_, "swap_read_failed"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=1))
-    assert caught.value.code == "swap_read_failed"
     assert store.fetch_all("SELECT id FROM rental_swaps") == []
 
 
-def test_cli_swap_renders_adjustment_as_money(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_swap_renders_adjustment_as_money(db: str, capsys: Capsys) -> None:
     seed_cli(
         db,
         capsys,
@@ -287,9 +275,8 @@ def test_swap_refuses_asset_already_partially_returned(store: Store) -> None:
     )
     rental_id = int(rental["id"])
     partial_returns.partial_return(store, ACTOR, rental_id, ["GEN-1"], at(days=1))
-    with pytest.raises(StateError) as caught:
+    with raises_code(StateError, "already_returned"):
         rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=1))
-    assert caught.value.code == "already_returned"
     # The line still out can still be partially returned afterwards.
     result = partial_returns.partial_return(store, ACTOR, rental_id, ["GEN-3"], at(days=2))
     assert result["status"] == "returned"
@@ -300,12 +287,7 @@ def test_accessories_issued_on_broken_asset_stay_returnable_after_swap(
     store: Store, rental_id: int
 ) -> None:
     accessories.define_accessory(
-        store,
-        ACTOR,
-        name="ignition key",
-        asset_code="GEN-1",
-        quantity=2,
-        missing_charge_cents=7500,
+        store, ACTOR, name="ignition key", asset_code="GEN-1", quantity=2, missing_charge_cents=7500
     )
     accessories.issue_accessory(store, ACTOR, rental_id, "GEN-1", "ignition key", 2)
     rental_swap.swap_asset(store, ACTOR, rental_id, "GEN-1", "GEN-2", at(days=1))

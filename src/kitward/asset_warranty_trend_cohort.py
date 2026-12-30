@@ -14,8 +14,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from kitward import warranty_claims
+from kitward.scoped_trend_support import finish_seen_counts as _finish_seen_counts
 from kitward.store import Store
 from kitward.timeparse import parse_instant
+from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import segments_by_month as _segments_by_month
 
@@ -70,9 +72,7 @@ def add_claim(cell: dict[str, Any], claim: Mapping[str, Any]) -> None:
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     scope_ids: set[int],
 ) -> dict[str, Any]:
     """Per-asset monthly claims in scope, plus reconciliation parts.
@@ -81,6 +81,7 @@ def aggregates(
     unreadable markers are judged exactly as everywhere else; only
     the opened instant decides window membership.
     """
+    start_text, end_text, segments = cohort
     blank = _segments_by_month(segments)
     monthly: dict[tuple[int, str], dict[str, Any]] = {}
     documents_seen: dict[tuple[int, str], set[int]] = {}
@@ -108,6 +109,60 @@ def aggregates(
     return dict(
         monthly=monthly,
         scope_claims_by_month=scope_claims_by_month,
+        outside=outside,
+        window=window,
+        unreadable_records=unreadable,
+    )
+
+
+def scoped_aggregates(
+    store: Store,
+    cohort: _CohortWindow,
+    homes: dict[int, tuple[str, str]],
+    keep: str | None,
+    *,
+    key_index: int,
+) -> dict[str, Any]:
+    """Monthly claims per home code (``homes`` index ``key_index``).
+
+    Claims on assets whose other home code differs from ``keep``
+    land out of scope beside the window total; only the opened instant
+    decides window membership, and the asset's current home decides
+    the row.
+    """
+    start_text, end_text, segments = cohort
+    blank = _segments_by_month(segments)
+    monthly: dict[tuple[str, str], dict[str, Any]] = {}
+    documents_seen: dict[tuple[str, str], set[int]] = {}
+    assets_seen: dict[tuple[str, str], set[int]] = {}
+    outside, window = dict.fromkeys(SUM_KEYS, 0), dict.fromkeys(SUM_KEYS, 0)
+    claims, unreadable = warranty_claims._claims(store)
+    for claim in claims:
+        opened_at = str(claim["opened_at"])
+        if not start_text <= opened_at < end_text:
+            continue
+        add_claim(window, claim)
+        asset_id = int(claim["asset_id"])
+        home = homes[asset_id]
+        if keep is not None and home[1 - key_index] != keep:
+            add_claim(outside, claim)
+            continue
+        month = opened_at[:7]
+        cell = monthly.setdefault((home[key_index], month), blank_month(blank[month]))
+        add_claim(cell, claim)
+        documents_seen.setdefault((home[key_index], month), set()).add(
+            int(claim["warranty_document"]["id"])
+        )
+        assets_seen.setdefault((home[key_index], month), set()).add(asset_id)
+    _finish_seen_counts(
+        monthly, {"document_count": documents_seen, "claimed_asset_count": assets_seen}
+    )
+    claimed_assets: dict[str, set[int]] = {}
+    for (code, _month), seen in assets_seen.items():
+        claimed_assets.setdefault(code, set()).update(seen)
+    return dict(
+        monthly=monthly,
+        claimed_assets={code: len(seen) for code, seen in claimed_assets.items()},
         outside=outside,
         window=window,
         unreadable_records=unreadable,

@@ -4,22 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.asset_report_support import CHARGE_KINDS as KINDS
+from kitward.scoped_trend_support import CHARGE_TREND_SUM_KEYS as SUM_KEYS
 from kitward.trend_support import blank_month_fn as _blank_month_fn
 from kitward.trend_support import charge_aggregates_fn as _aggregates_fn
-
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
-SUM_KEYS = (
-    "gross_charges_cents",
-    "credits_cents",
-    "net_charges_cents",
-    "rental_cents",
-    "extras_cents",
-    "charge_count",
-    "positive_count",
-    "negative_count",
-    "zero_count",
-)
-
 
 blank_month = _blank_month_fn(SUM_KEYS, ("rental_count", "customer_count"))
 

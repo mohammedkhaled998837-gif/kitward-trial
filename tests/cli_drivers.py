@@ -23,6 +23,9 @@ from kitward.cli import main as cli_main
 
 CLI_ACTOR = "tester"
 
+# The one capsys fixture type every CLI driver and scenario shares.
+Capsys = pytest.CaptureFixture[str]
+
 
 def _argv(db: str, actor: str, args: Sequence[str], *, json_output: bool = False) -> list[str]:
     """The shared command prefix: database, actor, optional --json."""
@@ -41,7 +44,7 @@ def _with_option(args: list[str], flag: str, value: str | None) -> list[str]:
 
 def _run_with_options(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     args: list[str],
     options: Sequence[tuple[str, str | None]],
 ) -> Any:
@@ -56,9 +59,7 @@ def run_cli(db: str, *args: str) -> int:
     return cli_main(_argv(db, CLI_ACTOR, args))
 
 
-def run_cli_json(
-    db: str, capsys: pytest.CaptureFixture[str], *args: str, actor: str = CLI_ACTOR
-) -> tuple[int, Any]:
+def run_cli_json(db: str, capsys: Capsys, *args: str, actor: str = CLI_ACTOR) -> tuple[int, Any]:
     """Run one CLI command with --json; return (exit status, document)."""
     code = cli_main(_argv(db, actor, args, json_output=True))
     captured = capsys.readouterr()
@@ -66,11 +67,21 @@ def run_cli_json(
     return code, json.loads(text) if text.strip() else None
 
 
-def cli_ok(db: str, capsys: pytest.CaptureFixture[str], *args: str, actor: str = CLI_ACTOR) -> Any:
+def cli_ok(db: str, capsys: Capsys, *args: str, actor: str = CLI_ACTOR) -> Any:
     """Run one CLI command and assert it answered successfully."""
     code, document = run_cli_json(db, capsys, *args, actor=actor)
     assert code == 0, (args, document)
     return document
+
+
+def write_import_file(tmp_path: Path, filename: str, content: str | bytes) -> str:
+    """Write one import file (text as UTF-8, bytes verbatim); return its path."""
+    path = tmp_path / filename
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
+    return str(path)
 
 
 def write_json_file(path: Path, payload: Any) -> str:
@@ -83,9 +94,19 @@ def write_json_file(path: Path, payload: Any) -> str:
 CliAsset = tuple[str, str, str, str, str]
 
 
+def add_depot_cli(db: str, capsys: pytest.CaptureFixture[str], code: str, name: str) -> Any:
+    """Register one depot through the CLI."""
+    return cli_ok(db, capsys, "depot", "add", "--code", code, "--name", name)
+
+
+def add_category_cli(db: str, capsys: pytest.CaptureFixture[str], code: str, name: str) -> Any:
+    """Register one category through the CLI."""
+    return cli_ok(db, capsys, "category", "add", "--code", code, "--name", name)
+
+
 def add_customer_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     code: str,
     name: str,
     *,
@@ -96,9 +117,16 @@ def add_customer_cli(
     return _run_with_options(db, capsys, args, [("--credit-limit", credit_limit)])
 
 
+def assign_customer_group_cli(
+    db: str, capsys: pytest.CaptureFixture[str], customer_code: str, group_code: str
+) -> Any:
+    """Assign one customer to a group through the CLI."""
+    return cli_ok(db, capsys, "customer-group", "assign", customer_code, group_code)
+
+
 def seed_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     *,
     category: tuple[str, str] = ("TOOLS", "Power tools"),
     assets: Sequence[CliAsset] = (("DRILL-1", "Rotary drill", "25.00", "100.00", "450.00"),),
@@ -107,8 +135,8 @@ def seed_cli(
 ) -> None:
     """Init a database with depot MAIN, one category, assets, a customer."""
     cli_ok(db, capsys, "init")
-    cli_ok(db, capsys, "depot", "add", "--code", "MAIN", "--name", "Main depot")
-    cli_ok(db, capsys, "category", "add", "--code", category[0], "--name", category[1])
+    add_depot_cli(db, capsys, "MAIN", "Main depot")
+    add_category_cli(db, capsys, category[0], category[1])
     for asset in assets:
         add_asset_cli(db, capsys, asset, category_code=category[0])
     add_customer_cli(db, capsys, customer[0], customer[1], credit_limit=credit_limit)
@@ -116,17 +144,19 @@ def seed_cli(
 
 def add_asset_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     asset: CliAsset,
     *,
     category_code: str,
     depot_code: str = "MAIN",
+    hourly_rate: str | None = None,
+    half_day_rate: str | None = None,
+    minimum_hours: str | None = None,
+    serial: str | None = None,
 ) -> Any:
     """Register one asset through the CLI; money rides as CLI text."""
     code, name, rate, deposit, replacement = asset
-    return cli_ok(
-        db,
-        capsys,
+    args = [
         "asset",
         "add",
         "--code",
@@ -143,15 +173,28 @@ def add_asset_cli(
         deposit,
         "--replacement",
         replacement,
-    )
+    ]
+    options = [
+        ("--hourly-rate", hourly_rate),
+        ("--half-day-rate", half_day_rate),
+        ("--minimum-hours", minimum_hours),
+        ("--serial", serial),
+    ]
+    return _run_with_options(db, capsys, args, options)
+
+
+def create_kit_cli(
+    db: str, capsys: pytest.CaptureFixture[str], code: str, name: str, *asset_codes: str
+) -> Any:
+    """Create one kit from its member assets through the CLI."""
+    args = ["kit", "create", "--code", code, "--name", name]
+    for asset_code in asset_codes:
+        args += ["--asset", asset_code]
+    return cli_ok(db, capsys, *args)
 
 
 def _reservation_window_args(
-    action: str,
-    customer_code: str,
-    starts_at: str,
-    ends_at: str,
-    asset_codes: Sequence[str],
+    action: str, customer_code: str, starts_at: str, ends_at: str, asset_codes: Sequence[str]
 ) -> list[str]:
     """Shared argv for reservation create/quote over one window."""
     args = ["reservation", action, "--customer", customer_code]
@@ -163,49 +206,91 @@ def _reservation_window_args(
 
 def create_reservation_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     customer_code: str,
     starts_at: str,
     ends_at: str,
     *asset_codes: str,
+    kit_codes: Sequence[str] = (),
+    weekend_uplift_percent: str | None = None,
+    long_rental_threshold_days: str | None = None,
+    long_rental_discount_percent: str | None = None,
+    customer_discount_percent: str | None = None,
+    damage_waiver_percent: str | None = None,
 ) -> Any:
     """Create a draft reservation through the CLI and return its document."""
     args = _reservation_window_args("create", customer_code, starts_at, ends_at, asset_codes)
-    return cli_ok(db, capsys, *args)
+    for kit_code in kit_codes:
+        args += ["--kit", kit_code]
+    options = [
+        ("--weekend-uplift-percent", weekend_uplift_percent),
+        ("--long-rental-threshold-days", long_rental_threshold_days),
+        ("--long-rental-discount-percent", long_rental_discount_percent),
+        ("--customer-discount-percent", customer_discount_percent),
+        ("--damage-waiver-percent", damage_waiver_percent),
+    ]
+    return _run_with_options(db, capsys, args, options)
 
 
-def confirm_reservation_cli(
-    db: str, capsys: pytest.CaptureFixture[str], reservation_id: str
-) -> Any:
+def confirm_reservation_cli(db: str, capsys: Capsys, reservation_id: str) -> Any:
     """Confirm a draft reservation through the CLI."""
     return cli_ok(db, capsys, "reservation", "confirm", reservation_id)
 
 
-def checkout_cli(
+def show_reservation_cli(db: str, capsys: pytest.CaptureFixture[str], reservation_id: str) -> Any:
+    """One reservation document through the CLI."""
+    return cli_ok(db, capsys, "reservation", "show", reservation_id)
+
+
+def join_waitlist_cli(
     db: str,
     capsys: pytest.CaptureFixture[str],
-    reservation_id: str,
-    *,
-    at: str,
-    deposit_held: str,
+    customer_code: str,
+    asset_code: str,
+    starts_at: str,
+    ends_at: str,
 ) -> Any:
-    """Check a confirmed reservation out through the CLI."""
+    """Join the waitlist for one asset window through the CLI."""
     return cli_ok(
         db,
         capsys,
-        "rental",
-        "checkout",
-        reservation_id,
-        "--at",
-        at,
-        "--deposit-held",
-        deposit_held,
+        "waitlist",
+        "join",
+        "--customer",
+        customer_code,
+        "--asset",
+        asset_code,
+        "--from",
+        starts_at,
+        "--to",
+        ends_at,
     )
+
+
+def cancel_reservation_cli(db: str, capsys: pytest.CaptureFixture[str], reservation_id: str) -> Any:
+    """Cancel a reservation through the CLI."""
+    return cli_ok(db, capsys, "reservation", "cancel", reservation_id)
+
+
+def checkout_cli(
+    db: str,
+    capsys: Capsys,
+    reservation_id: str,
+    *,
+    at: str,
+    deposit_held: str | None = None,
+    pickup: str | None = None,
+    timezone: str | None = None,
+) -> Any:
+    """Check a confirmed reservation out through the CLI."""
+    args = ["rental", "checkout", reservation_id, "--at", at]
+    options = [("--deposit-held", deposit_held), ("--pickup", pickup), ("--timezone", timezone)]
+    return _run_with_options(db, capsys, args, options)
 
 
 def hire_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     customer_code: str,
     starts_at: str,
     ends_at: str,
@@ -224,7 +309,7 @@ def hire_cli(
 
 def return_rental_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     rental_id: str,
     *,
     at: str,
@@ -238,33 +323,96 @@ def return_rental_cli(
 
 def pay_rental_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     customer_code: str,
     rental_id: str,
     amount: str,
-    method: str,
+    method: str | None = None,
     *,
+    kind: str | None = None,
     note: str | None = None,
 ) -> Any:
     """Pay against one rental through the CLI."""
-    args = [
-        "rental",
+    args = ["rental", "pay", "--customer", customer_code, "--amount", amount]
+    _with_option(args, "--kind", kind)
+    args += ["--rental", rental_id]
+    options = [("--method", method), ("--note", note)]
+    return _run_with_options(db, capsys, args, options)
+
+
+def charge_rental_cli(
+    db: str,
+    capsys: pytest.CaptureFixture[str],
+    rental_id: str,
+    kind: str,
+    amount: str,
+    *,
+    note: str | None = None,
+) -> Any:
+    """Add one charge to a rental through the CLI."""
+    args = ["rental", "charge", rental_id, "--kind", kind, "--amount", amount]
+    return _run_with_options(db, capsys, args, [("--note", note)])
+
+
+def extend_rental_cli(
+    db: str, capsys: pytest.CaptureFixture[str], rental_id: str, *, ends_at: str
+) -> Any:
+    """Extend a rental's due instant through the CLI."""
+    return cli_ok(db, capsys, "rental", "extend", rental_id, "--to", ends_at)
+
+
+def create_payment_plan_cli(
+    db: str,
+    capsys: pytest.CaptureFixture[str],
+    customer_code: str,
+    *,
+    instalments: str,
+    first_due: str,
+    interval_days: str,
+) -> Any:
+    """Create one instalment payment plan through the CLI."""
+    return cli_ok(
+        db,
+        capsys,
+        "payment-plan",
+        "create",
+        "--customer",
+        customer_code,
+        "--instalments",
+        instalments,
+        "--first-due",
+        first_due,
+        "--interval-days",
+        interval_days,
+    )
+
+
+def pay_payment_plan_cli(
+    db: str, capsys: pytest.CaptureFixture[str], customer_code: str, amount: str, method: str
+) -> Any:
+    """Pay one instalment against a customer's plan through the CLI."""
+    return cli_ok(
+        db,
+        capsys,
+        "payment-plan",
         "pay",
         "--customer",
         customer_code,
         "--amount",
         amount,
-        "--rental",
-        rental_id,
         "--method",
         method,
-    ]
-    return _run_with_options(db, capsys, args, [("--note", note)])
+    )
+
+
+def group_balances_cli(db: str, capsys: pytest.CaptureFixture[str], group_code: str) -> Any:
+    """One customer group's balances document through the CLI."""
+    return cli_ok(db, capsys, "customer-group", "balances", group_code)
 
 
 def refund_deposit_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     rental_id: str,
     amount: str,
     *,
@@ -277,7 +425,7 @@ def refund_deposit_cli(
 
 def settle_rental_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     customer_code: str,
     rental_id: str,
     amount: str,

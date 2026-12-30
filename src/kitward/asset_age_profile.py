@@ -173,11 +173,7 @@ def age_profile(
 
 
 def asset_age(
-    store: Store,
-    asset_code: str,
-    *,
-    as_of: Instant | None = None,
-    life_years: int = 10,
+    store: Store, asset_code: str, *, as_of: Instant | None = None, life_years: int = 10
 ) -> dict[str, Any]:
     """One asset's age entry, with its rank in the fleet by age.
 

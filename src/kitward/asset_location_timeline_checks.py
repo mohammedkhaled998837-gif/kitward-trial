@@ -85,10 +85,7 @@ def inconsistencies(data: dict[str, Any], initial: str) -> list[dict[str, Any]]:
         start = parse_instant(str(transfer["starts_at"]))
         end = parse_instant(str(transfer["ends_at"])) if transfer["status"] == "received" else None
         if start < registered:
-            note(
-                "transfer_before_registration",
-                f"transfer {transfer['id']} predates registration",
-            )
+            note("transfer_before_registration", f"transfer {transfer['id']} predates registration")
         intervals.append((start, end, f"transfer {transfer['id']}"))
     intervals.sort(key=lambda item: item[0])
     for index, (_start, end, label) in enumerate(intervals):

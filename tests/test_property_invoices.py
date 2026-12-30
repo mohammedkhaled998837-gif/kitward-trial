@@ -12,13 +12,13 @@ from typing import Any
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import UTC, count_snapshot, raises_code, seed_fleet, unchanged
+from conftest import money_text as money_model
 from kitward.errors import NotFoundError, ValidationError
 from kitward.invoices import build_invoice, render_invoice_csv, render_invoice_text
 from kitward.store import Store
 from seeders import insert_payment, insert_returned_rental
 
-UTC = timezone.utc
 ISSUED = datetime(2026, 1, 10, 9, 30, tzinfo=UTC)
 KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 LABELS = dict(
@@ -37,13 +37,8 @@ MARKER_NOTES = (
 )
 
 
-def snapshot(store: Store) -> tuple[int, int, int, int]:
-    row = store.fetch_one(
-        "SELECT (SELECT COUNT(*) FROM charges) AS c, (SELECT COUNT(*) FROM payments) AS p,"
-        " (SELECT COUNT(*) FROM rentals) AS r, (SELECT COUNT(*) FROM audit_log) AS a"
-    )
-    assert row is not None
-    return tuple(int(row[key]) for key in "cpra")  # type: ignore[return-value]
+def snapshot(store: Store) -> tuple[int, ...]:
+    return count_snapshot(store, "charges", "payments", "rentals", "audit_log")  # type: ignore[return-value]
 
 
 def hire(store, rental_id, customer=1, assets=(1,), held=0, due="2026-01-09T09:00:00Z"):
@@ -79,12 +74,6 @@ def is_marker(note: str) -> bool:
     return note.lower().startswith("deposit refund")
 
 
-def money_model(cents: int) -> str:
-    sign = "-" if cents < 0 else ""
-    whole, part = divmod(abs(cents), 100)
-    return f"{sign}{whole}.{part:02d}"
-
-
 def test_seeded_rentals_match_first_principles_model(store: Store) -> None:
     seed_fleet(store)
     rng = random.Random(20261226)
@@ -115,11 +104,10 @@ def test_seeded_rentals_match_first_principles_model(store: Store) -> None:
         terms = rng.choice((0, 1, 14, 30, 365))
         offset = timezone(timedelta(hours=rng.choice((-12, -3, 0, 5, 14))))
         issued = datetime(2026, rng.randrange(1, 13), rng.randrange(1, 28), 9, 30, tzinfo=offset)
-        before = snapshot(store)
-        invoice = build_invoice(
-            store, rental_id, tax_percent=tax, issued_at=issued, payment_terms_days=terms
-        )
-        assert snapshot(store) == before  # building writes nothing, audit included
+        with unchanged(store, snapshot):  # building writes nothing, audit included
+            invoice = build_invoice(
+                store, rental_id, tax_percent=tax, issued_at=issued, payment_terms_days=terms
+            )
 
         lines = []
         for kind in KINDS:
@@ -318,44 +306,47 @@ def test_grouping_notes_and_custody_marker_law(store: Store) -> None:
 def test_validation_precedence_and_hostile_inputs(store: Store) -> None:
     seed_fleet(store)
     hire(store, 1)
-    before = snapshot(store)
-    naive = datetime(2026, 1, 10, 9, 30)
-    # Stacked faults pin the order: rental id, tax, terms, issued, existence.
-    stacked = (
-        ({"rental_id": 0, "tax_percent": 101}, "bad_int", "rental_id"),
-        ({"rental_id": 1, "tax_percent": 101, "payment_terms_days": 366}, "bad_int", "tax_percent"),
-        (
-            {"rental_id": 1, "payment_terms_days": 366, "issued_at": naive},
-            "bad_int",
-            "payment_terms_days",
-        ),
-        ({"rental_id": 404, "issued_at": naive}, "bad_time", "issued_at"),
-        ({"rental_id": 404, "tax_percent": -1}, "bad_int", "tax_percent"),
-    )
-    for kwargs, code, field in stacked:
-        rental_id = kwargs.pop("rental_id")
-        with raises_code(ValidationError, code) as caught:
-            build_invoice(store, rental_id, **kwargs)
-        assert field in str(caught.value)
-    bad_calls = [(bad, {}) for bad in (0, -1, True, 1.5, "7", None, 2**63, 10**5000)]
-    bad_calls += [
-        (1, {field: bad})
-        for field, values in (
-            ("tax_percent", (-1, 101, True, 2.5, "10", 10**5000)),
-            ("payment_terms_days", (-1, 366, False, 1.5, "14", 10**5000)),
+    with unchanged(store, snapshot):
+        naive = datetime(2026, 1, 10, 9, 30)
+        # Stacked faults pin the order: rental id, tax, terms, issued, existence.
+        stacked = (
+            ({"rental_id": 0, "tax_percent": 101}, "bad_int", "rental_id"),
+            (
+                {"rental_id": 1, "tax_percent": 101, "payment_terms_days": 366},
+                "bad_int",
+                "tax_percent",
+            ),
+            (
+                {"rental_id": 1, "payment_terms_days": 366, "issued_at": naive},
+                "bad_int",
+                "payment_terms_days",
+            ),
+            ({"rental_id": 404, "issued_at": naive}, "bad_time", "issued_at"),
+            ({"rental_id": 404, "tax_percent": -1}, "bad_int", "tax_percent"),
         )
-        for bad in values
-    ]
-    for rental_id, kwargs in bad_calls:
-        with raises_code(ValidationError, "bad_int") as caught:
-            build_invoice(store, rental_id, issued_at=ISSUED, **kwargs)
-        assert len(str(caught.value)) < 200  # absurd values are never rendered
-    for bad_issued in [naive, "2026-01-10", 20260110, ISSUED.replace(microsecond=1)]:
-        with raises_code(ValidationError, "bad_time"):
-            build_invoice(store, 1, issued_at=bad_issued)  # type: ignore[arg-type]
-    with raises_code(NotFoundError, "not_found"):
-        build_invoice(store, 2**63 - 1, issued_at=ISSUED)
-    assert snapshot(store) == before
+        for kwargs, code, field in stacked:
+            rental_id = kwargs.pop("rental_id")
+            with raises_code(ValidationError, code) as caught:
+                build_invoice(store, rental_id, **kwargs)
+            assert field in str(caught.value)
+        bad_calls = [(bad, {}) for bad in (0, -1, True, 1.5, "7", None, 2**63, 10**5000)]
+        bad_calls += [
+            (1, {field: bad})
+            for field, values in (
+                ("tax_percent", (-1, 101, True, 2.5, "10", 10**5000)),
+                ("payment_terms_days", (-1, 366, False, 1.5, "14", 10**5000)),
+            )
+            for bad in values
+        ]
+        for rental_id, kwargs in bad_calls:
+            with raises_code(ValidationError, "bad_int") as caught:
+                build_invoice(store, rental_id, issued_at=ISSUED, **kwargs)
+            assert len(str(caught.value)) < 200  # absurd values are never rendered
+        for bad_issued in [naive, "2026-01-10", 20260110, ISSUED.replace(microsecond=1)]:
+            with raises_code(ValidationError, "bad_time"):
+                build_invoice(store, 1, issued_at=bad_issued)  # type: ignore[arg-type]
+        with raises_code(NotFoundError, "not_found"):
+            build_invoice(store, 2**63 - 1, issued_at=ISSUED)
     # Boundaries are admitted exactly.
     edge = build_invoice(store, 1, tax_percent=100, issued_at=ISSUED, payment_terms_days=365)
     assert edge["tax_percent"] == 100 and edge["payment_terms_days"] == 365

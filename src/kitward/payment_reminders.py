@@ -39,20 +39,10 @@ from typing import Any
 
 from kitward import markers
 from kitward.errors import NotFoundError, StateError, ValidationError
-from kitward.payment_reminders_markers import (
-    CHANNELS,
-    ESCALATION_LEVELS,
-    SENT_ACTION,
-)
-from kitward.payment_reminders_markers import (
-    reminders as _reminders,
-)
-from kitward.payment_reminders_schedule import (
-    AGING_KEYS as _AGING_KEYS,
-)
-from kitward.payment_reminders_schedule import (
-    checked_repeat_days as _checked_repeat_days,
-)
+from kitward.payment_reminders_markers import CHANNELS, ESCALATION_LEVELS, SENT_ACTION
+from kitward.payment_reminders_markers import reminders as _reminders
+from kitward.payment_reminders_schedule import AGING_KEYS as _AGING_KEYS
+from kitward.payment_reminders_schedule import checked_repeat_days as _checked_repeat_days
 from kitward.payment_reminders_schedule import reminder_schedule
 from kitward.reports import Instant
 from kitward.store import Store
@@ -153,10 +143,7 @@ def record_reminder_sent(
 
 
 def list_reminders(
-    store: Store,
-    customer_code: str | None = None,
-    *,
-    level: int | None = None,
+    store: Store, customer_code: str | None = None, *, level: int | None = None
 ) -> dict[str, Any]:
     """Sent reminders oldest first; unknown customers are refused."""
     if level is not None:
@@ -175,10 +162,7 @@ def list_reminders(
 
 
 def reminder_summary(
-    store: Store,
-    *,
-    starts_at: Instant | None = None,
-    ends_at: Instant | None = None,
+    store: Store, *, starts_at: Instant | None = None, ends_at: Instant | None = None
 ) -> dict[str, Any]:
     """Sent-reminder counts by level and channel over a half-open window."""
     start = markers.stored_moment(starts_at, field="starts_at") if starts_at is not None else None

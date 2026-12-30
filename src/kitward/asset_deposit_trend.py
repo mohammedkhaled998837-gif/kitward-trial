@@ -26,7 +26,6 @@ only. Scope + unattributed + out-of-scope reconciles to every custody event.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
@@ -36,19 +35,23 @@ from kitward.asset_deposit_trend_cohort import aggregates as _aggregates
 from kitward.asset_deposit_trend_cohort import allocate as _allocate
 from kitward.asset_deposit_trend_cohort import blank_month as _blank_month
 from kitward.asset_deposit_trend_reading import decorate as _decorate
-from kitward.asset_deposit_trend_reading import reasons as _reasons
 from kitward.asset_deposit_trend_reading import trend as _trend
-from kitward.store import Store
+from kitward.trend_engine import DepositSpec, closing_totals, finish_custody
 from kitward.trend_support import MONEY_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import asset_scaffold_fn as _scaffold_fn
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
 from kitward.trend_support import finish_money_asset_report as _finish_money
-from kitward.trend_support import per_count as _per_count
-from kitward.trend_support import percent as _percent
 from kitward.trend_support import trend_extra_fn as _extra_fn
 
-Instant = datetime | str
+# The report definition: metric, scope, explicit attribution rule.
+SPEC = DepositSpec(
+    scope="asset",
+    attribution="proportional_to_line_deposit_snapshot",
+    shape="custody",
+)
 
 __all__ = [
     "_DIRECTIONS",
@@ -71,45 +74,20 @@ _scaffold = _scaffold_fn(
     entry_key="register_deposit_cents")  # fmt: skip
 
 
-def asset_deposit_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_deposit_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly deposit-custody trend per asset; read-only. Bad instants,
     reversed/empty or >10-year windows and unknown filters refused;
     ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     # Rental count is distinct rentals with a custody event, not incidences.
     scope, data, entries, fleet_months = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit)  # fmt: skip
-    scope_taken = [int(fleet["taken_cents"]) for fleet in fleet_months]
-    total_taken = sum(scope_taken)
-    scope_opening = sum(int(e["opening_custody_cents"]) for e in entries)
-    for entry in entries:
-        _decorate(entry["months"], int(entry["opening_custody_cents"]), scope_taken)
-        entry.update(_trend(entry["months"]))
-        taken, required = int(entry["taken_cents"]), int(entry["required_cents"])
-        entry["closing_custody_cents"] = int(entry["opening_custody_cents"]) + int(
-            entry["net_custody_cents"]
-        )
-        entry["share_of_scope_taken_percent"] = _percent(taken, total_taken)
-        entry["refund_rate_percent"] = _percent(int(entry["refunded_cents"]), taken)
-        entry["coverage_percent"] = _percent(taken, required)
-        entry["shortfall_cents"] = required - taken
-        checkouts = int(entry["deposit_checkout_count"])
-        entry["taken_per_deposit_checkout_cents"] = _per_count(taken, checkouts)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, scope_opening, None)
+    scope_opening = finish_custody(SPEC, entries, fleet_months)
 
-    def closing_totals(totals: dict[str, Any]) -> None:
-        for prefix in ("unattributed_", "out_of_scope_", "window_"):
-            totals[f"{prefix}closing_custody_cents"] = (
-                totals[f"{prefix}opening_custody_cents"] + totals[f"{prefix}net_custody_cents"]
-            )
+    def closing_hook(totals: dict[str, Any]) -> None:
+        closing_totals(totals, ("unattributed_", "out_of_scope_", "window_"))
 
     return _finish_money(
         scope,
@@ -119,7 +97,7 @@ def asset_deposit_trend_report(
         rank_keys=("taken_cents", "closing_custody_cents"),
         active_key="deposit_checkout_count",
         directions=_DIRECTIONS,
-        totals_hook=closing_totals,
+        totals_hook=closing_hook,
         before=dict(
             opening_custody_cents=scope_opening,
             closing_custody_cents=scope_opening

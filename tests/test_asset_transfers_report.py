@@ -6,7 +6,15 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import insert_asset, insert_category, insert_depot, raises_code
+from conftest import (
+    audit_count,
+    insert_asset,
+    insert_category,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    unchanged,
+)
 from kitward import asset_transfers_report
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -42,8 +50,7 @@ def _seed_world(store: Store) -> dict[str, int]:
     """
     ids: dict[str, int] = {}
     with store.transaction():
-        north = insert_depot(store, "NORTH")
-        south = insert_depot(store, "SOUTH")
+        north, south = insert_depots(store, "NORTH", "SOUTH")
         east = insert_depot(store, "EAST")
         insert_depot(store, "WEST", active=0)
         power = insert_category(store, "POWER")
@@ -53,94 +60,34 @@ def _seed_world(store: Store) -> dict[str, int]:
         saw = insert_asset(store, "SAW-1", south, power)
         pump = insert_asset(store, "PUMP-1", east, power)
         ids["gen1_received"] = _transfer(
-            store,
-            gen1,
-            north,
-            south,
-            "2026-01-05T09:00:00Z",
-            "2026-01-06T09:00:00Z",
-            "received",
+            store, gen1, north, south, "2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "received"
         )
         ids["gen2_received"] = _transfer(
-            store,
-            gen2,
-            north,
-            south,
-            "2026-01-06T09:00:00Z",
-            "2026-01-07T09:00:00Z",
-            "received",
+            store, gen2, north, south, "2026-01-06T09:00:00Z", "2026-01-07T09:00:00Z", "received"
         )
         ids["gen1_cancelled"] = _transfer(
-            store,
-            gen1,
-            north,
-            south,
-            "2026-01-08T09:00:00Z",
-            "2026-01-09T09:00:00Z",
-            "cancelled",
+            store, gen1, north, south, "2026-01-08T09:00:00Z", "2026-01-09T09:00:00Z", "cancelled"
         )
         ids["drill_received"] = _transfer(
-            store,
-            drill,
-            south,
-            north,
-            "2026-01-10T09:00:00Z",
-            "2026-01-11T09:00:00Z",
-            "received",
+            store, drill, south, north, "2026-01-10T09:00:00Z", "2026-01-11T09:00:00Z", "received"
         )
         ids["saw_in_transit"] = _transfer(
-            store,
-            saw,
-            south,
-            east,
-            "2026-01-02T09:00:00Z",
-            "2026-01-03T09:00:00Z",
-            "in_transit",
+            store, saw, south, east, "2026-01-02T09:00:00Z", "2026-01-03T09:00:00Z", "in_transit"
         )
         ids["drill_in_transit"] = _transfer(
-            store,
-            drill,
-            south,
-            north,
-            "2026-02-09T09:00:00Z",
-            "2026-02-10T09:00:00Z",
-            "in_transit",
+            store, drill, south, north, "2026-02-09T09:00:00Z", "2026-02-10T09:00:00Z", "in_transit"
         )
         ids["pump_planned"] = _transfer(
-            store,
-            pump,
-            east,
-            north,
-            "2026-02-09T09:00:00Z",
-            "2026-02-11T09:00:00Z",
-            "planned",
+            store, pump, east, north, "2026-02-09T09:00:00Z", "2026-02-11T09:00:00Z", "planned"
         )
         ids["gen2_planned"] = _transfer(
-            store,
-            gen2,
-            north,
-            east,
-            "2026-02-12T09:00:00Z",
-            "2026-02-13T09:00:00Z",
-            "planned",
+            store, gen2, north, east, "2026-02-12T09:00:00Z", "2026-02-13T09:00:00Z", "planned"
         )
         ids["before_window"] = _transfer(
-            store,
-            gen1,
-            north,
-            south,
-            "2025-12-01T09:00:00Z",
-            "2025-12-02T09:00:00Z",
-            "received",
+            store, gen1, north, south, "2025-12-01T09:00:00Z", "2025-12-02T09:00:00Z", "received"
         )
         ids["after_window"] = _transfer(
-            store,
-            gen1,
-            north,
-            south,
-            "2026-03-05T09:00:00Z",
-            "2026-03-06T09:00:00Z",
-            "planned",
+            store, gen1, north, south, "2026-03-05T09:00:00Z", "2026-03-06T09:00:00Z", "planned"
         )
     return ids
 
@@ -324,11 +271,7 @@ def test_no_window_includes_everything_and_filters_narrow(store: Store) -> None:
         ("NORTH", "EAST"),
     ]
     to_south = asset_transfers_report.transfer_report(
-        store,
-        "2026-01-01T00:00:00Z",
-        "2026-03-01T00:00:00Z",
-        as_of=AS_OF,
-        to_depot_code="SOUTH",
+        store, "2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z", as_of=AS_OF, to_depot_code="SOUTH"
     )
     assert to_south["totals"]["transfer_count"] == 3
     assert to_south["overdue"] == []
@@ -340,40 +283,21 @@ def test_no_window_includes_everything_and_filters_narrow(store: Store) -> None:
 
 def test_boundaries_are_not_overdue_and_early_dispatch_buckets(store: Store) -> None:
     with store.transaction():
-        north = insert_depot(store, "NORTH")
-        south = insert_depot(store, "SOUTH")
+        north, south = insert_depots(store, "NORTH", "SOUTH")
         power = insert_category(store, "POWER")
         gen = insert_asset(store, "GEN-1", north, power)
         drill = insert_asset(store, "DRILL-1", south, power)
         saw = insert_asset(store, "SAW-1", south, power)
         # Planned to depart exactly at as_of; in transit due exactly then.
         _transfer(
-            store,
-            gen,
-            north,
-            south,
-            "2026-02-10T09:00:00Z",
-            "2026-02-11T09:00:00Z",
-            "planned",
+            store, gen, north, south, "2026-02-10T09:00:00Z", "2026-02-11T09:00:00Z", "planned"
         )
         _transfer(
-            store,
-            drill,
-            south,
-            north,
-            "2026-02-08T09:00:00Z",
-            "2026-02-10T09:00:00Z",
-            "in_transit",
+            store, drill, south, north, "2026-02-08T09:00:00Z", "2026-02-10T09:00:00Z", "in_transit"
         )
         # Dispatched ahead of its scheduled start: negative scheduled age.
         early = _transfer(
-            store,
-            saw,
-            south,
-            north,
-            "2026-02-12T09:00:00Z",
-            "2026-02-13T09:00:00Z",
-            "in_transit",
+            store, saw, south, north, "2026-02-12T09:00:00Z", "2026-02-13T09:00:00Z", "in_transit"
         )
     report = asset_transfers_report.transfer_report(store, as_of=AS_OF)
     assert report["overdue"] == []
@@ -392,27 +316,14 @@ def test_boundaries_are_not_overdue_and_early_dispatch_buckets(store: Store) -> 
 
 def test_window_edges_are_half_open(store: Store) -> None:
     with store.transaction():
-        north = insert_depot(store, "NORTH")
-        south = insert_depot(store, "SOUTH")
+        north, south = insert_depots(store, "NORTH", "SOUTH")
         power = insert_category(store, "POWER")
         gen = insert_asset(store, "GEN-1", north, power)
         _transfer(
-            store,
-            gen,
-            north,
-            south,
-            "2026-01-01T00:00:00Z",
-            "2026-01-02T00:00:00Z",
-            "received",
+            store, gen, north, south, "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "received"
         )
         _transfer(
-            store,
-            gen,
-            north,
-            south,
-            "2026-03-01T00:00:00Z",
-            "2026-03-02T00:00:00Z",
-            "received",
+            store, gen, north, south, "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", "received"
         )
     report = _window_report(store)
     assert report["totals"]["transfer_count"] == 1
@@ -429,11 +340,8 @@ def test_empty_store_and_read_only(store: Store) -> None:
     assert report["totals"]["max_overdue_seconds"] is None
 
     _seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    _window_report(store)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        _window_report(store)
 
 
 def test_pair_rows_flatten_and_refuse_foreign(store: Store) -> None:

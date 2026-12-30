@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import calendar
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
+from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
 from kitward.store import Store
+from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant, parse_instant
-
-UTC = timezone.utc
-
-DEPOSIT_REFUND_MARKER = "deposit refund"
 
 
 class Position:

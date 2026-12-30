@@ -8,20 +8,17 @@ instant check and the profit band are this report's own.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from functools import partial
 
 from kitward.scoped_trend_support import scoped_moment
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import change_percent as change_percent
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import month_segments as month_segments
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 from kitward.trend_support import threshold_band
-
-Instant = datetime | str
-
 
 moment = partial(scoped_moment, type_name="an aware datetime or ISO text")
 

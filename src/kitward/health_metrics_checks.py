@@ -20,12 +20,7 @@ from typing import Any
 from kitward.store import MIGRATIONS, Store, utc_now
 from kitward.timeparse import format_instant
 
-__all__ = [
-    "CHECK_NAMES",
-    "COUNT_TABLES",
-    "health_check",
-    "scalar",
-]
+__all__ = ["CHECK_NAMES", "COUNT_TABLES", "health_check", "scalar"]
 
 
 # Entity tables counted in the health result, in report order.
@@ -110,9 +105,7 @@ def health_check(store: Store) -> dict[str, Any]:
     schema_version = max(applied_migrations, default=0)
     latest_schema = max(expected_migrations)
     foreign_keys_enforced = guarded(
-        "foreign key enforcement",
-        None,
-        lambda: scalar(store, "PRAGMA foreign_keys"),
+        "foreign key enforcement", None, lambda: scalar(store, "PRAGMA foreign_keys")
     )
 
     def read_journal_mode() -> str:
@@ -292,11 +285,7 @@ def health_check(store: Store) -> dict[str, Any]:
 
     if not hasattr(os, "geteuid"):
         checks.append(
-            check(
-                "file_permissions",
-                "ok",
-                "file permissions not checked on this platform",
-            )
+            check("file_permissions", "ok", "file permissions not checked on this platform")
         )
 
     return {

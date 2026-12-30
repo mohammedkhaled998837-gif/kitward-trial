@@ -37,24 +37,24 @@ asset, depot, category or kit, but it is ACME revenue throughout.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from conftest import (
+    assert_month_fields,
     audit_count,
+    by_code,
     cli_ok,
-    insert_asset,
-    insert_category,
     insert_charge,
-    insert_customer,
-    insert_depot,
     insert_maintenance_order,
     insert_payment,
     insert_reservation,
     insert_returned_rental,
 )
+from conftest import cli_trend_window as trend
 from kitward.store import Store
+from scoped_trend_seeders import seed_invariant_registry
+from trend_seeders import cli_partial_trend_report
 
 FROM = "2026-01-01T00:00:00Z"
 TO = "2026-05-01T00:00:00Z"
@@ -62,29 +62,7 @@ DAY = 86_400
 
 
 def seed_world(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    acme = insert_customer(store, "ACME")
-    beta = insert_customer(store, "BETA")
-    insert_customer(store, "GAMMA")
-    gen1 = insert_asset(store, "GEN-1", north, power, replacement_cents=1_000_000)
-    gen2 = insert_asset(store, "GEN-2", north, power, replacement_cents=500_000)
-    drill = insert_asset(store, "DRILL-1", south, tool, replacement_cents=300_000)
-    saw = insert_asset(store, "SAW-1", south, tool, replacement_cents=200_000)
-    insert_asset(store, "IDLE-1", south, tool, replacement_cents=0)
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO kits(id, code, name, created_at) VALUES "
-            "(1, 'KIT-A', 'Generator and drill', '2026-01-01T00:00:00Z'), "
-            "(2, 'KIT-B', 'Big generator and drill', '2026-01-01T00:00:00Z'), "
-            "(3, 'KIT-EMPTY', 'Nothing yet', '2026-01-01T00:00:00Z')"
-        )
-        conn.execute(
-            "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?), (?, ?), (?, ?), (?, ?)",
-            (1, gen1, 1, drill, 2, gen2, 2, drill),
-        )
+    acme, beta, gen1, gen2, drill, saw, _idle = seed_invariant_registry(store, replacement=True)
 
     # (id, customer, assets, out, due, created, quoted)
     hires = [
@@ -145,13 +123,7 @@ def seed_world(store: Store) -> None:
     ]
     for rental_id, customer, assets, out, due, created, quoted in hires:
         insert_returned_rental(
-            store,
-            rental_id,
-            customer,
-            assets,
-            checked_out_at=out,
-            due_at=due,
-            deposit_held_cents=0,
+            store, rental_id, customer, assets, checked_out_at=out, due_at=due, deposit_held_cents=0
         )
         with store.transaction() as conn:
             conn.execute(
@@ -195,36 +167,19 @@ def seed_world(store: Store) -> None:
     )
     with store.transaction() as conn:
         conn.execute(
-            "UPDATE reservations SET created_at = '2026-02-10T09:00:00Z' WHERE id = ?",
-            (draft,),
+            "UPDATE reservations SET created_at = '2026-02-10T09:00:00Z' WHERE id = ?", (draft,)
         )
         conn.execute(
-            "UPDATE reservations SET created_at = '2026-03-10T09:00:00Z' WHERE id = ?",
-            (cancelled,),
+            "UPDATE reservations SET created_at = '2026-03-10T09:00:00Z' WHERE id = ?", (cancelled,)
         )
     insert_maintenance_order(
-        store,
-        gen1,
-        "2026-02-15T09:00:00Z",
-        "done",
-        4_000,
-        ends_at="2026-02-17T09:00:00Z",
+        store, gen1, "2026-02-15T09:00:00Z", "done", 4_000, ends_at="2026-02-17T09:00:00Z"
     )
     insert_maintenance_order(
-        store,
-        drill,
-        "2026-03-15T09:00:00Z",
-        "done",
-        1_000,
-        ends_at="2026-03-16T09:00:00Z",
+        store, drill, "2026-03-15T09:00:00Z", "done", 1_000, ends_at="2026-03-16T09:00:00Z"
     )
     insert_maintenance_order(
-        store,
-        saw,
-        "2026-04-15T09:00:00Z",
-        "scheduled",
-        9_999,
-        ends_at="2026-04-16T09:00:00Z",
+        store, saw, "2026-04-15T09:00:00Z", "scheduled", 9_999, ends_at="2026-04-16T09:00:00Z"
     )
 
 
@@ -232,16 +187,6 @@ def seed_world(store: Store) -> None:
 def world(store: Store, tmp_path: Path) -> str:
     seed_world(store)
     return str(tmp_path / "kitward.db")
-
-
-def trend(db: str, capsys: pytest.CaptureFixture[str], name: str, *extra: str) -> dict[str, Any]:
-    document = cli_ok(db, capsys, "report", name, "--from", FROM, "--to", TO, *extra)
-    assert isinstance(document, dict)
-    return document
-
-
-def by_code(entries: list[dict[str, Any]], field: str) -> dict[str, dict[str, Any]]:
-    return {str(entry[field]): entry for entry in entries}
 
 
 def test_revenue_trend_family_agrees_on_every_cent(
@@ -272,18 +217,8 @@ def test_revenue_trend_family_agrees_on_every_cent(
     assert [m["net_cents"] for m in kit["fleet_months"]] == monthly
     # Asset fleet months are the attributed part; the line-less 7000
     # rides beside them and the two sum to the same monthly net.
-    assert [m["net_revenue_cents"] for m in asset["fleet_months"]] == [
-        20_000,
-        30_001,
-        43_000,
-        27_000,
-    ]
-    assert [m["unattributed_net_revenue_cents"] for m in asset["fleet_months"]] == [
-        0,
-        7_777,
-        -777,
-        0,
-    ]
+    assert_month_fields(asset["fleet_months"], net_revenue_cents=[20_000, 30_001, 43_000, 27_000])
+    assert_month_fields(asset["fleet_months"], unattributed_net_revenue_cents=[0, 7_777, -777, 0])
 
     # The joint February hire splits by depot then asset code: GEN-1
     # (NORTH) takes the odd cent of the 30001 rental.
@@ -411,12 +346,7 @@ def test_demand_and_utilization_trends_count_the_same_seconds(
     assert kit_demand["totals"]["distinct_component_demand_seconds"] == 11 * DAY
 
     asset_demand = trend(world, capsys, "asset-demand-trend")
-    assert [m["demand_seconds"] for m in asset_demand["months"]] == [
-        2 * DAY,
-        6 * DAY,
-        4 * DAY,
-        3 * DAY,
-    ]
+    assert_month_fields(asset_demand["months"], demand_seconds=[2 * DAY, 6 * DAY, 4 * DAY, 3 * DAY])
 
     # No overlaps, so merged booked time in utilisation equals gross
     # demand second for second, and the exposure split is exact:
@@ -512,27 +442,11 @@ def test_rows_limit_and_read_only_across_trend_families(
     world: str, capsys: pytest.CaptureFixture[str], store: Store
 ) -> None:
     before = audit_count(store)
-    rows = cli_ok(
-        world,
-        capsys,
-        "report",
-        "asset-revenue-trend-rows",
-        "--from",
-        FROM,
-        "--to",
-        TO,
-    )
+    rows = cli_ok(world, capsys, "report", "asset-revenue-trend-rows", "--from", FROM, "--to", TO)
     assert len(rows) == 20  # 5 assets x 4 months, zero-filled
     assert sum(int(row["net_revenue_cents"]) for row in rows) == 120_001
     demand_rows = cli_ok(
-        world,
-        capsys,
-        "report",
-        "asset-demand-trend-rows",
-        "--from",
-        FROM,
-        "--to",
-        TO,
+        world, capsys, "report", "asset-demand-trend-rows", "--from", FROM, "--to", TO
     )
     assert len(demand_rows) == 20
     assert sum(int(row["demand_seconds"]) for row in demand_rows) == 15 * DAY
@@ -562,34 +476,21 @@ def test_partial_window_trends_still_agree(world: str, capsys: pytest.CaptureFix
     # February charge falls inside (the last is 11 February); inside
     # are the March SAW-1 rental 40000 and late 3000 and the 777
     # line-less credit.
-    def partial(name: str) -> dict[str, Any]:
-        document = cli_ok(
-            world,
-            capsys,
-            "report",
-            name,
-            "--from",
-            "2026-02-15T00:00:00Z",
-            "--to",
-            "2026-03-15T00:00:00Z",
-        )
-        assert isinstance(document, dict)
-        return document
 
-    customer = partial("customer-revenue-trend")
+    customer = cli_partial_trend_report(world, capsys, "customer-revenue-trend")
     assert [m["month"] for m in customer["fleet_months"]] == ["2026-02", "2026-03"]
     assert [m["complete"] for m in customer["fleet_months"]] == [False, False]
     assert [m["net_cents"] for m in customer["fleet_months"]] == [0, 42_223]
-    asset = partial("asset-revenue-trend")
+    asset = cli_partial_trend_report(world, capsys, "asset-revenue-trend")
     assert asset["totals"]["window_net_revenue_cents"] == 42_223
     assert asset["totals"]["net_revenue_cents"] == 43_000
     assert asset["totals"]["unattributed_net_revenue_cents"] == -777
 
     # Demand clips to the window: the SAW-1 hire 5-9 March is whole
     # inside; the joint hire ended 13 February, before the window.
-    demand = partial("asset-demand-trend")
+    demand = cli_partial_trend_report(world, capsys, "asset-demand-trend")
     assert demand["totals"]["demand_seconds"] == 4 * DAY
-    util = partial("category-utilization-trend")
+    util = cli_partial_trend_report(world, capsys, "category-utilization-trend")
     # 5 assets x 28 covered days; booked 4, GEN-1 maintenance
     # 15-17 February inside, DRILL-1 maintenance starting after the
     # window end contributes nothing.

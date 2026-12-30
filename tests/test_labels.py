@@ -6,18 +6,12 @@ column is a different label on paper, so these tests pin every space.
 
 from __future__ import annotations
 
-import pytest
-
-from conftest import CREATED, seed_fleet
+from conftest import CREATED, assert_refusals, raises_code, seeded_kit_fleet_store
 from kitward import labels
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store, kits=True)
-    return store
+fleet = seeded_kit_fleet_store
 
 
 def seed_rental(store: Store, *, returned: bool = False) -> int:
@@ -37,11 +31,7 @@ def seed_rental(store: Store, *, returned: bool = False) -> int:
         "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, "
         "status, deposit_held_cents, created_at) VALUES "
         "(1, 1, '2026-02-02T09:00:00Z', '2026-02-04T09:00:00Z', ?, ?, 70000, ?)",
-        (
-            "2026-02-04T08:00:00Z" if returned else None,
-            "returned" if returned else "out",
-            CREATED,
-        ),
+        ("2026-02-04T08:00:00Z" if returned else None, "returned" if returned else "out", CREATED),
     )
     return 1
 
@@ -91,13 +81,11 @@ def test_asset_label_flattens_control_characters(fleet: Store) -> None:
 
 
 def test_asset_label_unknown_and_bad_width(fleet: Store) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         labels.asset_label(fleet, "NOPE-1")
-    assert caught.value.code == "asset_not_found"
     for width in (29, 121, True):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             labels.asset_label(fleet, "GEN-1", width=width)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_int"
 
 
 def test_label_sheet_paginates_and_keeps_caller_order(fleet: Store) -> None:
@@ -129,15 +117,13 @@ def test_label_sheet_refusals(fleet: Store) -> None:
         (lambda: labels.label_sheet(fleet, labels_per_page=101), "bad_int"),
     ]
     for call, code in cases:
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, code):
             call()
-        assert caught.value.code == code
-    with pytest.raises(NotFoundError) as caught:
-        labels.label_sheet(fleet, ["GEN-1", "NOPE-1"])
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(NotFoundError) as caught:
-        labels.label_sheet(fleet, depot_code="NOWHERE")
-    assert caught.value.code == "depot_not_found"
+    assert_refusals(
+        NotFoundError,
+        ("asset_not_found", lambda: labels.label_sheet(fleet, ["GEN-1", "NOPE-1"])),
+        ("depot_not_found", lambda: labels.label_sheet(fleet, depot_code="NOWHERE")),
+    )
 
 
 def test_label_sheet_empty_depot_refused(fleet: Store) -> None:
@@ -145,9 +131,8 @@ def test_label_sheet_empty_depot_refused(fleet: Store) -> None:
         "INSERT INTO depots(id, code, name, created_at) VALUES (9, 'EAST', 'East depot', ?)",
         (CREATED,),
     )
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "empty_selection"):
         labels.label_sheet(fleet, depot_code="EAST")
-    assert caught.value.code == "empty_selection"
 
 
 def test_kit_packing_list_exact_layout(fleet: Store) -> None:
@@ -173,12 +158,10 @@ def test_kit_packing_list_empty_kit_and_unknown(fleet: Store) -> None:
     assert "Components: 0\n\n  (no components)\n" in sheet
     assert "Rate:     0.00/day combined\n" in sheet
     assert "Deposit:  0.00 combined\n" in sheet
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "kit_not_found"):
         labels.kit_packing_list(fleet, "KIT-Z")
-    assert caught.value.code == "kit_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         labels.kit_packing_list(fleet, "KIT-A", width=47)
-    assert caught.value.code == "bad_int"
 
 
 def test_kit_packing_list_narrow_width(fleet: Store) -> None:
@@ -233,10 +216,8 @@ def test_rental_handover_sheet_returned_and_narrow(fleet: Store) -> None:
 
 
 def test_rental_handover_sheet_refusals(fleet: Store) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "not_found"):
         labels.rental_handover_sheet(fleet, 999)
-    assert caught.value.code == "not_found"
     for rental_id in (0, -1, True):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_int"):
             labels.rental_handover_sheet(fleet, rental_id)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_int"

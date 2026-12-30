@@ -12,6 +12,7 @@ from kitward.scoped_trend_support import kit_entry_head as _kit_entry_head
 from kitward.scoped_trend_support import month_ints as _month_ints
 from kitward.scoped_trend_support import per_unit as _per_unit
 from kitward.scoped_trend_support import rank_entries as _rank_entries
+from kitward.scoped_trend_support import rate_reasons_fn as _rate_reasons_fn
 
 TREND_RENAMES = {  # shared trend engine speaks of late returns
     "late": "damaged",
@@ -27,35 +28,25 @@ def trend_of(months: list[dict[str, Any]], labels: list[str]) -> dict[str, Any]:
     return {TREND_RENAMES.get(key, key): value for key, value in raw.items()}
 
 
-def reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags beside one kit's damage figures."""
-    direction = str(entry["direction"])
-    if direction == "no_returns":
-        flags = ["no_returns"]
-    else:
-        rate = entry["_exact_rate"]
-        checks = (
-            (direction in ("strong_worsening", "worsening"), "rate_worsening"),
-            (direction in ("strong_improvement", "improving"), "rate_improving"),
-            (int(entry["damaged"]) == 0, "no_damage"),
-            (rate is not None and rate >= 25 and int(entry["returns"]) >= 4, "high_damage_rate"),
-            (int(entry["severe"]) > 0, "severe_damage"),
-            (int(entry["credits_cents"]) < 0, "credits_present"),
-            (
-                int(entry["gross_cents"]) > 0 and int(entry["net_cents"]) == 0,
-                "fully_credited",
-            ),
-            (int(entry["damaged"]) > 0 and int(entry["claims"]) == 0, "no_claims"),
-            (int(entry["whole_returns"]) == 0, "never_whole"),
-        )
-        flags = [name for applies, name in checks if applies]
-    if int(entry["open_damaged"]) > 0:
-        flags.append("open_damage")
-    if entry["empty"]:
-        flags.append("empty")
-    if int(entry["unrentable_components"]) > 0:
-        flags.append("unrentable_component")
-    return flags
+reasons = _rate_reasons_fn(
+    kit=True,
+    tail_key="open_damaged",
+    tail_label="open_damage",
+    checks=lambda e, direction: (
+        (direction in ("strong_worsening", "worsening"), "rate_worsening"),
+        (direction in ("strong_improvement", "improving"), "rate_improving"),
+        (int(e["damaged"]) == 0, "no_damage"),
+        (
+            e["_exact_rate"] is not None and e["_exact_rate"] >= 25 and int(e["returns"]) >= 4,
+            "high_damage_rate",
+        ),
+        (int(e["severe"]) > 0, "severe_damage"),
+        (int(e["credits_cents"]) < 0, "credits_present"),
+        (int(e["gross_cents"]) > 0 and int(e["net_cents"]) == 0, "fully_credited"),
+        (int(e["damaged"]) > 0 and int(e["claims"]) == 0, "no_claims"),
+        (int(e["whole_returns"]) == 0, "never_whole"),
+    ),
+)
 
 
 def kit_entries(
@@ -77,10 +68,7 @@ def kit_entries(
         whole = _total(months, "whole")
         amounts = [int(amount) for month in months for amount in month["gross_shares"]]
         gross = _total(months, "gross_cents")
-        entry: dict[str, Any] = {
-            **_kit_entry_head(kit, members),
-            "months_touched": len(labels),
-        }
+        entry: dict[str, Any] = {**_kit_entry_head(kit, members), "months_touched": len(labels)}
         entry.update(
             whole_returns=whole,
             partial_returns=int(trend["returns"]) - whole,

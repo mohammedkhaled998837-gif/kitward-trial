@@ -8,17 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import StateError, ValidationError
 from kitward.markers import checked_cents
-from kitward.store import Store
+from kitward.store import Store, row_or_refuse
+from kitward.validation import checked_id as _checked_id
 
 
 def checked_id(order_id: int) -> int:
-    if isinstance(order_id, bool) or not isinstance(order_id, int):
-        raise ValidationError("order_id must be a whole number", code="bad_int")
-    if not 1 <= order_id <= 2**63 - 1:
-        raise ValidationError("order_id is out of range", code="bad_int")
-    return order_id
+    return _checked_id(order_id, field="order_id")
 
 
 def checked_cost(cost_cents: int) -> int:
@@ -28,16 +25,16 @@ def checked_cost(cost_cents: int) -> int:
 
 
 def maintenance_row(store: Store, order_id: int) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT m.*, a.code AS asset_code FROM maintenance_orders m "
-        "JOIN assets a ON a.id = m.asset_id WHERE m.id = ?",
+    return row_or_refuse(
+        store,
+        (
+            "SELECT m.*, a.code AS asset_code FROM maintenance_orders m "
+            "JOIN assets a ON a.id = m.asset_id WHERE m.id = ?"
+        ),
         (order_id,),
+        f"no maintenance order with id {order_id}",
+        error_code="maintenance_not_found",
     )
-    if row is None:
-        raise NotFoundError(
-            f"no maintenance order with id {order_id}", code="maintenance_not_found"
-        )
-    return row
 
 
 def require_asset_present(store: Store, asset_id: int, asset_code: str) -> None:

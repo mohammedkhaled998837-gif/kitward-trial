@@ -20,7 +20,7 @@ from __future__ import annotations
 import html
 import sqlite3
 from collections.abc import Mapping
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -223,7 +223,9 @@ def _setup_section(settings: dict[str, Any] | None, token: str) -> str:
             "checked out from then on; invoices already issued keep "
             "the rate they were issued at. Currency cannot change "
             "once rentals exist, so issued invoices are never "
-            "relabelled at the same amounts.</p>"
+            "relabelled at the same amounts. Timezone cannot change "
+            "once live bookings or recorded payments exist, so "
+            "recorded money never moves across a month boundary.</p>"
         )
     else:
         intro = (
@@ -720,6 +722,8 @@ def _booking_window_text(starts_at: object, ends_at: object, tz_name: str) -> st
     """
     zone = _zone(tz_name)
     if zone is not None:
+        start: datetime | None
+        end: datetime | None
         try:
             start = parse_instant(str(starts_at)).astimezone(zone)
             end = parse_instant(str(ends_at)).astimezone(zone)
@@ -975,19 +979,26 @@ def _reservations_section(
             cash_refunded = int(balance["cash_refunded_cents"])
             applied = int(balance["applied_cents"])
             deposit_remaining = int(balance["remaining_cents"])
-            booking_deposit = int(row["deposit_cents"])
-            if held < booking_deposit:
+            # Against the agreed deposit, not the booking snapshot:
+            # a negotiated instalment plan total replaces it, so a
+            # plan paid in full is no shortfall to chase.
+            agreed_deposit = int(checkout_deposit_position(store, reservation_id)["agreed_cents"])
+            deposit_name = (
+                "agreed deposit"
+                if agreed_deposit != int(row["deposit_cents"])
+                else "booking deposit"
+            )
+            if held < agreed_deposit:
                 deposit_note = (
                     f" <strong>Deposit shortfall: held {_money(held, currency)} "
-                    f"is {_money(booking_deposit - held, currency)} short of "
-                    f"the {_money(booking_deposit, currency)} booking deposit "
+                    f"is {_money(agreed_deposit - held, currency)} short of "
+                    f"the {_money(agreed_deposit, currency)} {deposit_name} "
                     "— chase the difference.</strong>"
                 )
-            elif held > booking_deposit:
+            elif held > agreed_deposit:
                 deposit_note = (
-                    f" Held is {_money(held - booking_deposit, currency)} more "
-                    f"than the {_money(booking_deposit, currency)} booking "
-                    "deposit."
+                    f" Held is {_money(held - agreed_deposit, currency)} more "
+                    f"than the {_money(agreed_deposit, currency)} {deposit_name}."
                 )
             else:
                 deposit_note = ""

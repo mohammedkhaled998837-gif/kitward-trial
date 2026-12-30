@@ -18,16 +18,26 @@ rows so every figure can be computed by hand:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import audit_count, insert_asset, insert_category, insert_customer, insert_depot
+from conftest import (
+    UTC,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_category,
+    insert_customer,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    unchanged,
+)
 from kitward import occupancy_forecast
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)  # Wednesday of week 1
 DAY = 24 * 60 * 60
 
@@ -62,11 +72,9 @@ def _maintenance(store: Store, asset_id: int, starts_at: str, ends_at: str, stat
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     east = insert_depot(store, "EAST", active=0)
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
@@ -93,12 +101,7 @@ def _seed(store: Store) -> None:
         _reservation(store, customer, old1, "2026-03-02T00:00:00Z", "2026-03-09T00:00:00Z")
         # Draft/cancelled never held an asset; endpoint touches are outside.
         _reservation(
-            store,
-            customer,
-            gen2,
-            "2026-03-09T00:00:00Z",
-            "2026-03-16T00:00:00Z",
-            status="draft",
+            store, customer, gen2, "2026-03-09T00:00:00Z", "2026-03-16T00:00:00Z", status="draft"
         )
         _reservation(
             store,
@@ -343,13 +346,10 @@ def test_filters_and_unknown_codes(store: Store) -> None:
     assert [row["category_code"] for row in by_category["by_category"]] == ["POWER"]
     assert by_category["totals"]["occupied_asset_days"] == 42.0
 
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "depot_not_found", exit_status=1):
         occupancy_forecast.occupancy_forecast(store, as_of=AS_OF, depot_code="NOPE")
-    assert caught.value.code == "depot_not_found"
-    assert caught.value.exit_status == 1
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "category_not_found"):
         occupancy_forecast.occupancy_forecast(store, as_of=AS_OF, category_code="NOPE")
-    assert caught.value.code == "category_not_found"
 
 
 def test_rows_flatten_and_foreign_refusal(store: Store) -> None:
@@ -372,9 +372,8 @@ def test_rows_flatten_and_foreign_refusal(store: Store) -> None:
         "status": "full",
     }
     for foreign in ({}, {"cells": "nope"}, {"cells": [{"weeks": "nope"}]}):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_report"):
             occupancy_forecast.occupancy_rows(foreign)
-        assert caught.value.code == "bad_report"
 
 
 def test_offset_equivalence_empty_store_and_read_only(store: Store) -> None:
@@ -388,30 +387,26 @@ def test_offset_equivalence_empty_store_and_read_only(store: Store) -> None:
     assert empty["overbooked_cells"] == []
 
     _seed(store)
-    before = audit_count(store)
-    aware = occupancy_forecast.occupancy_forecast(store, as_of=AS_OF, horizon_weeks=2)
-    offset = occupancy_forecast.occupancy_forecast(
-        store, as_of="2026-03-04T14:00:00+02:00", horizon_weeks=2
-    )
-    assert offset == aware
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        aware = occupancy_forecast.occupancy_forecast(store, as_of=AS_OF, horizon_weeks=2)
+        offset = occupancy_forecast.occupancy_forecast(
+            store, as_of="2026-03-04T14:00:00+02:00", horizon_weeks=2
+        )
+        assert offset == aware
 
 
 @pytest.mark.parametrize("horizon", [0, 27, True, 2.5, "4"])
 def test_horizon_is_validated(store: Store, horizon: object) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int", exit_status=2):
         occupancy_forecast.occupancy_forecast(
             store,
             as_of=AS_OF,
             horizon_weeks=horizon,  # type: ignore[arg-type]
         )
-    assert caught.value.code == "bad_int"
-    assert caught.value.exit_status == 2
     # An absurd digit count refuses typed instead of crashing while the
     # error message is formatted.
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_int"):
         occupancy_forecast.occupancy_forecast(store, as_of=AS_OF, horizon_weeks=10**5000)
-    assert caught.value.code == "bad_int"
 
 
 @pytest.mark.parametrize(
@@ -426,7 +421,5 @@ def test_horizon_is_validated(store: Store, horizon: object) -> None:
     ],
 )
 def test_as_of_must_be_a_whole_second_aware_instant(store: Store, as_of: object) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time", exit_status=2):
         occupancy_forecast.occupancy_forecast(store, as_of=as_of)  # type: ignore[arg-type]
-    assert caught.value.code == "bad_time"
-    assert caught.value.exit_status == 2

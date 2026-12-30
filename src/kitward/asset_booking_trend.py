@@ -45,22 +45,21 @@ shares describe the filtered fleet. The window is capped at ten years;
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Mapping
 from typing import Any
 
 from kitward.asset_booking_trend_cohort import FIRM as _FIRM
-from kitward.asset_booking_trend_cohort import STATUSES as _STATUSES
 from kitward.asset_booking_trend_cohort import blank_month as _blank_month
 from kitward.asset_booking_trend_cohort import bookings as _bookings
 from kitward.asset_booking_trend_reading import reasons as _reasons
 from kitward.asset_booking_trend_reading import trend as _trend
-from kitward.category_demand_trend import (
-    _moment,
-    _month_segments,
-    _percent,
-)
-from kitward.store import Store
+from kitward.asset_report_support import BOOKING_STATUSES as _STATUSES
+from kitward.category_demand_trend import _month_segments, _percent
 from kitward.timeparse import require_window
+from kitward.trend_support import BOOKING_DIRECTIONS as DIRECTIONS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import complete_month_count as _complete_months
 from kitward.trend_support import daily_rate as _daily_rate
 from kitward.trend_support import direction_counts as _direction_counts
@@ -77,18 +76,6 @@ from kitward.trend_support import rate_month_head as _month_head
 from kitward.trend_support import rate_scaffold_fn as _scaffold_fn
 from kitward.trend_support import seconds_days as _seconds_days
 from kitward.trend_support import slope_extreme as _slope_extreme
-
-Instant = datetime | str
-
-DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_bookings",
-)
 
 __all__ = [
     "DIRECTIONS",
@@ -114,20 +101,15 @@ _scaffold = _scaffold_fn(
 )
 
 
-def asset_booking_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_booking_trend_report(call: TrendCall) -> dict[str, Any]:
     """Booking trend per asset over a window of calendar months.
 
     Read-only; every asset in scope zero-filled, ranked by bookings then
     code. ``limit`` caps the ranked list only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     scope, assets, booked, fleet_cohort, fleet_trend, _ = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit
     )
@@ -135,7 +117,7 @@ def asset_booking_trend_report(
     fleet_bookings = [int(month["bookings"]) for month in fleet_cohort]
     fleet_total = sum(fleet_bookings)
 
-    def build(asset: dict[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
+    def build(asset: Mapping[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
         counts = [int(month["bookings"]) for month in months]
         trend = _trend(counts, exposure, fleet_bookings, labels)
         firm = sum(int(month[status]) for month in months for status in _FIRM)
@@ -180,7 +162,7 @@ def asset_booking_trend_report(
     entries = _rate_entries(
         assets,
         booked,
-        segments,
+        [{} for _ in segments],  # rate_entries reads only the count
         _blank_month,
         build,
         _reasons,
@@ -196,8 +178,7 @@ def asset_booking_trend_report(
     for pos in range(len(segments)):
         fleet_month = _month_head(scope, pos)
         fleet_month.update(
-            bookings=fleet_bookings[pos],
-            rate=_daily_rate(fleet_bookings[pos], exposure[pos]),
+            bookings=fleet_bookings[pos], rate=_daily_rate(fleet_bookings[pos], exposure[pos])
         )
         fleet_month.update(
             booked_seconds=sum(int(m[pos]["booked_seconds"]) for m in booked.values()),

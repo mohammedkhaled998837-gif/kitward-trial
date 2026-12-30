@@ -4,15 +4,10 @@ from datetime import timedelta
 
 import pytest
 
+from conftest import raises_code
 from kitward.errors import ValidationError
 from kitward.money import format_money, parse_money, percent_of, split_evenly
-from kitward.timeparse import (
-    billable_days,
-    format_instant,
-    late_days,
-    overlaps,
-    parse_instant,
-)
+from kitward.timeparse import billable_days, format_instant, late_days, overlaps, parse_instant
 
 
 def test_parse_and_format_money_round_trip() -> None:
@@ -25,10 +20,8 @@ def test_parse_and_format_money_round_trip() -> None:
 
 @pytest.mark.parametrize("bad", ["", "1.234", "1,000.00", "1e3", "abc", ".5", "12."])
 def test_parse_money_refuses_ambiguous_amounts(bad: str) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_money", exit_status=2):
         parse_money(bad)
-    assert raised.value.code == "bad_money"
-    assert raised.value.exit_status == 2
 
 
 def test_percent_and_split_are_exact() -> None:

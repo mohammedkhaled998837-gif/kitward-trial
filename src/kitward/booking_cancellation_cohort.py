@@ -12,10 +12,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-
-DAY = 86400
 
 # (minimum inclusive, maximum exclusive); names differ only below zero.
 _LOWS: list[int | None] = [None, 0, DAY, 7 * DAY, 14 * DAY, 30 * DAY]

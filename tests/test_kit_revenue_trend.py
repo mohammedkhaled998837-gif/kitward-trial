@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
-from conftest import CREATED, audit_count, raises_code, seed_fleet, set_asset_status, stamp
+from conftest import (
+    assert_rows_sum,
+    assert_trend_rows_refuse_foreign,
+    assert_trend_validation,
+    raises_code,
+    read_only,
+    seed_fleet,
+    set_asset_status,
+)
 from kitward import kit_revenue_trend
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
+from trend_seeders import assert_trend_offset_exact, assert_trend_unknown
+from trend_seeders import kit_trend_hire as _hire
 
 UTC = timezone.utc
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -16,36 +26,6 @@ END = datetime(2026, 5, 1, tzinfo=UTC)  # four complete months
 
 def _month(month: int, day: int = 15) -> datetime:
     return datetime(2026, month, day, 9, tzinfo=UTC)
-
-
-def _hire(
-    store: Store,
-    reservation_id: int,
-    asset_ids: list[int],
-    charges: list[tuple[str, int, datetime]],
-) -> None:
-    """One fulfilled reservation, its rental, and charges as given."""
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, 'fulfilled', ?)",
-            (reservation_id, stamp(_month(1, 2)), stamp(_month(1, 4)), CREATED),
-        )
-        conn.executemany(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            [(reservation_id, asset_id) for asset_id in asset_ids],
-        )
-        conn.execute(
-            "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, "
-            "status, created_at) VALUES (?, ?, ?, ?, ?, 'returned', ?)",
-            (reservation_id, reservation_id, stamp(_month(1, 2)), stamp(_month(1, 4)),
-             stamp(_month(1, 4)), CREATED),
-        )  # fmt: skip
-        conn.executemany(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-            [(reservation_id, kind, amount, stamp(created)) for kind, amount, created in charges],
-        )
 
 
 def _seed_world(store: Store) -> None:
@@ -70,9 +50,8 @@ def _seed_world(store: Store) -> None:
 
 def test_exact_monthly_trend(store: Store) -> None:
     _seed_world(store)
-    before = audit_count(store)
-    report = kit_revenue_trend.kit_revenue_trend_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with read_only(store):
+        report = kit_revenue_trend.kit_revenue_trend_report(store, START, END)
     assert [kit["kit_code"] for kit in report["kits"]] == ["KIT-A", "KIT-B", "KIT-EMPTY"]
 
     kit_a, kit_b, empty = report["kits"]
@@ -236,11 +215,10 @@ def test_filter_limit_single_rows_and_retired(store: Store) -> None:
     assert rows[0]["cumulative_net_cents"] == 20001
     assert rows[0]["change_cents"] is None
     assert [row["kit_code"] for row in rows] == ["KIT-A"] * 4 + ["KIT-B"] * 4 + ["KIT-EMPTY"] * 4
-    assert sum(row["net_cents"] for row in rows) == 152501
-    with raises_code(ValidationError, "bad_report"):
-        kit_revenue_trend.kit_revenue_trend_rows({"kits": [{"kit_code": "KIT-A"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_revenue_trend.kit_revenue_trend_rows({})
+    assert_rows_sum(rows, "net_cents", 152501)
+    assert_trend_rows_refuse_foreign(
+        kit_revenue_trend.kit_revenue_trend_rows, "kits", "kit_code", "KIT-A"
+    )
 
     set_asset_status(store, "GEN-2", "retired")
     kit_b = kit_revenue_trend.kit_revenue_trend(store, "KIT-B", START, END)
@@ -259,49 +237,34 @@ def test_empty_store_and_offset_equivalence(store: Store) -> None:
     assert all(m["net_cents"] == 0 for m in report["fleet_months"])
 
     _seed_world(store)
-    offset = kit_revenue_trend.kit_revenue_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00"
+    assert_trend_offset_exact(
+        kit_revenue_trend.kit_revenue_trend_report,
+        store,
+        START,
+        END,
+        "2026-01-01T02:00:00+02:00",
+        "2026-05-01T02:00:00+02:00",
+        "2026-01-01T00:00:00Z",
     )
-    plain = kit_revenue_trend.kit_revenue_trend_report(store, START, END)
-    assert offset["starts_at"] == plain["starts_at"] == "2026-01-01T00:00:00Z"
-    assert offset["totals"] == plain["totals"]
-
-
-class _Offsetless(tzinfo):
-    """A tzinfo whose offset is unknown: naive in effect."""
-
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> str | None:
-        return None
 
 
 def test_validation_matrix(store: Store) -> None:
     seed_fleet(store, kits=True)
-    with raises_code(ValidationError, "bad_time"):
-        kit_revenue_trend.kit_revenue_trend_report(store, datetime(2026, 1, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        kit_revenue_trend.kit_revenue_trend_report(
-            store, datetime(2026, 1, 1, tzinfo=_Offsetless()), END
-        )
-    with raises_code(ValidationError, "bad_time"):
-        kit_revenue_trend.kit_revenue_trend_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_window"):
-        kit_revenue_trend.kit_revenue_trend_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        kit_revenue_trend.kit_revenue_trend_report(store, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        kit_revenue_trend.kit_revenue_trend_report(store, START, START + timedelta(days=3661))
-    for bad_limit in (0, 1001, True, 10**5000):
-        with raises_code(ValidationError, "bad_int"):
-            kit_revenue_trend.kit_revenue_trend_report(store, START, END, limit=bad_limit)
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_revenue_trend.kit_revenue_trend_report(store, START, END, kit_code="KIT-Z")
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_revenue_trend.kit_revenue_trend(store, "KIT-Z", START, END)
+    assert_trend_validation(
+        kit_revenue_trend.kit_revenue_trend_report,
+        store,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+    )
+    assert_trend_unknown(
+        store,
+        START,
+        END,
+        "KIT-Z",
+        single=kit_revenue_trend.kit_revenue_trend,
+        entity="kit",
+        report=kit_revenue_trend.kit_revenue_trend_report,
+        filters=("kit",),
+    )
     with raises_code(ValidationError, "bad_code"):
         kit_revenue_trend.kit_revenue_trend(store, "not a kit!", START, END)

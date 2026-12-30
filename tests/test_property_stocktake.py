@@ -10,7 +10,16 @@ from typing import Any
 
 import pytest
 
-from conftest import insert_asset, insert_category, insert_depot, run_cli_json, write_json_file
+from conftest import (
+    Capsys,
+    insert_asset,
+    insert_category,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    run_cli_json,
+    write_json_file,
+)
 from kitward import stocktake
 from kitward.errors import KitwardError
 from kitward.store import Store
@@ -256,9 +265,8 @@ def test_record_law_audit_rows_and_refusals(store: Store) -> None:
         ("counter", "NORTH", [north_seen[0], north_seen[0]], "duplicate_asset"),
     ]
     for actor, depot_code, seen, code in refusals:
-        with pytest.raises(KitwardError) as caught:
+        with raises_code(KitwardError, code):
             stocktake.record_stocktake(store, actor, depot_code, seen)  # type: ignore[arg-type]
-        assert caught.value.code == code
 
     rows = store.fetch_all(
         "SELECT id, actor, action, entity, entity_id, detail FROM audit_log ORDER BY id"
@@ -290,8 +298,7 @@ def test_record_law_audit_rows_and_refusals(store: Store) -> None:
 
 def test_validation_precedence_law(store: Store) -> None:
     category_id = insert_category(store, "TOOL")
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_asset(store, "GEN-1", north, category_id)
     insert_asset(store, "DRILL-1", south, category_id)
     before = _snapshot(store)
@@ -347,9 +354,8 @@ def test_validation_precedence_law(store: Store) -> None:
         assert (caught.value.code, caught.value.exit_status) == (code, exit_status), code
 
     # Unknown assets are all named, in code order, in one refusal.
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "asset_not_found") as caught:
         stocktake.stocktake(store, "NORTH", ["ZZZ-9", "GEN-1", "AAA-1"])
-    assert caught.value.code == "asset_not_found"
     assert caught.value.message == "no asset with code 'AAA-1', 'ZZZ-9'"
     assert _snapshot(store) == before  # every refusal wrote nothing
 
@@ -386,12 +392,11 @@ def test_current_register_law(store: Store) -> None:
     assert [e["code"] for e in stocktake.stocktake(store, "NORTH", [])["missing"]] == ["GEN-3"]
     with store.transaction():
         store.connection.execute("DELETE FROM assets WHERE code = 'GEN-3'")
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "asset_not_found"):
         stocktake.stocktake(store, "NORTH", ["GEN-3"])
-    assert caught.value.code == "asset_not_found"
 
 
-def test_cli_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_law(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "cli.db")
     with Store.open(db) as seeded:
         category_id = insert_category(seeded, "TOOL")
@@ -452,9 +457,8 @@ def test_boundaries_and_large_counts(store: Store) -> None:
     # clean; any single depot is simply not found.
     empty = stocktake.fleet_stocktake(store, {})
     assert (empty["complete"], empty["clean"], empty["uncounted_depots"]) == (True, True, [])
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "depot_not_found"):
         stocktake.stocktake(store, "NORTH", [])
-    assert caught.value.code == "depot_not_found"
 
     category_id = insert_category(store, "TOOL")
     depot_code = "D" * 64
@@ -480,9 +484,8 @@ def test_boundaries_and_large_counts(store: Store) -> None:
 
     assert stocktake.stocktake(store, depot_code, Seen(codes)) == result
     # A range is a sequence of non-codes, refused element by element.
-    with pytest.raises(KitwardError) as caught:
+    with raises_code(KitwardError, "blank"):
         stocktake.stocktake(store, depot_code, range(3))  # type: ignore[arg-type]
-    assert caught.value.code == "blank"
     # Absurd seen values refuse typed unrendered; corrupt names too.
     absurd = [lambda: stocktake.stocktake(store, depot_code, 10**5000), lambda: stocktake.fleet_stocktake(store, 10**5000), lambda: stocktake.stocktake(store, depot_code, {"x" * 5000: 1})]  # type: ignore[arg-type]  # noqa: E501  # fmt: skip
     for call in absurd:
@@ -492,8 +495,7 @@ def test_boundaries_and_large_counts(store: Store) -> None:
     for table, code_value in (("assets", long_code), ("depots", depot_code)):
         with store.transaction():
             store.connection.execute(f"UPDATE {table} SET name = ? WHERE code = ?", (b"\x00\xff", code_value))  # noqa: S608,E501  # fmt: skip
-        with pytest.raises(KitwardError) as caught:
+        with raises_code(KitwardError, "bad_stocktake"):
             stocktake.stocktake(store, depot_code, [])
-        assert caught.value.code == "bad_stocktake"
         with store.transaction():
             store.connection.execute(f"UPDATE {table} SET name = 'Restored' WHERE code = ?", (code_value,))  # noqa: S608,E501  # fmt: skip

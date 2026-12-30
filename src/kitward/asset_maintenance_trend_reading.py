@@ -8,19 +8,12 @@ from typing import Any
 
 from kitward.asset_cancellation_trend import _slope, _total
 from kitward.category_demand_trend import _rounded, _streaks
+from kitward.trend_support import RISING_DIRECTIONS
 from kitward.trend_support import banded_direction as _banded_direction
 from kitward.trend_support import peak_trough as _peak_trough
 from kitward.trend_support import status_tail as _status_tail
 
-DIRECTIONS = (
-    "strong_rising",
-    "rising",
-    "stable",
-    "falling",
-    "strong_falling",
-    "insufficient_data",
-    "no_maintenance",
-)
+DIRECTIONS = (*RISING_DIRECTIONS, "no_maintenance")
 EXPENSIVE_CENTS = 50000
 
 

@@ -31,35 +31,23 @@ the ranked list only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Mapping
 from typing import Any
 
-from kitward.asset_cancellation_trend_cohort import (
-    LOST as _LOST,
-)
-from kitward.asset_cancellation_trend_cohort import (
-    SHORT_NOTICE_SECONDS as _SHORT_NOTICE_SECONDS,
-)
-from kitward.asset_cancellation_trend_cohort import (
-    STATUSES as _STATUSES,
-)
-from kitward.asset_cancellation_trend_cohort import (
-    blank_month as _blank_month,
-)
-from kitward.asset_cancellation_trend_cohort import (
-    cohort as _cohort,
-)
+from kitward.asset_cancellation_trend_cohort import LOST as _LOST
+from kitward.asset_cancellation_trend_cohort import SHORT_NOTICE_SECONDS as _SHORT_NOTICE_SECONDS
+from kitward.asset_cancellation_trend_cohort import blank_month as _blank_month
+from kitward.asset_cancellation_trend_cohort import cohort as _cohort
 from kitward.asset_cancellation_trend_reading import reasons as _reasons
 from kitward.asset_cancellation_trend_reading import slope as _slope
 from kitward.asset_cancellation_trend_reading import total as _total
 from kitward.asset_cancellation_trend_reading import trend as _trend
-from kitward.category_demand_trend import (
-    _moment,
-    _month_segments,
-    _percent,
-)
-from kitward.store import Store
+from kitward.asset_report_support import BOOKING_STATUSES as _STATUSES
+from kitward.category_demand_trend import _month_segments, _percent
 from kitward.timeparse import require_window
+from kitward.trend_support import WORSENING_DIRECTIONS, TrendCall, trend_report
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import finish_rate_report as _finish
 from kitward.trend_support import month_customers as _month_customers
 from kitward.trend_support import month_ints as _month_ints
@@ -76,17 +64,7 @@ from kitward.trend_support import rate_totals_tail as _totals_tail
 from kitward.trend_support import register_filter_code as _filter_code
 from kitward.trend_support import seconds_days as _seconds_days
 
-Instant = datetime | str
-
-DIRECTIONS = (
-    "strong_worsening",
-    "worsening",
-    "stable",
-    "improving",
-    "strong_improvement",
-    "insufficient_data",
-    "no_bookings",
-)
+DIRECTIONS = (*WORSENING_DIRECTIONS, "no_bookings")
 
 __all__ = [
     "DIRECTIONS",
@@ -117,22 +95,17 @@ _scaffold = _scaffold_fn(
 )
 
 
-def asset_cancellation_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_cancellation_trend_report(call: TrendCall) -> dict[str, Any]:
     """Cancellation trend per asset; read-only, zero-filled, ranked by lost."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     scope, assets, cohort, fleet_months, fleet_trend, _ = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit
     )
     segments, labels = scope.segments, scope.labels
 
-    def build(asset: dict[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
+    def build(asset: Mapping[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
         trend = _trend(months, labels)
         released, known = _total(months, "released_seconds"), _total(months, "notice_known")
         entry: dict[str, Any] = {**asset, "months_touched": len(segments)}
@@ -169,7 +142,7 @@ def asset_cancellation_trend_report(
     entries = _rate_entries(
         assets,
         cohort,
-        segments,
+        [{} for _ in segments],  # rate_entries reads only the count
         _blank_month,
         build,
         _reasons,
@@ -182,8 +155,7 @@ def asset_cancellation_trend_report(
             "bookings": int(fleet_months[pos]["bookings"]),
             "lost": sum(int(fleet_months[pos][s]) for s in _LOST),
             "cancellation_rate_percent": _percent(
-                sum(int(fleet_months[pos][s]) for s in _LOST),
-                int(fleet_months[pos]["bookings"]),
+                sum(int(fleet_months[pos][s]) for s in _LOST), int(fleet_months[pos]["bookings"])
             ),
             **_month_ints(fleet_months[pos], "released_seconds quoted_lost_cents"),
         }
@@ -200,13 +172,7 @@ def asset_cancellation_trend_report(
             "cancellation_rate_percent": fleet_trend["cancellation_rate_percent"],
             **_month_sums(entries, ("released_seconds", "quoted_lost_cents", "unknown_notice")),
             **_totals_tail(
-                scope,
-                assets,
-                entries,
-                fleet_trend,
-                extremes,
-                "lost",
-                "assets_with_cancellations",
+                scope, assets, entries, fleet_trend, extremes, "lost", "assets_with_cancellations"
             ),
         },
     )

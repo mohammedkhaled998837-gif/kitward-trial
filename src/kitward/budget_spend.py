@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import re
 
+from kitward.procurement_queries import COMMITTED as COMMITTED_ORDER_STATUSES
 from kitward.store import Store
 
 # Purchase-order statuses that commit spend; drafts and cancellations do not.
-COMMITTED_ORDER_STATUSES = ("placed", "partially_received", "received")
 # Maintenance statuses booked but not yet spend.
 COMMITTED_MAINTENANCE_STATUSES = ("scheduled", "in_progress")
 

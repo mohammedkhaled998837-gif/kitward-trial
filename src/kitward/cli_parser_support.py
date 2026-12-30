@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Any
+from functools import partial
+from typing import Any, Protocol, TypeAlias
+
+SubParsers: TypeAlias = "argparse._SubParsersAction[argparse.ArgumentParser]"
 
 # One argument spec: a token string, or a tuple whose second item
 # names the shape (see add_options).
@@ -14,6 +17,7 @@ Option = (
     | tuple[str, int | str | None]
     | tuple[str, int | None, str]
     | tuple[str, str, int]
+    | tuple[str, str, None]
     | tuple[str, str, Sequence[str]]
     | tuple[str, str, Sequence[str], str | None]
 )
@@ -106,9 +110,7 @@ def _add_positional(parser: argparse.ArgumentParser, spec: str) -> None:
 
 
 def _add_tuple_option(
-    parser: argparse.ArgumentParser,
-    option: tuple[Any, ...],
-    money: Callable[[str], int] | None,
+    parser: argparse.ArgumentParser, option: tuple[Any, ...], money: Callable[[str], int] | None
 ) -> None:
     name, shape = option[0], option[1]
     if shape == "required":
@@ -116,8 +118,10 @@ def _add_tuple_option(
     elif shape == "required-int":
         parser.add_argument(f"--{name}", required=True, type=int)
     elif shape == "required-money":
+        assert money is not None  # money specs are only passed with a parser
         parser.add_argument(f"--{name}", required=True, type=money)
     elif shape == "money":
+        assert money is not None  # money specs are only passed with a parser
         parser.add_argument(f"--{name}", type=money, default=option[2])
     elif shape == "help":
         parser.add_argument(f"--{name}", default=None, help=option[2])
@@ -138,15 +142,13 @@ def _add_tuple_option(
         parser.add_argument(f"--{name}", type=int, default=option[1])
 
 
-def add_group(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser], name: str, help_text: str
-) -> argparse._SubParsersAction[argparse.ArgumentParser]:
+def add_group(sub: SubParsers, name: str, help_text: str) -> SubParsers:
     """One command group whose actions are required."""
     return sub.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
 
 
 def add_command(
-    actions: argparse._SubParsersAction[argparse.ArgumentParser],
+    actions: SubParsers,
     name: str,
     *options: Option,
     instant: Callable[[str], datetime],
@@ -158,11 +160,29 @@ def add_command(
     return parser
 
 
+class GroupFn(Protocol):
+    """Register one command group under a subparsers action."""
+
+    def __call__(self, name: str, help_text: str) -> SubParsers: ...
+
+
+class AddFn(Protocol):
+    """Register one command in a group with its argument specs."""
+
+    def __call__(
+        self, actions: SubParsers, name: str, *options: Option
+    ) -> argparse.ArgumentParser: ...
+
+
+def register_helpers(
+    sub: SubParsers, *, money: Callable[[str], int], instant: Callable[[str], datetime]
+) -> tuple[GroupFn, AddFn]:
+    """The group/command registrars every parser module binds once."""
+    return partial(add_group, sub), partial(add_command, instant=instant, money=money)
+
+
 def add_report_pair(
-    report: argparse._SubParsersAction[argparse.ArgumentParser],
-    names: tuple[str, ...],
-    instant: Callable[[str], datetime],
-    *options: Option,
+    report: SubParsers, names: tuple[str, ...], instant: Callable[[str], datetime], *options: Option
 ) -> None:
     """Register report commands sharing one argument shape."""
     for command in names:
@@ -170,7 +190,7 @@ def add_report_pair(
 
 
 def add_trend_pair(
-    report: argparse._SubParsersAction[argparse.ArgumentParser],
+    report: SubParsers,
     name: str,
     instant: Callable[[str], datetime],
     *filters: str,

@@ -44,10 +44,7 @@ def booked_seconds(
 
 
 def load(
-    store: Store,
-    category_code: str | None,
-    window_start: datetime,
-    window_end: datetime,
+    store: Store, category_code: str | None, window_start: datetime, window_end: datetime
 ) -> CohortData:
     """Load the category cohort and merge the window's booked time."""
     categories = store.fetch_all("SELECT id, code, name FROM categories ORDER BY code")
@@ -109,9 +106,5 @@ def load(
         else:
             stretches.append([start, end])
     return CohortData(
-        categories=categories,
-        assets=assets,
-        rentable=rentable,
-        merged=merged,
-        raw_lines=raw_lines,
+        categories=categories, assets=assets, rentable=rentable, merged=merged, raw_lines=raw_lines
     )

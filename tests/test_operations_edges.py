@@ -9,11 +9,8 @@ counting while an asset is out on hire.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
+    Capsys,
     checkout_cli,
     cli_ok,
     complete_delivery_cli,
@@ -24,14 +21,12 @@ from conftest import (
     schedule_maintenance_cli,
     seed_cli,
     show_rental_cli,
+    show_reservation_cli,
     stocktake_cli,
 )
 
 
-def test_touching_windows_confirm_and_one_second_overlap_refuses(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_touching_windows_confirm_and_one_second_overlap_refuses(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
 
     # Back-to-back hires share the 09:00 boundary without clashing.
@@ -54,7 +49,7 @@ def test_touching_windows_confirm_and_one_second_overlap_refuses(
     code, document = run_cli_json(db, capsys, "reservation", "confirm", str(clashing["id"]))
     assert code == 1
     assert document["error"] == "booking_conflict"
-    shown = cli_ok(db, capsys, "reservation", "show", str(clashing["id"]))
+    shown = show_reservation_cli(db, capsys, str(clashing["id"]))
     assert shown["status"] == "draft"
 
     # Maintenance may start exactly when the second hire ends...
@@ -87,9 +82,8 @@ def test_touching_windows_confirm_and_one_second_overlap_refuses(
 
 
 def test_failed_delivery_fee_reverses_and_completion_cannot_predate_schedule(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    db: str, capsys: Capsys
 ) -> None:
-    db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys)
     reservation = create_reservation_cli(
         db, capsys, "CUST-1", "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z", "DRILL-1"
@@ -147,10 +141,7 @@ def test_failed_delivery_fee_reverses_and_completion_cannot_predate_schedule(
     assert statement["charges_cents"] == 7_000
 
 
-def test_stocktake_counts_expected_while_asset_is_out(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_stocktake_counts_expected_while_asset_is_out(db: str, capsys: Capsys) -> None:
     seed_cli(
         db,
         capsys,

@@ -42,27 +42,20 @@ from kitward.late_return_analytics_support import WEEKDAYS as _WEEKDAYS
 from kitward.late_return_analytics_support import Instant
 from kitward.late_return_analytics_support import checked_limit as _checked_limit
 from kitward.late_return_analytics_support import grouped as _grouped
-from kitward.late_return_analytics_support import known_code as _known_code
-from kitward.late_return_analytics_support import moment as _moment
 from kitward.late_return_analytics_support import months as _months
 from kitward.late_return_analytics_support import percent as _percent
 from kitward.late_return_analytics_support import summarise as _summarise
 from kitward.rentals import LATE_GRACE
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import guarded_moment as _moment
+from kitward.trend_support import known_code as _known_code
 from kitward.validation import require_code
 
 
-def late_return_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def late_return_report(call: TrendCall) -> dict[str, Any]:
     """Read-only late-return analytics for returns in the window.
 
     Filters narrow the cohort: ``customer_code`` to one customer,
@@ -73,15 +66,16 @@ def late_return_report(
     Unknown filter codes are typed not-found errors, never an empty
     report that reads as a quiet period.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start = _moment(starts_at, field="starts_at")
     end = _moment(ends_at, field="ends_at")
     if end <= start:
         raise ValidationError("ends_at must be after starts_at", code="bad_window")
     months = _months(start, end)
-    checked_limit = _checked_limit(limit)
-    customer = _known_code(store, "customers", customer_code, field="customer")
-    depot = _known_code(store, "depots", depot_code, field="depot")
-    category = _known_code(store, "categories", category_code, field="category")
+    checked_limit = _checked_limit(call.limit)
+    customer = _known_code(store, "customers", call.customer_code, field="customer")
+    depot = _known_code(store, "depots", call.depot_code, field="depot")
+    category = _known_code(store, "categories", call.category_code, field="category")
 
     entries = _cohort(store, start, end)
     if customer is not None:

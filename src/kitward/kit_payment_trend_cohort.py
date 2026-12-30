@@ -26,6 +26,7 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 __all__ = ["CASH", "add", "aggregates"]
 
@@ -41,9 +42,7 @@ def add(month: dict[str, Any], column: str, share: int, *, incidence: bool) -> N
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     components: dict[int, list[dict[str, Any]]],
     kits_of_asset: dict[int, list[int]],
 ) -> dict[str, Any]:
@@ -55,6 +54,7 @@ def aggregates(
     no-line settlements total beside. Method totals collect net cash
     shares per kit.
     """
+    start_text, end_text, segments = cohort
     blank, monthly, _scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     methods: dict[int, dict[str, int]] = {}
     rentals_seen: dict[tuple[int, str], set[int]] = {}

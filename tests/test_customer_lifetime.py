@@ -6,20 +6,21 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import (
+    assert_validation_refusals,
+    audit_count,
+    fulfilled_rental_row,
+    payment_row,
+    raises_code,
+    unchanged,
+)
+from conftest import customers_by_code as _by_code
+from conftest import registered_customer_row as _customer
 from kitward.customer_lifetime import customer_lifetime, lifetime_report, lifetime_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-07-01T09:00:00Z"
-
-
-def _customer(store: Store, code: str, *, registered_at: str = "2024-01-01T09:00:00Z") -> int:
-    customer_id = insert_customer(store, code)
-    store.connection.execute(
-        "UPDATE customers SET created_at = ? WHERE id = ?", (registered_at, customer_id)
-    )
-    return customer_id
 
 
 def _rental(
@@ -31,43 +32,26 @@ def _rental(
     *,
     deposit_held_cents: int = 0,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-        (customer_id, checked_out_at, returned_at or "2026-07-08T09:00:00Z", checked_out_at),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            returned_at,
-            "returned" if returned_at else "out",
-            deposit_held_cents,
-            checked_out_at,
-        ),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    for kind, amount, created_at in charges:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, ?, ?, '', ?)",
-            (rental_id, kind, amount, created_at),
-        )
-    return rental_id
+    ends_at = returned_at or "2026-07-08T09:00:00Z"
+    return fulfilled_rental_row(
+        store,
+        customer_id,
+        starts_at=checked_out_at,
+        ends_at=ends_at,
+        reservation_created_at=checked_out_at,
+        checked_out_at=checked_out_at,
+        due_at=ends_at,
+        returned_at=returned_at,
+        deposit_held_cents=deposit_held_cents,
+        rental_created_at=checked_out_at,
+        charges=charges,
+    )[1]
 
 
 def _payment(
     store: Store, customer_id: int, kind: str, amount: int, created_at: str, note: str = ""
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, NULL, ?, ?, ?, ?)",
-        (customer_id, kind, amount, note, created_at),
-    )
+    payment_row(store, customer_id, None, kind, amount, created_at, note)
 
 
 def _seed(store: Store) -> None:
@@ -167,17 +151,10 @@ def _seed(store: Store) -> None:
     )
 
 
-def _by_code(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    return {str(row["customer_code"]): row for row in customers}
-
-
 def test_lifetime_values_cash_bands_and_totals_are_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = lifetime_report(store, as_of=AS_OF)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        report = lifetime_report(store, as_of=AS_OF)
     rows = _by_code(report)
 
     assert report["as_of"] == AS_OF
@@ -365,11 +342,7 @@ def test_single_limit_and_rows_keep_fleet_context(store: Store) -> None:
 def test_offset_instant_and_charge_at_as_of_are_included(store: Store) -> None:
     customer = _customer(store, "EDGE-1")
     _rental(
-        store,
-        customer,
-        "2026-06-30T09:00:00Z",
-        "2026-07-01T09:00:00Z",
-        [("rental", 12345, AS_OF)],
+        store, customer, "2026-06-30T09:00:00Z", "2026-07-01T09:00:00Z", [("rental", 12345, AS_OF)]
     )
     report = lifetime_report(store, as_of="2026-07-01T11:00:00+02:00")
     assert report["as_of"] == AS_OF
@@ -420,12 +393,16 @@ def test_empty_store(store: Store) -> None:
 
 def test_validation_matrix(store: Store) -> None:
     _seed(store)
-    with raises_code(ValidationError, "bad_time"):
-        lifetime_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        lifetime_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0))
-    with raises_code(ValidationError, "bad_time"):
-        lifetime_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0, 1, tzinfo=timezone.utc))
+    assert_validation_refusals(
+        ("bad_time", lambda: lifetime_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: lifetime_report(store, as_of=datetime(2026, 7, 1, 9, 0, 0))),
+        (
+            "bad_time",
+            lambda: lifetime_report(
+                store, as_of=datetime(2026, 7, 1, 9, 0, 0, 1, tzinfo=timezone.utc)
+            ),
+        ),
+    )
     for bad_limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             lifetime_report(store, as_of=AS_OF, limit=bad_limit)  # type: ignore[arg-type]

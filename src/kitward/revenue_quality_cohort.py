@@ -21,20 +21,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.ledger_rows import CHARGE_KINDS as KINDS
+from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
 from kitward.store import Store
 
-KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 CORE_KINDS = ("rental", "delivery")
 FRICTION_KINDS = ("late", "damage", "cleaning")
-DEPOSIT_REFUND_MARKER = "deposit refund"
 
 
 def load_cohort(
-    store: Store,
-    start_text: str,
-    end_text: str,
-    moment_text: str,
-    customer_id: int | None,
+    store: Store, start_text: str, end_text: str, moment_text: str, customer_id: int | None
 ) -> tuple[dict[int, dict[str, Any]], dict[str, dict[str, int]], int, int]:
     """Load the billed cohort for the window as of the moment.
 

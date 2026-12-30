@@ -33,23 +33,21 @@ Exact cents throughout, ratios at two decimals from exact fractions.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward import customer_profitability_trend
 from kitward.scoped_trend_support import require_known_code as _require_known_code
+from kitward.scoped_trend_support import revenue_reasons_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
-from kitward.trend_support import flags
 from kitward.trend_support import percent as _percent
 from kitward.trend_support import rounded as _rounded
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 
 def _average(total: int, count: int) -> float | None:
@@ -93,33 +91,11 @@ def _concentration(
     return code, _percent(gross, total), hhi
 
 
-def _reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags beside the figures, never instead of them."""
-    gross = int(entry["gross_revenue_cents"])
-    net = int(entry["net_cents"])
-    share_change = entry["share_change_points"]
-    coefficient = entry["coefficient_of_variation_percent"]
-    checks = [
-        (entry["direction"] == "declining", "declining"),
-        (net < 0, "negative_net"),
-        (not entry["charge_count"], "no_revenue"),
-        (gross > 0 and int(entry["credits_cents"]) * 10 > gross, "credits_high"),
-        (net > 0 and int(entry["friction_cents"]) * 4 > net, "friction_high"),
-        (share_change is not None and share_change < -5, "share_falling"),
-        (coefficient is not None and coefficient > 50, "volatile"),
-        (bool(entry["blocked"]), "blocked_customer"),
-    ]
-    return flags(checks)
+_reasons = revenue_reasons_fn("blocked_customer", lambda entry: bool(entry["blocked"]))
 
 
-def revenue_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def revenue_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly billed-revenue trend per customer; read-only.
 
     Fractional, naive or offset-less instants, reversed or empty
@@ -127,6 +103,8 @@ def revenue_trend_report(
     filter lists only that customer at its fleet rank; fleet months
     and totals always cover every registered customer.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, limit = call.customer_code, call.limit
     checked_limit = _checked_limit(limit)
     wanted = None if customer_code is None else require_code(customer_code, field="customer_code")
     report = customer_profitability_trend.profitability_trend_report(store, starts_at, ends_at)

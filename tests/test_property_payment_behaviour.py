@@ -3,21 +3,18 @@
 # ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
 import random; from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from fractions import Fraction; from itertools import pairwise; from typing import Any
 import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
-    insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
+    insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+    UTC, fraction_2dp as rnd, stamp,
+    unchanged, md_h as M, percent_2dp as pct, ratio_2dp as mean,
+)
+from conftest import median_of
 from kitward import payment_behaviour as pb; from kitward.store import Store
 from kitward.errors import NotFoundError, ValidationError
-UTC = timezone.utc; BASE = datetime(2026, 1, 1, tzinfo=UTC); DAY = 86400
-def M(m, d, h=9, mi=0, s=0): return datetime(2026, m, d, h, mi, s, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):  # exact fraction to 2dp, half away from zero
-    scaled = abs(fr * 100)
-    return (-1 if fr < 0 else 1) * ((2 * scaled.numerator + scaled.denominator) // (2 * scaled.denominator)) / 100
-def pct(part, total): return None if total <= 0 else rnd(Fraction(part * 100, total))
-def mean(total, count): return None if count <= 0 else rnd(Fraction(total, count))
+BASE = datetime(2026, 1, 1, tzinfo=UTC); DAY = 86400
 CUSTOMERS = [("CUST-1", 0), ("CUST-2", 0), ("CUST-3", 1), ("CUST-4", 0), ("CUST-5", 0), ("CUST-6", 0), ("cust-7", 0), ("CUST-8", 0)]  # 3 blocked, 6 quiet
 RENTALS = {1: (1, M(1, 5)), 2: (1, M(2, 16)), 3: (2, M(1, 12)), 4: (4, M(2, 10)), 5: (7, M(3, 10)), 6: (3, M(1, 3))}  # rental -> (customer, returned_at)
 # customer, rental, kind, cents, instant, method, note
@@ -48,10 +45,7 @@ def world(store):
 def classify(kind, note):
     if kind == "refund" and note.lower().startswith("deposit refund"): return "deposit_refund"
     return "deposit_received" if kind == "deposit" else kind
-def median(values):
-    if not values: return None
-    ordered = sorted(values); middle = len(ordered) // 2
-    return float(ordered[middle]) if len(ordered) % 2 else float(Fraction(ordered[middle - 1] + ordered[middle], 2))
+median = median_of
 def median_days(seconds):
     if not seconds: return None
     ordered = sorted(seconds); middle = len(ordered) // 2
@@ -130,32 +124,33 @@ def model(start, end, customer=None, limit=None):
         "by_band": [{"band": band, "count": bands[band]} for band in ("regular", "sporadic", "occasional", "one_off", "no_payments")],
         "by_method": methods(payments, paid), "by_weekday": [{"weekday": n, "count": weekday[i]} for i, n in enumerate(WEEKDAYS)], "by_month": months}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20260214)
-    windows = [(M(1, 1, 0), M(4, 1, 0)), (BASE, M(6, 1, 0)), (M(2, 1, 0), M(3, 1, 0)), (M(3, 15, 0), M(3, 16, 0)), (M(4, 1, 0), M(4, 12, 0)),
-               (M(1, 1, 0), M(1, 2, 0)), (datetime(2025, 12, 1, tzinfo=UTC), M(2, 1, 0)), (M(5, 1, 0), M(6, 1, 0))]
-    for _ in range(160):
-        start = BASE + timedelta(days=rng.randrange(150), hours=rng.choice((0, 9))); windows.append((start, start + timedelta(days=rng.randrange(1, 91))))
-    seen: dict[str, Any] = {key: 0 for key in ("truncated", "filtered", "quiet", "slow", "weekend", "unmeasured", "writeoff", "custody", "empty", "instalment")}
-    seen["bands"] = set(); seen["reasons"] = set()
-    for index, (start, end) in enumerate(windows):
-        customer = rng.choice((None, None, "CUST-1", "CUST-3", "CUST-6", "cust-7")); limit = rng.choice((None, 1, 3, 1000))
-        if index < 8: customer = None; limit = 1  # fixed windows reach every state
-        report = pb.payment_behaviour_report(store, start, end, customer_code=customer, limit=limit)
-        assert report == model(start, end, customer, limit), (start, end, customer, limit)
-        full = model(start, end, customer); t = report["totals"]
-        for key, hit in (("truncated", len(report["customers"]) < len(full["customers"])), ("filtered", customer is not None),
-                ("empty", not t["payment_count"]), ("quiet", any(r["band"] == "no_payments" for r in full["customers"])),
-                ("slow", any("slow_deposit_refund" in r["reasons"] for r in full["customers"])),
-                ("weekend", any("weekend_payer" in r["reasons"] for r in full["customers"])),
-                ("instalment", any(r["instalment_rentals"] for r in full["customers"])), ("unmeasured", t["deposit_refund_lag"]["unmeasured_count"] > 0),
-                ("writeoff", t["writeoff_count"] > 0), ("custody", t["deposit_received_count"] + t["deposit_refund_count"] > 0)): seen[key] += bool(hit)
-        seen["bands"].update(b["band"] for b in report["by_band"] if b["count"])
-        seen["reasons"].update(reason for r in full["customers"] for reason in r["reasons"])
-    for key, count in seen.items():
-        if key not in ("bands", "reasons"): assert count >= 3, (key, seen)
-    assert seen["bands"] == {"regular", "sporadic", "occasional", "one_off", "no_payments"}
-    assert seen["reasons"] == {"uses_writeoffs", "refunded", "untied_payments", "instalment_payer", "weekend_payer", "slow_deposit_refund", "blocked"}
-    assert audit_count(store) == before  # reads write nothing
+    world(store)
+    with unchanged(store, audit_count):  # reads write nothing
+        rng = random.Random(20260214)
+        windows = [(M(1, 1, 0), M(4, 1, 0)), (BASE, M(6, 1, 0)), (M(2, 1, 0), M(3, 1, 0)), (M(3, 15, 0), M(3, 16, 0)), (M(4, 1, 0), M(4, 12, 0)),
+                   (M(1, 1, 0), M(1, 2, 0)), (datetime(2025, 12, 1, tzinfo=UTC), M(2, 1, 0)), (M(5, 1, 0), M(6, 1, 0))]
+        for _ in range(160):
+            start = BASE + timedelta(days=rng.randrange(150), hours=rng.choice((0, 9))); windows.append((start, start + timedelta(days=rng.randrange(1, 91))))
+        seen: dict[str, Any] = {key: 0 for key in ("truncated", "filtered", "quiet", "slow", "weekend", "unmeasured", "writeoff", "custody", "empty", "instalment")}
+        seen["bands"] = set(); seen["reasons"] = set()
+        for index, (start, end) in enumerate(windows):
+            customer = rng.choice((None, None, "CUST-1", "CUST-3", "CUST-6", "cust-7")); limit = rng.choice((None, 1, 3, 1000))
+            if index < 8: customer = None; limit = 1  # fixed windows reach every state
+            report = pb.payment_behaviour_report(store, start, end, customer_code=customer, limit=limit)
+            assert report == model(start, end, customer, limit), (start, end, customer, limit)
+            full = model(start, end, customer); t = report["totals"]
+            for key, hit in (("truncated", len(report["customers"]) < len(full["customers"])), ("filtered", customer is not None),
+                    ("empty", not t["payment_count"]), ("quiet", any(r["band"] == "no_payments" for r in full["customers"])),
+                    ("slow", any("slow_deposit_refund" in r["reasons"] for r in full["customers"])),
+                    ("weekend", any("weekend_payer" in r["reasons"] for r in full["customers"])),
+                    ("instalment", any(r["instalment_rentals"] for r in full["customers"])), ("unmeasured", t["deposit_refund_lag"]["unmeasured_count"] > 0),
+                    ("writeoff", t["writeoff_count"] > 0), ("custody", t["deposit_received_count"] + t["deposit_refund_count"] > 0)): seen[key] += bool(hit)
+            seen["bands"].update(b["band"] for b in report["by_band"] if b["count"])
+            seen["reasons"].update(reason for r in full["customers"] for reason in r["reasons"])
+        for key, count in seen.items():
+            if key not in ("bands", "reasons"): assert count >= 3, (key, seen)
+        assert seen["bands"] == {"regular", "sporadic", "occasional", "one_off", "no_payments"}
+        assert seen["reasons"] == {"uses_writeoffs", "refunded", "untied_payments", "instalment_payer", "weekend_payer", "slow_deposit_refund", "blocked"}
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = pb.payment_behaviour_report(store, M(1, 1, 0), M(4, 1, 0))
     assert empty["customers"] == [] and empty["totals"]["payment_count"] == 0 and empty["totals"]["mean_payment_cents"] is None
@@ -200,10 +195,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
                 datetime(2026, 2, 1), datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC),
                 *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz))):
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: pb.payment_behaviour_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); opened = Store.open(db)
+            with raises_code(ValidationError, "bad_time", short=True): pb.payment_behaviour_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); opened = Store.open(db)
     cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
     for kind, cents, at, method, note in (("deposit", 50000, M(2, 2), "", ""), ("payment", 12345, M(2, 5), "Card", ""),
             ("payment", 7655, M(2, 12), "cash", ""), ("refund", 50000, M(2, 20), "", "deposit refund")):

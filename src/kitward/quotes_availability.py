@@ -16,14 +16,12 @@ from collections.abc import Callable
 from typing import Any
 
 from kitward import selection
+from kitward.kit_availability import blocker_query_rows
 from kitward.store import Store
 
 
 def blocking_by_asset(
-    store: Store,
-    selected: list[dict[str, Any]],
-    starts_text: str,
-    ends_text: str,
+    store: Store, selected: list[dict[str, Any]], starts_text: str, ends_text: str
 ) -> dict[int, dict[str, Any]]:
     """The first confirmation blocker per asset, keyed by asset id.
 
@@ -51,9 +49,7 @@ def blocking_by_asset(
     code_by_id = {int(asset["id"]): str(asset["code"]) for asset in selected}
 
     def record(
-        rows: list[dict[str, Any]],
-        kind: str,
-        reason: Callable[[dict[str, Any], str], str],
+        rows: list[dict[str, Any]], kind: str, reason: Callable[[dict[str, Any], str], str]
     ) -> None:
         for row in rows:
             asset_id = int(row["asset_id"])
@@ -67,48 +63,21 @@ def blocking_by_asset(
                     "reason": reason(row, code_by_id[asset_id]),
                 }
 
-    record(
-        store.fetch_all(
-            "SELECT rl.asset_id AS asset_id, r.id AS id, r.status AS status, "
-            "r.starts_at AS starts_at, r.ends_at AS ends_at "
-            "FROM reservation_lines AS rl "
-            "JOIN reservations AS r ON r.id = rl.reservation_id "
-            "WHERE rl.asset_id IN (SELECT value FROM json_each(?)) "
-            "AND r.status IN (?, ?) AND r.starts_at < ? AND ? < r.ends_at "
-            "ORDER BY rl.asset_id, r.starts_at, r.id",
-            (asset_ids, *selection.BLOCKING_RESERVATION_STATUSES, ends_text, starts_text),
-        ),
-        "booking",
-        lambda row, code: (
+    reasons: dict[str, Callable[[dict[str, Any], str], str]] = {
+        "booking": lambda row, code: (
             f"reservation {row['id']} ({row['status']}) already holds "
             f"asset {code!r} for an overlapping window"
         ),
-    )
-    record(
-        store.fetch_all(
-            "SELECT asset_id, id, status, starts_at, ends_at FROM maintenance_orders "
-            "WHERE asset_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN (?, ?) AND starts_at < ? AND ? < ends_at "
-            "ORDER BY asset_id, starts_at, id",
-            (asset_ids, *selection.BLOCKING_MAINTENANCE_STATUSES, ends_text, starts_text),
-        ),
-        "maintenance",
-        lambda row, code: (
+        "maintenance": lambda row, code: (
             f"maintenance order {row['id']} ({row['status']}) covers part of "
             f"the window for asset {code!r}"
         ),
-    )
-    record(
-        store.fetch_all(
-            "SELECT asset_id, id, status, starts_at, ends_at FROM transfers "
-            "WHERE asset_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN (?, ?) AND starts_at < ? AND ? < ends_at "
-            "ORDER BY asset_id, starts_at, id",
-            (asset_ids, *selection.BLOCKING_TRANSFER_STATUSES, ends_text, starts_text),
-        ),
-        "transfer",
-        lambda row, code: (
+        "transfer": lambda row, code: (
             f"transfer {row['id']} ({row['status']}) moves asset {code!r} during the window"
         ),
-    )
+    }
+    for kind, rows in blocker_query_rows(
+        store, asset_ids, rental=None, start_op="<", start_bound=ends_text, end_bound=starts_text
+    ):
+        record(rows, kind, reasons[kind])
     return blocking

@@ -8,40 +8,29 @@ and the seven-day horizon runs 2026-01-19 to 2026-01-25.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime
 
 import pytest
 
-from conftest import insert_asset, insert_category, insert_customer, insert_depot, raises_code
+from conftest import (
+    UTC,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_category,
+    insert_customer,
+    insert_depot,
+    insert_depots,
+    raises_code,
+    unchanged,
+)
+from conftest import OffsetlessTz as _NoOffset
+from conftest import forecast_reservation_row as _reservation
 from kitward import demand_forecast
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 1, 19, 9, 0, tzinfo=UTC)  # Monday of the horizon
-
-
-def _reservation(
-    store: Store,
-    customer_id: int,
-    asset_ids: list[int],
-    starts_at: str,
-    ends_at: str,
-    *,
-    status: str = "confirmed",
-) -> None:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-        "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-        (customer_id, starts_at, ends_at, status),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    for asset_id in asset_ids:
-        store.connection.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
 
 
 def _seed(store: Store) -> None:
@@ -56,10 +45,8 @@ def _seed(store: Store) -> None:
     LIFT (fleet 1): demand 1 every day, no weekday effect, forecast
     1 daily against a fleet of 1, which is tight. EMPTY: nothing.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
@@ -76,12 +63,7 @@ def _seed(store: Store) -> None:
             )
         # Draft and cancelled weekend hires must not create demand.
         _reservation(
-            store,
-            customer,
-            [gen1],
-            "2026-01-10T00:00:00Z",
-            "2026-01-12T00:00:00Z",
-            status="draft",
+            store, customer, [gen1], "2026-01-10T00:00:00Z", "2026-01-12T00:00:00Z", status="draft"
         )
         _reservation(
             store,
@@ -115,11 +97,7 @@ def test_weekday_pattern_forecast_exact(store: Store) -> None:
     report = _report(store)
     assert report["history_start"] == "2026-01-05T00:00:00Z"
     assert report["horizon_start"] == "2026-01-19T00:00:00Z"
-    assert [entry["category_code"] for entry in report["categories"]] == [
-        "POWER",
-        "LIFT",
-        "EMPTY",
-    ]
+    assert [entry["category_code"] for entry in report["categories"]] == ["POWER", "LIFT", "EMPTY"]
 
     power = _entry(report, "POWER")
     assert power["rank"] == 1
@@ -328,11 +306,8 @@ def test_shortage_without_rentable_fleet(store: Store) -> None:
 
 def test_empty_store_and_read_only(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    _report(store)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert before["n"] == after["n"]
+    with unchanged(store, audit_count):
+        _report(store)
 
 
 def test_offset_equivalence_and_bad_instants(store: Store) -> None:
@@ -342,16 +317,6 @@ def test_offset_equivalence_and_bad_instants(store: Store) -> None:
     )
     assert by_offset["totals"] == _report(store)["totals"]
     assert by_offset["horizon_start"] == "2026-01-19T00:00:00Z"
-
-    class _NoOffset(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-        def tzname(self, dt: datetime | None) -> str | None:
-            return None
-
-        def dst(self, dt: datetime | None) -> timedelta | None:
-            return None
 
     for bad in (
         "2026-01-19T09:00:00.500Z",

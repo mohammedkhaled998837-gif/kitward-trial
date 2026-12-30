@@ -4,11 +4,34 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime, timedelta, timezone
 
 from kitward.errors import ValidationError
 
 _CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+MAX_ID = 2**63 - 1
+
+
+def checked_id(
+    value: int,
+    *,
+    field: str,
+    wording: str = "must be a whole number",
+    range_wording: str | None = "is out of range",
+) -> int:
+    """A stored row id, refused by name without rendering the value.
+
+    Hand-checked so an absurd digit count is refused typed instead of
+    crashing while an error message formats it. ``range_wording``
+    separates the out-of-range refusal from the not-a-whole one.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{field} {wording}", code="bad_int")
+    if not 1 <= value <= MAX_ID:
+        raise ValidationError(f"{field} {range_wording or wording}", code="bad_int")
+    return value
 
 
 def _cleaned(value: str, *, field: str, max_length: int) -> str:
@@ -68,6 +91,33 @@ def require_code(value: str, *, field: str = "code") -> str:
     return cleaned
 
 
+def checked_codes(
+    codes: Sequence[str] | None,
+    *,
+    field: str,
+    wording: str,
+    cap: int | None = None,
+    cap_wording: str = "",
+    bare_bytes: bool = True,
+) -> list[str]:
+    """Validate a code sequence; a bare string is one code, not many.
+
+    The size cap is checked before any code is validated, so an
+    oversized selection is refused without scanning all of it first.
+    """
+    if codes is None:
+        return []
+    if (
+        isinstance(codes, str)
+        or (bare_bytes and isinstance(codes, bytes))
+        or not isinstance(codes, Sequence)
+    ):
+        raise ValidationError(f"{field} {wording}", code="bad_code")
+    if cap is not None and len(codes) > cap:
+        raise ValidationError(cap_wording, code="selection_too_large")
+    return [require_code(code, field=field) for code in codes]
+
+
 def require_int(
     value: int, *, field: str, minimum: int | None = None, maximum: int | None = None
 ) -> int:
@@ -121,14 +171,140 @@ def checked_range(value: int, *, field: str, low: int, high: int) -> int:
     return value
 
 
-def bounded_whole(value: int, *, field: str, minimum: int, maximum: int) -> int:
+def bounded_whole(
+    value: int,
+    *,
+    field: str,
+    minimum: int,
+    maximum: int,
+    type_message: str | None = None,
+    range_message: str | None = None,
+) -> int:
     # Checked by hand so an absurd digit count is refused typed
     # instead of crashing while the offending value is rendered.
+    # Callers whose refusal wording differs pass it in; the check
+    # itself lives here once.
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(f"{field} must be a whole number", code="bad_int")
+        raise ValidationError(type_message or f"{field} must be a whole number", code="bad_int")
     if value < minimum or value > maximum:
-        raise ValidationError(f"{field} must be between {minimum} and {maximum}", code="bad_int")
+        raise ValidationError(
+            range_message or f"{field} must be between {minimum} and {maximum}",
+            code="bad_int",
+        )
     return value
+
+
+def bounded_check(template: str, *, default_low: int | None = None) -> Callable[..., int]:
+    """A bounded whole-number check with one historical refusal wording.
+
+    ``template`` carries ``{field}``, ``{low}`` and ``{high}``; the
+    bound arguments keep each caller's names (``low``/``high`` or
+    ``minimum``/``maximum``). Hand-checked so an absurd digit count
+    is refused without ever rendering the offending value.
+    """
+
+    def check(
+        value: int,
+        *,
+        field: str,
+        low: int | None = None,
+        high: int | None = None,
+        minimum: int | None = None,
+        maximum: int | None = None,
+    ) -> int:
+        lo = low if low is not None else minimum if minimum is not None else default_low
+        hi = high if high is not None else maximum
+        assert lo is not None and hi is not None  # every caller names both bounds
+        message = template.format(field=field, low=lo, high=hi)
+        return bounded_whole(
+            value,
+            field=field,
+            minimum=lo,
+            maximum=hi,
+            type_message=message,
+            range_message=message,
+        )
+
+    return check
+
+
+def checked_instant(
+    value: datetime,
+    *,
+    field: str,
+    aware_message: str,
+    fractional_message: str,
+    offset_message: str | None = None,
+    fractional_before_range: bool = False,
+    fractional_first: bool = False,
+) -> datetime:
+    """An aware whole-second instant, refused typed, never rendered.
+
+    A tzinfo whose ``utcoffset()`` returns None is naive in effect:
+    comparing it with stored UTC instants crashes raw, and formatting
+    it would silently read the wall time in the host's local zone. A
+    tzinfo that raises, returns a non-timedelta or claims a day-wide
+    offset is broken the same way. Stored instants have second
+    precision; accepting a fractional instant would price or compare
+    time that is never recorded.
+    """
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        raise ValidationError(aware_message, code="bad_time")
+    if fractional_first and value.microsecond:
+        raise ValidationError(fractional_message, code="bad_time")
+    broken = aware_message if offset_message is None else offset_message
+    try:
+        offset = value.utcoffset()
+    except Exception as exc:  # a broken tzinfo must not crash raw
+        raise ValidationError(broken, code="bad_time") from exc
+    if not isinstance(offset, timedelta) or not -timedelta(hours=24) < offset < timedelta(hours=24):
+        raise ValidationError(broken, code="bad_time")
+    if fractional_before_range and value.microsecond:
+        raise ValidationError(fractional_message, code="bad_time")
+    try:
+        value.astimezone(timezone.utc)
+    except OverflowError as exc:
+        # The UTC equivalent leaves the representable range, so the
+        # instant could never be stored or compared safely.
+        raise ValidationError(
+            f"{field} is outside the representable range", code="bad_time"
+        ) from exc
+    if value.microsecond:
+        raise ValidationError(fractional_message, code="bad_time")
+    return value
+
+
+def require_aware(
+    moment: datetime,
+    *,
+    field: str,
+    aware_message: str | None = None,
+    fractional_message: str | None = None,
+    fractional_before_range: bool = False,
+    whole_second: bool = True,
+) -> datetime:
+    """An aware instant in the caller's historical words.
+
+    ``whole_second=False`` keeps a caller that always accepted
+    fractional seconds accepting them; the offset law still applies.
+    """
+    if not whole_second and isinstance(moment, datetime):
+        checked_instant(
+            moment.replace(microsecond=0),
+            field=field,
+            aware_message=aware_message
+            or f"{field} must be an aware datetime with an explicit offset",
+            fractional_message=fractional_message or f"{field} must not carry fractional seconds",
+            fractional_before_range=fractional_before_range,
+        )
+        return moment
+    return checked_instant(
+        moment,
+        field=field,
+        aware_message=aware_message or f"{field} must be an aware datetime with an explicit offset",
+        fractional_message=fractional_message or f"{field} must not carry fractional seconds",
+        fractional_before_range=fractional_before_range,
+    )
 
 
 def require_actor(actor: str) -> str:
@@ -503,9 +679,9 @@ def refuse_hidden_identifier(value: object, *, field: str, code: str) -> None:
         if described not in lookalikes:
             lookalikes.append(described)
     for index, char in enumerate(value):
-        invisible = invisible_name_control(char)
-        if invisible is not None and char not in _HIDDEN_IDENTIFIER_CHARS:
-            described = f"an invisible or control character ({invisible})"
+        control_name = invisible_name_control(char)
+        if control_name is not None and char not in _HIDDEN_IDENTIFIER_CHARS:
+            described = f"an invisible or control character ({control_name})"
             if described not in lookalikes:
                 lookalikes.append(described)
             continue

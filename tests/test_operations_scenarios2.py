@@ -10,18 +10,31 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    Capsys,
+    add_customer_cli,
+    add_depot_cli,
+    cancel_reservation_cli,
+    checkout_cli,
     cli_ok,
     confirm_reservation_cli,
     create_reservation_cli,
     customer_balance_cli,
+    dispatch_transfer_cli,
     hire_cli,
+    join_waitlist_cli,
+    plan_transfer_cli,
+    receive_transfer_cli,
+    report_cli,
     return_rental_cli,
     run_cli_json,
+    schedule_maintenance_cli,
     seed_cli,
     settle_rental_cli,
+    show_rental_cli,
+    show_reservation_cli,
+    turnaround_ready_cli,
+    window_cli_args,
     write_json_file,
 )
 
@@ -31,12 +44,9 @@ FLEET = (
 )
 
 
-def test_waitlist_offer_blocks_extension_then_both_hires_settle(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_waitlist_offer_blocks_extension_then_both_hires_settle(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET[1:])
-    cli_ok(db, capsys, "customer", "add", "--code", "CUST-2", "--name", "Second Customer")
+    add_customer_cli(db, capsys, "CUST-2", "Second Customer")
 
     _, rental_id = hire_cli(
         db,
@@ -53,30 +63,19 @@ def test_waitlist_offer_blocks_extension_then_both_hires_settle(
         db, capsys, "CUST-2", "2026-02-04T09:00:00Z", "2026-02-05T09:00:00Z", "DRILL-1"
     )
     confirm_reservation_cli(db, capsys, str(held["id"]))
-    queued = cli_ok(
-        db,
-        capsys,
-        "waitlist",
-        "join",
-        "--customer",
-        "CUST-2",
-        "--asset",
-        "DRILL-1",
-        "--from",
-        "2026-02-04T09:00:00Z",
-        "--to",
-        "2026-02-05T09:00:00Z",
+    queued = join_waitlist_cli(
+        db, capsys, "CUST-2", "DRILL-1", "2026-02-04T09:00:00Z", "2026-02-05T09:00:00Z"
     )
     assert queued["status"] == "waiting"
 
     # Cancelling the confirmed booking frees the day; the sweep offers it
     # back as a draft, which blocks nothing until CUST-2 confirms it.
-    cli_ok(db, capsys, "reservation", "cancel", str(held["id"]))
+    cancel_reservation_cli(db, capsys, str(held["id"]))
     promoted = cli_ok(db, capsys, "waitlist", "promote", "--now", "2026-02-02T10:00:00Z")
     assert len(promoted) == 1
     assert promoted[0]["status"] == "promoted"
     offer_id = str(promoted[0]["reservation_id"])
-    offer = cli_ok(db, capsys, "reservation", "show", offer_id)
+    offer = show_reservation_cli(db, capsys, offer_id)
     assert offer["status"] == "draft"
     assert offer["quoted_cents"] == 2_500
     confirm_reservation_cli(db, capsys, offer_id)
@@ -96,7 +95,7 @@ def test_waitlist_offer_blocks_extension_then_both_hires_settle(
     )
     assert code == 1
     assert refused["error"] == "booking_conflict"
-    statement = cli_ok(db, capsys, "rental", "show", str(rental_id))
+    statement = show_rental_cli(db, capsys, str(rental_id))
     assert statement["charges_cents"] == 5_000
     assert statement["due_at"] == "2026-02-04T09:00:00Z"
 
@@ -106,30 +105,18 @@ def test_waitlist_offer_blocks_extension_then_both_hires_settle(
     settle_rental_cli(db, capsys, "CUST-1", str(rental_id), "50.00", "card", "100.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 0
     # The return queued turnaround; ready before the next checkout.
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-02-04T09:00:00Z")
+    turnaround_ready_cli(db, capsys, "DRILL-1", at="2026-02-04T09:00:00Z")
 
-    second = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        offer_id,
-        "--at",
-        "2026-02-04T09:00:00Z",
-        "--deposit-held",
-        "100.00",
-    )
+    second = checkout_cli(db, capsys, offer_id, at="2026-02-04T09:00:00Z", deposit_held="100.00")
     return_rental_cli(db, capsys, str(second["id"]), at="2026-02-05T09:00:00Z")
     settle_rental_cli(db, capsys, "CUST-2", str(second["id"]), "25.00", "card", "100.00")
     assert customer_balance_cli(db, capsys, "CUST-2")["balance_cents"] == 0
 
 
-def test_transfer_rebalances_depots_against_capacity(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_transfer_rebalances_depots_against_capacity(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys, assets=FLEET)
-    cli_ok(db, capsys, "depot", "add", "--code", "SOUTH", "--name", "South depot")
+    add_depot_cli(db, capsys, "SOUTH", "South depot")
     limits = write_json_file(
         tmp_path / "limits.json", {"MAIN": {"TOOLS": 1}, "SOUTH": {"TOOLS": 1}}
     )
@@ -142,19 +129,13 @@ def test_transfer_rebalances_depots_against_capacity(
     assert capacity["over_capacity_depots"] == ["MAIN"]
 
     # Plan the drill south. The projection moves before the asset does.
-    transfer = cli_ok(
+    transfer = plan_transfer_cli(
         db,
         capsys,
-        "transfer",
-        "plan",
-        "--asset",
         "DRILL-1",
-        "--to-depot",
-        "SOUTH",
-        "--from",
-        "2026-02-03T07:00:00Z",
-        "--to",
-        "2026-02-03T11:00:00Z",
+        to_depot="SOUTH",
+        starts_at="2026-02-03T07:00:00Z",
+        ends_at="2026-02-03T11:00:00Z",
     )
     code, capacity = run_cli_json(db, capsys, "report", "capacity", "--limits-file", limits)
     assert code == 1  # still over at MAIN until received
@@ -163,8 +144,8 @@ def test_transfer_rebalances_depots_against_capacity(
     assert capacity["totals"]["transfers_in"] == 1
     assert capacity["projected_over_capacity_depots"] == []
 
-    cli_ok(db, capsys, "transfer", "dispatch", str(transfer["id"]))
-    received = cli_ok(db, capsys, "transfer", "receive", str(transfer["id"]))
+    dispatch_transfer_cli(db, capsys, str(transfer["id"]))
+    received = receive_transfer_cli(db, capsys, str(transfer["id"]))
     assert received["status"] == "received"
     shown = cli_ok(db, capsys, "asset", "show", "DRILL-1")
     assert shown["depot_code"] == "SOUTH"
@@ -177,10 +158,7 @@ def test_transfer_rebalances_depots_against_capacity(
     assert capacity["totals"]["headroom"] == 0
 
 
-def test_weekly_planning_checks_agree_on_one_booked_week(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_weekly_planning_checks_agree_on_one_booked_week(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
 
     # A 30-day plan on the generator, last done 1 January 2027: overdue
@@ -214,21 +192,15 @@ def test_weekly_planning_checks_agree_on_one_booked_week(
 
     # Booking the service covers the plan: compliance recovers,
     # on-schedule stays honest at zero.
-    order = cli_ok(
+    order = schedule_maintenance_cli(
         db,
         capsys,
-        "maintenance",
-        "schedule",
-        "--asset",
         "GEN-1",
-        "--kind",
-        "Monthly service",
-        "--from",
-        "2027-02-01T09:00:00Z",
-        "--to",
-        "2027-02-02T09:00:00Z",
-        "--cost",
-        "40.00",
+        kind="Monthly service",
+        starts_at="2027-02-01T09:00:00Z",
+        ends_at="2027-02-02T09:00:00Z",
+        cost="40.00",
+        ok_only=True,
     )
     assert order["status"] == "scheduled"
     assert order["cost_cents"] == 4_000
@@ -249,30 +221,19 @@ def test_weekly_planning_checks_agree_on_one_booked_week(
     assert booking["quoted_cents"] == 5_000
     confirm_reservation_cli(db, capsys, str(booking["id"]))
 
-    forecast = cli_ok(
-        db,
-        capsys,
-        "report",
-        "occupancy-forecast",
-        "--at",
-        "2027-02-01T09:00:00Z",
-        "--horizon-weeks",
-        "1",
+    forecast = report_cli(
+        db, capsys, "occupancy-forecast", "--at", "2027-02-01T09:00:00Z", "--horizon-weeks", "1"
     )
     assert forecast["totals"]["fleet_size"] == 2
     assert forecast["totals"]["occupied_asset_days"] == 3.0
     assert forecast["totals"]["overbooked_cells"] == 0
     assert forecast["overbooked_cells"] == []
 
-    demand = cli_ok(
+    demand = report_cli(
         db,
         capsys,
-        "report",
         "demand-patterns",
-        "--from",
-        "2027-02-01T00:00:00Z",
-        "--to",
-        "2027-03-01T00:00:00Z",
+        *window_cli_args("2027-02-01T00:00:00Z", "2027-03-01T00:00:00Z"),
     )
     assert demand["totals"]["reservations"] == 1
     assert demand["totals"]["lines"] == 1

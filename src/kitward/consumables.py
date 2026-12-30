@@ -32,6 +32,7 @@ from kitward.ledger_rows import (
     rental_row,
 )
 from kitward.money import format_money
+from kitward.registry_places import check_duplicate
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import (
@@ -120,8 +121,7 @@ def add_consumable(
     price_cents = checked_amount(price_cents, field="price_cents", minimum=0)
     stock_qty = bounded_whole(stock_qty, field="stock_qty", minimum=0, maximum=_MAX_QTY)
     with store.transaction():
-        if _fetch_one(store, "SELECT id FROM consumables WHERE code = ?", (cleaned,)):
-            raise ConflictError(f"consumable {cleaned!r} already exists", code="duplicate_code")
+        check_duplicate(store, "SELECT code FROM consumables", cleaned, "consumable")
         cursor = store.connection.execute(
             "INSERT INTO consumables(code, name, unit, price_cents, stock_qty, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -155,8 +155,7 @@ def restock(store: Store, actor: str, code: str, quantity: int) -> dict[str, Any
     with store.transaction():
         item = _item_row(store, code)
         store.connection.execute(
-            "UPDATE consumables SET stock_qty = stock_qty + ? WHERE id = ?",
-            (quantity, item["id"]),
+            "UPDATE consumables SET stock_qty = stock_qty + ? WHERE id = ?", (quantity, item["id"])
         )
         store.audit(
             actor,
@@ -197,8 +196,7 @@ def sell_consumable(
         method = "cash"
     if settlement == "account" and customer_code is None and rental_id is None:
         raise StateError(
-            "an account sale needs a customer (or their rental) to owe it",
-            code="customer_required",
+            "an account sale needs a customer (or their rental) to owe it", code="customer_required"
         )
     with store.transaction():
         item = _item_row(store, code)
@@ -230,8 +228,7 @@ def sell_consumable(
             assert customer is not None  # required above, or via the rental
             if customer["blocked"]:
                 raise StateError(
-                    f"customer {customer['code']!r} is blocked; cash only",
-                    code="customer_blocked",
+                    f"customer {customer['code']!r} is blocked; cash only", code="customer_blocked"
                 )
             limit = int(customer["credit_limit_cents"])
             if limit > 0:
@@ -249,8 +246,7 @@ def sell_consumable(
         )
         if cursor.rowcount != 1:  # pragma: no cover - checked above in this transaction
             raise ConflictError(
-                f"only {item['stock_qty']} of {item['code']!r} in stock",
-                code="insufficient_stock",
+                f"only {item['stock_qty']} of {item['code']!r} in stock", code="insufficient_stock"
             )
         charge_id: int | None = None
         if settlement == "account" and rental is not None:

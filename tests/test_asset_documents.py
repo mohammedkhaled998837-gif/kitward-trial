@@ -2,28 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
-import pytest
-
-from conftest import insert_asset, insert_category, insert_depot, raises_code, seed_fleet
+from conftest import (
+    UTC,
+    assert_validation_refusals,
+    audit_count,
+    insert_asset,
+    insert_categories,
+    insert_depot,
+    raises_code,
+    seeded_fleet_store,
+)
+from conftest import parse_instant as instant
 from kitward import asset_documents, registry
 from kitward.errors import ConflictError, NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
 
 
-def instant(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+fleet = seeded_fleet_store
 
 
 def register(store: Store, asset: str = "GEN-1", **overrides: Any) -> dict[str, Any]:
@@ -36,12 +36,6 @@ def register(store: Store, asset: str = "GEN-1", **overrides: Any) -> dict[str, 
     }
     kwargs.update(overrides)
     return asset_documents.register_document(store, "tester", asset, **kwargs)
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def test_register_returns_current_document_with_expiry(fleet: Store) -> None:
@@ -108,18 +102,19 @@ def test_register_refusals(fleet: Store) -> None:
     before = audit_count(fleet)
     with raises_code(NotFoundError, "asset_not_found"):
         register(fleet, asset="NOPE-1")
-    with raises_code(ValidationError, "bad_choice"):
-        register(fleet, kind="certifcate")
-    with raises_code(ValidationError, "blank"):
-        register(fleet, title="  ")
-    with raises_code(ValidationError, "blank"):
-        register(fleet, reference="")
-    with raises_code(ValidationError, "bad_time"):
-        register(fleet, expires_at=datetime(2027, 1, 1))  # naive
-    with raises_code(ValidationError, "bad_time"):
-        register(fleet, expires_at="next January")
-    with raises_code(ValidationError, "blank"):
-        asset_documents.register_document(fleet, " ", "GEN-1", "manual", "Manual", "MAN-1")
+    assert_validation_refusals(
+        ("bad_choice", lambda: register(fleet, kind="certifcate")),
+        ("blank", lambda: register(fleet, title=" ")),
+        ("blank", lambda: register(fleet, reference="")),
+        ("bad_time", lambda: register(fleet, expires_at=datetime(2027, 1, 1))),
+        ("bad_time", lambda: register(fleet, expires_at="next January")),
+        (
+            "blank",
+            lambda: asset_documents.register_document(
+                fleet, " ", "GEN-1", "manual", "Manual", "MAN-1"
+            ),
+        ),
+    )
     assert audit_count(fleet) == before
 
 
@@ -246,18 +241,11 @@ def test_missing_required_excludes_retired_and_unmapped(fleet: Store) -> None:
 def test_missing_required_per_category(store: Store) -> None:
     with store.transaction():
         depot = insert_depot(store, "NORTH")
-        power = insert_category(store, "POWER")
-        lift = insert_category(store, "LIFT")
+        power, lift = insert_categories(store, "POWER", "LIFT")
         insert_asset(store, "GEN-1", depot, power)
         insert_asset(store, "CRANE-1", depot, lift)
     asset_documents.register_document(
-        store,
-        "tester",
-        "CRANE-1",
-        "registration",
-        "Crane registration",
-        "REG-CRANE-1",
-        as_of=AS_OF,
+        store, "tester", "CRANE-1", "registration", "Crane registration", "REG-CRANE-1", as_of=AS_OF
     )
     report = asset_documents.missing_required(
         store, {"POWER": ["manual"], "LIFT": ["registration", "insurance"]}, as_of=AS_OF
@@ -273,14 +261,15 @@ def test_missing_required_per_category(store: Store) -> None:
 def test_missing_required_validation(fleet: Store) -> None:
     with raises_code(NotFoundError, "category_not_found"):
         asset_documents.missing_required(fleet, {"POWERR": ["manual"]})
-    with raises_code(ValidationError, "bad_choice"):
-        asset_documents.missing_required(fleet, {"POWER": ["passport"]})
-    with raises_code(ValidationError, "duplicate_kind"):
-        asset_documents.missing_required(fleet, {"POWER": ["manual", "manual"]})
-    with raises_code(ValidationError, "bad_requirements"):
-        asset_documents.missing_required(fleet, {"POWER": "manual"})  # type: ignore[dict-item]
-    with raises_code(ValidationError, "bad_requirements"):
-        asset_documents.missing_required(fleet, ["manual"])  # type: ignore[arg-type]
+    assert_validation_refusals(
+        ("bad_choice", lambda: asset_documents.missing_required(fleet, {"POWER": ["passport"]})),
+        (
+            "duplicate_kind",
+            lambda: asset_documents.missing_required(fleet, {"POWER": ["manual", "manual"]}),
+        ),
+        ("bad_requirements", lambda: asset_documents.missing_required(fleet, {"POWER": "manual"})),
+        ("bad_requirements", lambda: asset_documents.missing_required(fleet, ["manual"])),
+    )
 
 
 def test_reads_write_nothing(fleet: Store) -> None:

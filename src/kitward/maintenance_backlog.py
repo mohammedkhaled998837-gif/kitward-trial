@@ -61,30 +61,24 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.backlog_rollups import _group_totals, _rollup
 from kitward.errors import ValidationError
 from kitward.maintenance_backlog_entries import judge_row as _judge_row
 from kitward.maintenance_backlog_entries import rank_entries as _rank_entries
 from kitward.maintenance_backlog_support import BANDS as _BANDS
 from kitward.maintenance_backlog_support import BUCKETS as _BUCKETS
-from kitward.maintenance_backlog_support import SECONDS_PER_DAY as _SECONDS_PER_DAY
 from kitward.maintenance_backlog_support import STATES as _STATES
 from kitward.maintenance_backlog_support import Instant
-from kitward.maintenance_backlog_support import bounded_int as _bounded_int
 from kitward.maintenance_backlog_support import evaluation_instant as _evaluation_instant
-from kitward.maintenance_backlog_support import filter_code as _filter_code
-from kitward.maintenance_backlog_support import two_decimals as _two_decimals
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import register_filter_code as _filter_code
+from kitward.trend_support import two_decimals as _two_decimals
+from kitward.validation import bounded_whole as _bounded_int
 from kitward.validation import require_text
 
-__all__ = [
-    "Instant",
-    "asset_backlog",
-    "backlog_report",
-    "backlog_rows",
-    "overdue_backlog",
-]
+__all__ = ["Instant", "asset_backlog", "backlog_report", "backlog_rows", "overdue_backlog"]
 
 
 def backlog_report(
@@ -117,11 +111,7 @@ def backlog_report(
         store, depot_code, field="depot_code", table="depots", code="depot_not_found"
     )
     category = _filter_code(
-        store,
-        category_code,
-        field="category_code",
-        table="categories",
-        code="category_not_found",
+        store, category_code, field="category_code", table="categories", code="category_not_found"
     )
     kind_text = require_text(kind, field="kind", max_length=80).lower() if kind else None
     if limit is not None:
@@ -189,8 +179,7 @@ def backlog_report(
         "mean_age_days": (
             _two_decimals(
                 Fraction(
-                    sum(int(e["age_seconds"]) for e in entries),
-                    len(entries) * _SECONDS_PER_DAY,
+                    sum(int(e["age_seconds"]) for e in entries), len(entries) * _SECONDS_PER_DAY
                 )
             )
             if entries
@@ -263,11 +252,7 @@ def overdue_backlog(
         min_overdue_days, field="min_overdue_days", minimum=0, maximum=36500
     )
     report = backlog_report(
-        store,
-        as_of,
-        asset_code=asset_code,
-        depot_code=depot_code,
-        category_code=category_code,
+        store, as_of, asset_code=asset_code, depot_code=depot_code, category_code=category_code
     )
     listed = [
         entry

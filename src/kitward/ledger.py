@@ -18,7 +18,9 @@ balance fall by the same amount and that part can never be refunded as
 well. A payment recorded by hand with method ``"deposit"`` (the older
 two-step way) is treated the same by :func:`refund_deposit`: it counts
 as already applied, so refunding it again is refused by name instead of
-handing the customer the same money twice. Either way the applied part
+handing the customer the same money twice, and :func:`record_payment`
+caps it at the deposit still refundable so parts cannot apply more
+custody than was ever held. Either way the applied part
 no longer counts as still held. A payment correction (an ordinary
 refund noted ``"payment correction"``, as the screen writes it) undoes
 recorded payments deposit-first: the part that had been kept against
@@ -36,6 +38,7 @@ from typing import Any
 
 from kitward.deposit_balance import APPLIED_CUSTODY_NOTE, applied_from_rows, deposit_balance
 from kitward.errors import ConflictError, StateError, ValidationError
+from kitward.ledger_rows import APPLIED_PAYMENT_NOTE as _APPLIED_PAYMENT_NOTE
 from kitward.ledger_rows import (
     CHARGE_KINDS,
     MAX_AMOUNT_CENTS,
@@ -47,36 +50,17 @@ from kitward.ledger_rows import (
     require_storable_cents,
     reservation_lines,
 )
-from kitward.ledger_rows import (
-    DEPOSIT_REFUND_MARKER as _DEPOSIT_REFUND_MARKER,
-)
-from kitward.ledger_rows import (
-    MAX_ID as _MAX_ID,
-)
-from kitward.ledger_rows import (
-    checked_amount as _checked_amount,
-)
-from kitward.ledger_rows import (
-    checked_choice as _checked_choice,
-)
-from kitward.ledger_rows import (
-    checked_id as _checked_id,
-)
-from kitward.ledger_rows import (
-    checked_optional_text as _checked_optional_text,
-)
-from kitward.ledger_rows import (
-    customer_row as _customer_row,
-)
-from kitward.ledger_rows import (
-    deposit_refunded_cents as _deposit_refunded_cents,
-)
-from kitward.ledger_rows import (
-    insert_payment_row as _insert_payment_row,
-)
-from kitward.ledger_rows import (
-    is_deposit_refund as _is_deposit_refund,
-)
+from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as _DEPOSIT_REFUND_MARKER
+from kitward.ledger_rows import MAX_ID as _MAX_ID
+from kitward.ledger_rows import checked_amount as _checked_amount
+from kitward.ledger_rows import checked_choice as _checked_choice
+from kitward.ledger_rows import checked_id as _checked_id
+from kitward.ledger_rows import checked_optional_text as _checked_optional_text
+from kitward.ledger_rows import customer_row as _customer_row
+from kitward.ledger_rows import deposit_refunded_cents as _deposit_refunded_cents
+from kitward.ledger_rows import insert_payment_row as _insert_payment_row
+from kitward.ledger_rows import is_deposit_method as _is_deposit_method
+from kitward.ledger_rows import is_deposit_refund as _is_deposit_refund
 from kitward.money import format_money
 from kitward.store import Store
 from kitward.validation import require_actor
@@ -118,8 +102,14 @@ def add_charge(
     kind: str,
     amount_cents: int,
     note: str = "",
+    event_at: Any = None,
 ) -> dict[str, Any]:
-    """Add a charge to a rental. A negative amount is an explicit adjustment."""
+    """Add a charge to a rental. A negative amount is an explicit adjustment.
+
+    ``event_at`` is when the charge happened; a correction recorded after
+    month end is dated in its own month, so the closed month keeps its
+    total and the correction shows where it was made.
+    """
     actor = require_actor(actor)
     rental_id = _checked_id(rental_id, field="rental_id")
     kind = _checked_choice(kind, CHARGE_KINDS, field="kind")
@@ -129,7 +119,7 @@ def add_charge(
     note = _checked_optional_text(note, field="note")
     with store.transaction():
         rental_row(store, rental_id)
-        charge = insert_charge(store, rental_id, kind, amount_cents, note)
+        charge = insert_charge(store, rental_id, kind, amount_cents, note, event_at=event_at)
         store.audit(
             actor, "rental.charge", "rental", rental_id, f"{kind} {amount_cents} {note}".strip()
         )
@@ -145,6 +135,7 @@ def record_payment(
     rental_id: int | None = None,
     method: str = "",
     note: str = "",
+    event_at: Any = None,
 ) -> dict[str, Any]:
     """Record money received, refunded or written off for a customer.
 
@@ -162,7 +153,18 @@ def record_payment(
     # case-insensitively, so a capitalised note must not forge it either.
     if kind == "refund" and _is_deposit_refund(note):
         raise ValidationError(
-            "deposit refunds go through refund_deposit, not record_payment",
+            "deposit refunds go through refund_deposit, not record_payment", code="bad_choice"
+        )
+    # The applied marker is written only by apply_deposit_to_balance,
+    # together with its custody twin row; the customer statement reads
+    # a payment carrying it as already out of custody through that
+    # twin, so a hand payment forging the note alone would leave
+    # phantom custody on the statement after the money is gone.
+    if kind == "payment" and note.lower().startswith(_APPLIED_PAYMENT_NOTE):
+        raise ValidationError(
+            "deposit kept against the balance goes through "
+            "apply_deposit_to_balance, not a payment noted "
+            "'deposit applied to balance'",
             code="bad_choice",
         )
     with store.transaction():
@@ -175,6 +177,27 @@ def record_payment(
                     f"{rental['customer_code']!r}, not {customer['code']!r}",
                     code="rental_customer_mismatch",
                 )
+        if kind == "payment" and _is_deposit_method(method):
+            # A hand-recorded deposit payment spends custody money, so
+            # it is capped at the deposit still refundable on this
+            # rental -- the same figure refund_deposit and
+            # apply_deposit_to_balance read. Without the cap, settling
+            # in parts could apply more deposit than was ever held and
+            # invent the difference.
+            if rental_id is None:
+                raise ConflictError(
+                    "a payment by method 'deposit' spends a rental's held "
+                    "deposit; name the rental whose deposit it spends",
+                    code="deposit_exceeded",
+                )
+            refundable = int(deposit_balance(store, rental_id)["refundable_now_cents"])
+            if amount_cents > refundable:
+                raise ConflictError(
+                    f"paying {format_money(amount_cents)} from the deposit "
+                    f"exceeds the {format_money(refundable)} of deposit "
+                    f"still held and refundable on rental {rental_id}",
+                    code="deposit_exceeded",
+                )
         if kind == "writeoff":
             # A writeoff forgives debt that exists; writing off more than
             # is owed would manufacture credit from nothing.
@@ -186,30 +209,84 @@ def record_payment(
                     code="writeoff_exceeds_balance",
                 )
         if kind == "refund":
-            # An ordinary refund hands back cash that settled charges, so
-            # it is capped at the net cash received from the customer
-            # (payments less ordinary refunds; deposits are custody and
-            # leave only through refund_deposit).
+            # An ordinary refund hands back only money the customer has
+            # overpaid: it is capped at the credit balance (and at the
+            # net cash received, so a negative charge alone cannot be
+            # refunded as cash never taken). Refunding money that
+            # settled a charge would hand the same money back twice --
+            # once as settlement, once as cash -- and resurrect the
+            # debt; reversing a settled charge is a charge adjustment
+            # first, which creates the credit this refund then returns.
+            # Deposits are custody and leave only through refund_deposit.
             # Python sum for the same int64-overflow reason as the balance.
             rows = store.fetch_all(
-                "SELECT kind, note, amount_cents FROM payments "
-                "WHERE customer_id = ? AND kind IN ('payment', 'refund')",
+                "SELECT kind, method, note, amount_cents, rental_id FROM payments "
+                "WHERE customer_id = ? AND kind IN ('payment', 'refund') ORDER BY id",
                 (int(customer["id"]),),
             )
+            if _is_deposit_method(method):
+                # A refund by method "deposit" crosses no counter: it
+                # can only release deposit actually kept against the
+                # balance. Beyond that applied part it would hand the
+                # customer custody money while the whole deposit
+                # stayed refundable -- the same money twice. The
+                # remainder of a correction is paid by a real method.
+                # Applied deposit belongs to one rental, and only a
+                # payment correction releases it back to custody; a
+                # rental-less or ordinary refund by this method would
+                # move the balance while leaving the applied part
+                # trapped on its rental.
+                if rental_id is None:
+                    raise ValidationError(
+                        "a refund by deposit must name the rental whose applied "
+                        "deposit it releases; nothing was recorded",
+                        code="rental_required",
+                    )
+                if note.strip().lower() != "payment correction":
+                    raise ValidationError(
+                        "a refund by deposit only releases applied deposit as a "
+                        "payment correction; hand other refunds back by the "
+                        "method the money is returned; nothing was recorded",
+                        code="bad_choice",
+                    )
+                scoped = [row for row in rows if int(row["rental_id"] or 0) == rental_id]
+                applied, _adjustment = applied_from_rows(scoped)
+                if amount_cents > applied:
+                    raise ConflictError(
+                        f"refund of {format_money(amount_cents)} by deposit exceeds the "
+                        f"{format_money(applied)} of deposit kept against the balance "
+                        f"for customer {customer['code']!r}; nothing was recorded -- "
+                        "correct the rest by the method the money is handed back",
+                        code="refund_exceeds_applied_deposit",
+                    )
             received = sum(
                 int(row["amount_cents"]) if row["kind"] == "payment" else -int(row["amount_cents"])
                 for row in rows
                 if row["kind"] == "payment" or not _is_deposit_refund(row["note"])
             )
-            if amount_cents > received:
+            credit = max(-balance_for_customer_id(store, int(customer["id"])), 0)
+            # A payment correction undoes a payment recorded by mistake,
+            # so it may reach back into settled money, capped at the net
+            # cash received; an ordinary refund may not.
+            refundable = (
+                received if note.strip().lower() == "payment correction" else min(received, credit)
+            )
+            if amount_cents > refundable:
                 raise ConflictError(
                     f"refund of {format_money(amount_cents)} exceeds the "
-                    f"{format_money(received)} net cash received from "
+                    f"{format_money(refundable)} overpaid by "
                     f"customer {customer['code']!r}",
                     code="refund_exceeds_payments",
                 )
         payment = insert_payment(
-            store, int(customer["id"]), rental_id, kind, amount_cents, method, note
+            store,
+            int(customer["id"]),
+            rental_id,
+            kind,
+            amount_cents,
+            method,
+            note,
+            event_at=event_at,
         )
         store.audit(
             actor,
@@ -274,7 +351,6 @@ def rental_statement(store: Store, rental_id: int) -> dict[str, Any]:
 
 
 _APPLIED_CUSTODY_NOTE = APPLIED_CUSTODY_NOTE
-_APPLIED_PAYMENT_NOTE = "deposit applied to balance"
 _applied_from_rows = applied_from_rows
 
 
@@ -314,12 +390,7 @@ def _deposit_position(
 
 
 def refund_deposit(
-    store: Store,
-    actor: str,
-    rental_id: int,
-    amount_cents: int,
-    method: str = "",
-    note: str = "",
+    store: Store, actor: str, rental_id: int, amount_cents: int, method: str = "", note: str = ""
 ) -> dict[str, Any]:
     """Hand back some or all of a returned rental's deposit.
 
@@ -334,6 +405,19 @@ def refund_deposit(
     amount_cents = _checked_amount(amount_cents, field="amount_cents", minimum=1)
     method = _checked_optional_text(method, field="method", max_length=60)
     note = _checked_optional_text(note, field="note")
+    if _is_deposit_method(method):
+        # A deposit refund hands custody back across the counter;
+        # method "deposit" keeps custody against the balance and
+        # crosses no counter, so recording it here would make the
+        # held money vanish while the balance stayed due. Keeping
+        # deposit against the balance is a payment by that method.
+        raise ValidationError(
+            "a deposit refund cannot be paid by method 'deposit'; "
+            "hand it back by the method the money leaves, or keep it "
+            "against the balance with a payment by deposit; "
+            "nothing was recorded",
+            code="bad_choice",
+        )
     with store.transaction():
         rental = rental_row(store, rental_id)
         held = int(rental["deposit_held_cents"])
@@ -384,11 +468,7 @@ def refund_deposit(
 
 
 def apply_deposit_to_balance(
-    store: Store,
-    actor: str,
-    rental_id: int,
-    amount_cents: int,
-    note: str = "",
+    store: Store, actor: str, rental_id: int, amount_cents: int, note: str = ""
 ) -> dict[str, Any]:
     """Keep part of a returned rental's deposit against its balance.
 

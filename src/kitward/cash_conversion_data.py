@@ -9,24 +9,22 @@ Read-only.
 
 from __future__ import annotations
 
-import calendar
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import ValidationError
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.procurement_queries import COMMITTED as COMMITTED
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
+from kitward.trend_support import clipped_months
 from kitward.trend_support import moment as moment
 from kitward.trend_support import two_decimals as two_decimals
 
-Instant = datetime | str
-
-UTC = timezone.utc
-DAY_SECONDS = 86400
 MAX_MONTHS = 600
-COMMITTED = ("placed", "partially_received", "received")
 
 
 def percent(part: Fraction, total: Fraction) -> float | None:
@@ -43,18 +41,12 @@ def days(average_stock: Fraction, flow: int, window_days: Fraction) -> Fraction 
 
 def months(start: datetime, end: datetime) -> list[tuple[str, datetime, datetime]]:
     """UTC calendar months intersecting ``[start, end)``, clipped."""
-    result: list[tuple[str, datetime, datetime]] = []
-    cursor = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    while cursor < end:
-        last = calendar.monthrange(cursor.year, cursor.month)[1]
-        following = cursor + timedelta(days=last)
-        result.append(
-            (f"{cursor.year:04d}-{cursor.month:02d}", max(cursor, start), min(following, end))
-        )
-        if len(result) > MAX_MONTHS:
-            raise ValidationError(f"window spans more than {MAX_MONTHS} months", code="bad_window")
-        cursor = following
-    return result
+    return clipped_months(
+        start,
+        end,
+        max_months=MAX_MONTHS,
+        limit_message=f"window spans more than {MAX_MONTHS} months",
+    )
 
 
 def customer_figures(store: Store, start: datetime, end: datetime) -> dict[int, dict[str, int]]:

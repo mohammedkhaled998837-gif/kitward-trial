@@ -42,6 +42,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from kitward.asset_report_support import RENTABLE as COUNTED_STATUSES
 from kitward.depot_capacity_limits import validate_limits
 from kitward.errors import ValidationError
 from kitward.store import Store
@@ -56,7 +57,6 @@ __all__ = [
 ]
 
 # Statuses that hold shelf space at their home depot.
-COUNTED_STATUSES = ("available", "maintenance")
 # Transfer statuses that will still move the asset.
 LIVE_TRANSFER_STATUSES = ("planned", "in_transit")
 

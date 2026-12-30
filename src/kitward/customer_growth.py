@@ -17,7 +17,7 @@ when the fleet did not move at all. The report is read-only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
@@ -25,48 +25,28 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
+from kitward.trend_support import growth_band as _band
 from kitward.trend_support import moment as _moment
 from kitward.trend_support import rounded as _rounded
 from kitward.validation import require_code
 
-Instant = datetime | str
 
-
-def _band(current: int, prior: int) -> str:
-    if prior <= 0:
-        return "new" if current > 0 else "dormant"
-    if current <= 0:
-        return "lost"
-    growth = Fraction(current - prior, prior)
-    if growth >= Fraction(1, 2):
-        return "surging"
-    if growth >= Fraction(1, 10):
-        return "growing"
-    if growth > Fraction(-1, 10):
-        return "steady"
-    if growth > Fraction(-1, 2):
-        return "shrinking"
-    return "collapsing"
-
-
-def growth_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def growth_report(call: TrendCall) -> dict[str, Any]:
     """Ranked customer growth for the window against the prior window.
 
     Read-only. ``limit`` caps the ranked customer list only; totals
     and band counts cover every registered customer.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start = _moment(starts_at, field="starts_at")
     end = _moment(ends_at, field="ends_at")
     if end <= start or end - start > timedelta(days=_MAX_WINDOW_DAYS):
         raise ValidationError("window must be positive and within ten years", code="bad_window")
-    cap = _checked_limit(limit)
+    cap = _checked_limit(call.limit)
     prior_start = start - (end - start)
 
     customers = store.fetch_all("SELECT code, name, blocked FROM customers ORDER BY code")

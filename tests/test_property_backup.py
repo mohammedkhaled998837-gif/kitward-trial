@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from conftest import raises_code
+from conftest import assert_refusals, raises_code
 from kitward.backup import backup_database, restore_database
 from kitward.errors import EnvironmentError_
 from kitward.store import MIGRATIONS, Store
@@ -180,8 +180,7 @@ def _prefix_database(path: Path, version: int) -> None:
                 connection.executescript(script)
                 connection.execute("INSERT INTO schema_migrations VALUES (?, ?)", (migration, NOW))
         connection.execute(
-            "INSERT INTO depots(id, code, name, created_at) VALUES (1, 'NORTH', 'North', ?)",
-            (NOW,),
+            "INSERT INTO depots(id, code, name, created_at) VALUES (1, 'NORTH', 'North', ?)", (NOW,)
         )
         connection.commit()
     finally:
@@ -380,10 +379,11 @@ def test_destination_laws(store: Store, tmp_path: Path) -> None:
     hard = tmp_path / "hard.db"
     os.link(victim, hard)
     for existing in (victim, link, hard):
-        with raises_code(EnvironmentError_, "destination_exists"):
-            restore_database(backup, existing)
-        with raises_code(EnvironmentError_, "backup_exists"):
-            backup_database(store, existing)
+        assert_refusals(
+            EnvironmentError_,
+            ("destination_exists", lambda existing=existing: restore_database(backup, existing)),
+            ("backup_exists", lambda existing=existing: backup_database(store, existing)),
+        )
     restore_database(backup, link, overwrite=True)
     assert victim.read_text(encoding="utf-8") == "keep me"
     assert hard.read_text(encoding="utf-8") == "keep me"
@@ -397,10 +397,19 @@ def test_destination_laws(store: Store, tmp_path: Path) -> None:
     if os.name != "nt":
         assert _mode(hard) == 0o600
     for destination in (tmp_path, victim / "child.db"):
-        with raises_code(EnvironmentError_, "bad_destination"):
-            backup_database(store, destination, overwrite=True)
-        with raises_code(EnvironmentError_, "bad_destination"):
-            restore_database(backup, destination, overwrite=True)
+        assert_refusals(
+            EnvironmentError_,
+            (
+                "bad_destination",
+                lambda destination=destination: backup_database(store, destination, overwrite=True),
+            ),
+            (
+                "bad_destination",
+                lambda destination=destination: restore_database(
+                    backup, destination, overwrite=True
+                ),
+            ),
+        )
     spellings = [store.path, Path(os.path.relpath(store.path))]
     spellings.append(tmp_path / ".." / tmp_path.name / store.path.name)
     for spelling in spellings:  # the live file, under every spelling
@@ -483,8 +492,7 @@ def test_failed_copies_and_memory_stores(tmp_path: Path) -> None:
     with Store.open(":memory:") as memory:
         with memory.transaction() as conn:
             conn.execute(
-                "INSERT INTO depots(id, code, name, created_at) VALUES (1, 'N', 'North', ?)",
-                (NOW,),
+                "INSERT INTO depots(id, code, name, created_at) VALUES (1, 'N', 'North', ?)", (NOW,)
             )
         memory_backup = tmp_path / "memory.bak"
         backup_database(memory, memory_backup)

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-
-import pytest
+from datetime import datetime, timedelta
 
 from conftest import (
+    UTC,
+    Capsys,
     audit_actions,
     cli_ok,
     ensure_depot_category,
@@ -17,12 +16,12 @@ from conftest import (
     raises_code,
     run_cli_json,
     seed_cli,
+    turnaround_ready_cli,
 )
 from kitward import bookings, rentals, turnaround
 from kitward.errors import ConflictError, EnvironmentError_, StateError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 END = datetime(2026, 1, 7, 9, 0, tzinfo=UTC)
 
@@ -43,12 +42,7 @@ def seed(store: Store) -> tuple[int, int]:
 
 
 def reservation(
-    store: Store,
-    asset_id: int,
-    customer_id: int,
-    *,
-    status: str,
-    starts: datetime = START,
+    store: Store, asset_id: int, customer_id: int, *, status: str, starts: datetime = START
 ) -> int:
     return insert_reservation(
         store,
@@ -100,10 +94,7 @@ def test_mark_ready_clears_queue_with_audit_and_reopens_booking(store: Store, ac
     assert ready["ready_at"] == "2026-01-07T12:00:00Z"
     assert ready["ready_by"] == actor
     assert turnaround.list_turnaround(store) == []
-    assert audit_actions(store, "asset", asset_id)[-2:] == [
-        "turnaround.queue",
-        "turnaround.ready",
-    ]
+    assert audit_actions(store, "asset", asset_id)[-2:] == ["turnaround.queue", "turnaround.ready"]
 
     draft = reservation(
         store, asset_id, customer_id, status="draft", starts=END + timedelta(days=1)
@@ -131,8 +122,7 @@ def test_corrupt_queue_row_is_read_error_not_empty(store: Store, actor: str) -> 
         turnaround.list_turnaround(store)
 
 
-def test_cli_turnaround_round_trip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_turnaround_round_trip(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     queued = cli_ok(
         db, capsys, "turnaround", "queue", "DRILL-1", "--at", "2026-01-05T09:00:00+02:00"
@@ -144,9 +134,7 @@ def test_cli_turnaround_round_trip(tmp_path: Path, capsys: pytest.CaptureFixture
     assert [row["asset_code"] for row in listed] == ["DRILL-1"]
     assert listed[0]["queued_at_local"] == "2026-01-05 09:00 EET"
 
-    ready = cli_ok(
-        db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-01-05T12:00:00+02:00"
-    )
+    ready = turnaround_ready_cli(db, capsys, "DRILL-1", at="2026-01-05T12:00:00+02:00")
     assert ready["ready_at"] == "2026-01-05T10:00:00Z"
     code, document = run_cli_json(db, capsys, "turnaround", "list")
     assert code == 0

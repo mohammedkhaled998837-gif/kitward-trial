@@ -8,17 +8,16 @@ kitward.cli_parser_reports3 and is registered from here in place.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
 
 from kitward.cli_parser_reports2 import register_report2
 from kitward.cli_parser_reports3 import register_report3
-from kitward.cli_parser_support import add_report_pair, add_window
+from kitward.cli_parser_support import Option, SubParsers, add_report_pair, add_window
 
 
 def _valuation(
-    report: argparse._SubParsersAction[argparse.ArgumentParser],
+    report: SubParsers,
     name: str,
     instant: Callable[[str], datetime],
     *,
@@ -39,15 +38,14 @@ def _valuation(
         parser.add_argument("--as-of", type=instant, default=None)
 
 
-def register_report(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _instant: Callable[[str], datetime],
-) -> None:
+def register_report(sub: SubParsers, *, _instant: Callable[[str], datetime]) -> None:
     report = sub.add_parser("report", help="operational reports").add_subparsers(
         dest="action", required=True
     )
-    add = lambda names, *options: add_report_pair(report, names, _instant, *options)  # noqa: E731
+
+    def add(names: tuple[str, ...], *options: Option) -> None:
+        add_report_pair(report, names, _instant, *options)
+
     add(("utilization",), "window")
     add(("revenue",), "window")
     add(("balances",), "flag:outstanding")
@@ -81,13 +79,7 @@ def register_report(
         "category",
         ("repeat-window-days", 90),
     )
-    add(
-        ("transfers", "transfer-pairs"),
-        "window?",
-        "at",
-        "from-depot",
-        "to-depot",
-    )
+    add(("transfers", "transfer-pairs"), "window?", "at", "from-depot", "to-depot")
     add(
         ("maintenance-forecast", "maintenance-forecast-rows"),
         "at",
@@ -121,24 +113,11 @@ def register_report(
         ("deterioration-threshold", 10),
     )
     add(("booking-lead-time", "booking-lead-time-rows"), "window", "customer", "limit")
-    add(
-        ("operator-activity", "operator-activity-rows"),
-        "window?",
-        "actor",
-        "action",
-        "entity",
-    )
+    add(("operator-activity", "operator-activity-rows"), "window?", "actor", "action", "entity")
     add(("revenue-by-category", "revenue-by-category-rows"), "window")
     add(("churn", "churn-rows"), "at", ("at-risk-days", 90), ("churned-days", 180))
     add(("downtime", "downtime-rows"), "window", "asset", "depot", "category")
-    add(
-        ("elasticity", "elasticity-rows"),
-        "at",
-        ("window-days", 30),
-        "asset",
-        "category",
-        "limit",
-    )
+    add(("elasticity", "elasticity-rows"), "at", ("window-days", 30), "asset", "category", "limit")
     add(("cash-flow", "cash-flow-rows"), "window", "customer")
     add(("roi-ranking", "roi-ranking-rows"), "at", "depot", "category", "limit")
     add(("seasonality", "seasonality-rows"), "window", "category", "depot")
@@ -161,14 +140,7 @@ def register_report(
     )
     add(("customer-lifetime", "customer-lifetime-rows"), "at", "customer", "limit")
     add(("damage-analytics", "damage-analytics-rows"), "window", "depot", "category", "limit")
-    add(
-        ("late-returns", "late-return-rows"),
-        "window",
-        "customer",
-        "depot",
-        "category",
-        "limit",
-    )
+    add(("late-returns", "late-return-rows"), "window", "customer", "depot", "category", "limit")
     add(("depot-benchmark", "depot-benchmark-rows"), "window", "limit")
     add(("revenue-concentration", "revenue-concentration-rows"), "window", "limit")
     add(

@@ -30,16 +30,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date as calendar_date
-from datetime import datetime
 from typing import Any
 
 from kitward.deliveries import DELIVERY_STATUSES
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.money import format_money
 from kitward.store import Store
 from kitward.timeparse import day_window as _day_window
-from kitward.timeparse import parse_date
-from kitward.validation import require_code
+from kitward.timeparse import require_day
+from kitward.trend_support import depot_filter as _checked_depot
+from kitward.trend_support import grouped_rows
 
 _ACTIVE_STATUSES = ("scheduled", "en_route")
 _TERMINAL_STATUSES = tuple(s for s in DELIVERY_STATUSES if s not in _ACTIVE_STATUSES)
@@ -48,21 +48,7 @@ _SHEET_WIDTH = 72
 
 def _require_day(value: calendar_date | str) -> calendar_date:
     """A calendar day, as a ``date`` or ``YYYY-MM-DD`` text; never a datetime."""
-    if isinstance(value, str):
-        return parse_date(value, field="on_date")
-    if isinstance(value, datetime) or not isinstance(value, calendar_date):
-        raise ValidationError("on_date must be a date like 2026-01-05", code="bad_date")
-    return value
-
-
-def _checked_depot(store: Store, depot_code: str | None) -> str | None:
-    if depot_code is None:
-        return None
-    cleaned = require_code(depot_code, field="depot_code")
-    row = store.fetch_one("SELECT code FROM depots WHERE code = ?", (cleaned,))
-    if row is None:
-        raise NotFoundError(f"no depot with code {cleaned!r}", code="depot_not_found")
-    return cleaned
+    return require_day(value, field="on_date")
 
 
 def _day_jobs(store: Store, day_start: str, day_end: str) -> list[dict[str, Any]]:
@@ -100,10 +86,7 @@ def _rental_assets(store: Store, day_start: str, day_end: str) -> dict[int, list
         "ORDER BY rt.id, a.id",
         (day_start, day_end),
     )
-    by_rental: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_rental.setdefault(int(row["rental_id"]), []).append(row)
-    return by_rental
+    return grouped_rows(rows, "rental_id")
 
 
 def _job_entry(job: dict[str, Any], assets: list[dict[str, Any]]) -> dict[str, Any]:
@@ -127,9 +110,7 @@ def _job_entry(job: dict[str, Any], assets: list[dict[str, Any]]) -> dict[str, A
 
 
 def route_for_day(
-    store: Store,
-    on_date: calendar_date | str,
-    depot_code: str | None = None,
+    store: Store, on_date: calendar_date | str, depot_code: str | None = None
 ) -> dict[str, Any]:
     """One UTC day's route sheet: ordered stops, jobs and exact fees.
 
@@ -168,11 +149,7 @@ def route_for_day(
 
     stops = sorted(
         stops_by_key.values(),
-        key=lambda stop: (
-            stop["jobs"][0]["scheduled_at"],
-            stop["customer_code"],
-            stop["address"],
-        ),
+        key=lambda stop: (stop["jobs"][0]["scheduled_at"], stop["customer_code"], stop["address"]),
     )
     for sequence, stop in enumerate(stops, start=1):
         jobs: list[dict[str, Any]] = stop["jobs"]

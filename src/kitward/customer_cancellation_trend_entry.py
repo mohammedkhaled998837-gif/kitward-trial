@@ -17,13 +17,12 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.category_demand_trend_reading import percent as _percent
-from kitward.category_demand_trend_reading import rounded as _rounded
 from kitward.customer_cancellation_trend_reading import reasons as _reasons
 from kitward.customer_cancellation_trend_reading import trend as _trend
 from kitward.scoped_trend_support import blank_series_fn
-
-DAY_SECONDS = 86400
+from kitward.trend_support import rounded_places as _rounded
 
 SERIES_KEYS = (
     "bookings",
@@ -42,9 +41,7 @@ blank = blank_series_fn(SERIES_KEYS)
 
 
 def accumulate(
-    entries: list[dict[str, Any]],
-    month_index: dict[tuple[int, int], int],
-    count: int,
+    entries: list[dict[str, Any]], month_index: dict[tuple[int, int], int], count: int
 ) -> dict[str, dict[str, list[int]]]:
     """Created cohort into per-customer monthly series."""
     by_customer: dict[str, dict[str, list[int]]] = {}

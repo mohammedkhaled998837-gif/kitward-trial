@@ -16,27 +16,33 @@ from typing import Any
 
 import pytest
 
-from cli_drivers import _with_option, cli_ok, run_cli_json, write_json_file
+from cli_drivers import Capsys, _with_option, cli_ok, run_cli_json, write_json_file
 
 __all__ = [
     "complete_delivery_cli",
+    "complete_maintenance_cli",
     "confirm_reservation_result_cli",
     "create_service_plan_cli",
     "deliver_rental_cli",
+    "dispatch_transfer_cli",
+    "plan_transfer_cli",
     "purchase_receipt_file",
     "receive_one_asset_cli",
     "receive_purchase_order_cli",
+    "receive_transfer_cli",
     "register_document_cli",
     "register_photo_cli",
     "schedule_delivery_cli",
     "schedule_maintenance_cli",
     "settle_damage_claim_cli",
+    "start_maintenance_cli",
+    "turnaround_ready_cli",
 ]
 
 
 def _register_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     group: str,
     asset_code: str,
     *,
@@ -59,7 +65,7 @@ def _register_cli(
 
 def register_photo_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     asset_code: str,
     *,
     kind: str,
@@ -82,7 +88,7 @@ def register_photo_cli(
 
 def register_document_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     asset_code: str,
     *,
     kind: str,
@@ -104,12 +110,7 @@ def register_document_cli(
 
 
 def purchase_receipt_file(
-    path: Path,
-    line_id: int,
-    asset_code: str,
-    *,
-    daily_rate_cents: int,
-    deposit_cents: int,
+    path: Path, line_id: int, asset_code: str, *, daily_rate_cents: int, deposit_cents: int
 ) -> str:
     """Write a one-asset purchase-order receipt file; return its path."""
     return write_json_file(
@@ -127,11 +128,7 @@ def purchase_receipt_file(
 
 
 def receive_purchase_order_cli(
-    db: str,
-    capsys: pytest.CaptureFixture[str],
-    order_id: str,
-    depot_code: str,
-    receipt_file: str,
+    db: str, capsys: Capsys, order_id: str, depot_code: str, receipt_file: str
 ) -> Any:
     """Receive a purchase order delivery through the CLI."""
     return cli_ok(
@@ -149,7 +146,7 @@ def receive_purchase_order_cli(
 
 def schedule_delivery_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     rental_id: str,
     *,
     kind: str,
@@ -176,9 +173,7 @@ def schedule_delivery_cli(
     )
 
 
-def complete_delivery_cli(
-    db: str, capsys: pytest.CaptureFixture[str], job_id: str, *, at: str
-) -> tuple[int, Any]:
+def complete_delivery_cli(db: str, capsys: Capsys, job_id: str, *, at: str) -> tuple[int, Any]:
     """Complete a delivery job; return (exit status, document).
 
     Completing before the scheduled instant is refused, so callers get
@@ -189,18 +184,20 @@ def complete_delivery_cli(
 
 def schedule_maintenance_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     asset_code: str,
     *,
     kind: str,
     starts_at: str,
     ends_at: str,
     cost: str | None = None,
-) -> tuple[int, Any]:
+    ok_only: bool = False,
+) -> Any:
     """Schedule a maintenance order; return (exit status, document).
 
     An overlapping order is refused, so callers get the status instead
-    of an assert.
+    of an assert, unless ``ok_only`` asserts success and returns the
+    document alone.
     """
     args = _with_option(
         [
@@ -218,12 +215,69 @@ def schedule_maintenance_cli(
         "--cost",
         cost,
     )
+    if ok_only:
+        return cli_ok(db, capsys, *args)
     return run_cli_json(db, capsys, *args)
+
+
+def start_maintenance_cli(db: str, capsys: pytest.CaptureFixture[str], order_id: str) -> Any:
+    """Start a scheduled maintenance order through the CLI."""
+    return cli_ok(db, capsys, "maintenance", "start", order_id)
+
+
+def complete_maintenance_cli(
+    db: str, capsys: pytest.CaptureFixture[str], order_id: str, *, cost: str
+) -> Any:
+    """Complete a started maintenance order at its cost through the CLI."""
+    return cli_ok(db, capsys, "maintenance", "complete", order_id, "--cost", cost)
+
+
+def turnaround_ready_cli(
+    db: str, capsys: pytest.CaptureFixture[str], asset_code: str, *, at: str
+) -> Any:
+    """Mark a returned asset ready again through the CLI."""
+    return cli_ok(db, capsys, "turnaround", "ready", asset_code, "--at", at)
+
+
+def plan_transfer_cli(
+    db: str,
+    capsys: pytest.CaptureFixture[str],
+    asset_code: str,
+    *,
+    to_depot: str,
+    starts_at: str,
+    ends_at: str,
+) -> Any:
+    """Plan one asset transfer between depots through the CLI."""
+    return cli_ok(
+        db,
+        capsys,
+        "transfer",
+        "plan",
+        "--asset",
+        asset_code,
+        "--to-depot",
+        to_depot,
+        "--from",
+        starts_at,
+        "--to",
+        ends_at,
+    )
+
+
+def dispatch_transfer_cli(db: str, capsys: pytest.CaptureFixture[str], transfer_id: str) -> Any:
+    """Dispatch a planned transfer through the CLI."""
+    return cli_ok(db, capsys, "transfer", "dispatch", transfer_id)
+
+
+def receive_transfer_cli(db: str, capsys: pytest.CaptureFixture[str], transfer_id: str) -> Any:
+    """Receive a dispatched transfer through the CLI."""
+    return cli_ok(db, capsys, "transfer", "receive", transfer_id)
 
 
 def create_service_plan_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     asset_code: str,
     *,
     name: str,
@@ -247,9 +301,7 @@ def create_service_plan_cli(
     )
 
 
-def confirm_reservation_result_cli(
-    db: str, capsys: pytest.CaptureFixture[str], reservation_id: str
-) -> tuple[int, Any]:
+def confirm_reservation_result_cli(db: str, capsys: Capsys, reservation_id: str) -> tuple[int, Any]:
     """Confirm a draft; return (exit status, document).
 
     A conflict or blocked customer is a negative answer (exit 1), so
@@ -260,7 +312,7 @@ def confirm_reservation_result_cli(
 
 def deliver_rental_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     rental_id: str,
     *,
     address: str,
@@ -280,7 +332,7 @@ def deliver_rental_cli(
 
 def settle_damage_claim_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     rental_id: str,
     asset_code: str,
     *,
@@ -316,7 +368,7 @@ def settle_damage_claim_cli(
 
 def receive_one_asset_cli(
     db: str,
-    capsys: pytest.CaptureFixture[str],
+    capsys: Capsys,
     receipt_path: Path,
     order_id: str,
     depot_code: str,

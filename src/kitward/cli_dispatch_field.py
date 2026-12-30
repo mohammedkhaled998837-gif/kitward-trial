@@ -8,19 +8,14 @@ business rules live here.
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from kitward import claims, deliveries, route_planning
 from kitward.cli_dispatch_report_support import Command, dispatch_commands
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.store import Store
 
-Result = tuple[Any, int]
-
 _CLAIMS: dict[str, Command] = {
-    "open": (
-        claims.open_claim,
-        "* @rental @asset @claimed insurer policy_ref note",
-    ),
+    "open": (claims.open_claim, "* @rental @asset @claimed insurer policy_ref note"),
     "assess": (claims.assess_claim, "* @id @assessed"),
     "approve": (claims.approve_claim, "* @id"),
     "reject": (claims.reject_claim, "* @id reason"),
@@ -31,10 +26,7 @@ _CLAIMS: dict[str, Command] = {
 }
 
 _DELIVERIES: dict[str, Command] = {
-    "schedule": (
-        deliveries.schedule_delivery,
-        "* @rental @kind @address @at fee_cents=fee note",
-    ),
+    "schedule": (deliveries.schedule_delivery, "* @rental @kind @address @at fee_cents=fee note"),
     "dispatch": (deliveries.dispatch_delivery, "* @id"),
     "complete": (deliveries.complete_delivery, "* @id completed_at=at"),
     "fail": (deliveries.fail_delivery, "* @id reason"),

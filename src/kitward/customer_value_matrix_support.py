@@ -12,13 +12,23 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from fractions import Fraction
 
-from kitward import markers
-from kitward.errors import ValidationError
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.markers import evaluation_instant_fn
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import threshold_band
 
-Instant = datetime | str
+__all__ = [
+    "BANDS",
+    "CELLS",
+    "SECONDS_PER_DAY",
+    "TRENDS",
+    "YEAR",
+    "band",
+    "evaluation_instant",
+    "trend",
+]
 
 BANDS = ("high", "medium", "low")
 TRENDS = ("growing", "stable", "declining", "new")
@@ -37,17 +47,9 @@ CELLS = {
     ("low", "new"): "trial",
 }
 YEAR = timedelta(days=365)
-SECONDS_PER_DAY = 86_400
 
 
-def evaluation_instant(as_of: Instant | None) -> datetime:
-    # parse_instant truncates fractional seconds in text; refuse them
-    # first so truncation can never move a charge across a window.
-    if isinstance(as_of, str) and "." in as_of:
-        raise ValidationError("as_of must not carry fractional seconds", code="bad_time")
-    if isinstance(as_of, datetime) and as_of.utcoffset() is None:
-        raise ValidationError("as_of must be an aware datetime", code="bad_time")
-    return markers.stored_moment(as_of, field="as_of")
+evaluation_instant = evaluation_instant_fn("as_of must be an aware datetime")
 
 
 def band(value: int, rated_total: int) -> str:

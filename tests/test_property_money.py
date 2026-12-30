@@ -14,18 +14,17 @@ sequence and must leave every figure unchanged.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
-from conftest import seed_registry_fleet
+from conftest import UTC, raises_code, seed_registry_fleet
 from kitward import bookings, ledger, rentals, reports
 from kitward.errors import ConflictError, ValidationError
 from kitward.ledger import MAX_AMOUNT_CENTS, require_storable_cents
 from kitward.money import format_money, parse_money, percent_of, split_evenly
 from kitward.store import Store
 
-UTC = timezone.utc
 START = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
 
 
@@ -92,9 +91,8 @@ def test_parse_money_accepts_only_canonical_spellings() -> None:
         if cents % 100 == 0:
             assert parse_money(str(cents // 100)) == cents
     for bad in ("1,000.00", "1e3", "1.234", ".5", "5.", "+5.00", "", "  ", "1 0", "--5"):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_money"):
             parse_money(bad)
-        assert caught.value.code == "bad_money", bad
 
 
 def test_require_storable_cents_boundary() -> None:
@@ -104,9 +102,8 @@ def test_require_storable_cents_boundary() -> None:
         assert require_storable_cents(cents) == cents
         over = MAX_AMOUNT_CENTS + rng.randint(1, 10**9)
         for candidate in (over, -over):
-            with pytest.raises(ValidationError) as caught:
+            with raises_code(ValidationError, "bad_money"):
                 require_storable_cents(candidate)
-            assert caught.value.code == "bad_money"
     assert require_storable_cents(MAX_AMOUNT_CENTS) == MAX_AMOUNT_CENTS
     assert require_storable_cents(-MAX_AMOUNT_CENTS) == -MAX_AMOUNT_CENTS
 
@@ -122,13 +119,19 @@ class LedgerModel:
     def __init__(self, deposit_held: int) -> None:
         self.charges = 0
         self.settlements = 0  # payments + writeoffs - ordinary refunds
-        self.net_cash = 0  # payments - ordinary refunds (refund cap)
+        self.net_cash = 0  # payments - ordinary refunds
         self.deposit_held = deposit_held
         self.deposit_refunded = 0
 
     @property
     def balance(self) -> int:
         return self.charges - self.settlements
+
+    @property
+    def refundable(self) -> int:
+        # An ordinary refund returns only overpaid money, capped at the
+        # credit balance and at net cash actually received.
+        return min(self.net_cash, max(-self.balance, 0))
 
     @property
     def deposit_remaining(self) -> int:
@@ -186,12 +189,11 @@ def test_ledger_invariants_under_random_operations(store: Store, actor: str) -> 
             model.settlements += amount
             model.net_cash += amount
         elif operation == "refund":
-            if amount > model.net_cash:
-                with pytest.raises(ConflictError) as caught:
+            if amount > model.refundable:
+                with raises_code(ConflictError, "refund_exceeds_payments"):
                     ledger.record_payment(
                         store, actor, "CUST-1", amount, kind="refund", rental_id=rental_id
                     )
-                assert caught.value.code == "refund_exceeds_payments"
                 refusals += 1
             else:
                 ledger.record_payment(
@@ -201,11 +203,10 @@ def test_ledger_invariants_under_random_operations(store: Store, actor: str) -> 
                 model.net_cash -= amount
         elif operation == "writeoff":
             if amount > max(model.balance, 0):
-                with pytest.raises(ConflictError) as caught:
+                with raises_code(ConflictError, "writeoff_exceeds_balance"):
                     ledger.record_payment(
                         store, actor, "CUST-1", amount, kind="writeoff", rental_id=rental_id
                     )
-                assert caught.value.code == "writeoff_exceeds_balance"
                 refusals += 1
             else:
                 ledger.record_payment(
@@ -219,9 +220,8 @@ def test_ledger_invariants_under_random_operations(store: Store, actor: str) -> 
                 assert getattr(caught.value, "code", None) == "not_returned"
                 refusals += 1
             elif amount > model.deposit_remaining:
-                with pytest.raises(ConflictError) as caught:
+                with raises_code(ConflictError, "deposit_exceeded"):
                     ledger.refund_deposit(store, actor, rental_id, amount)
-                assert caught.value.code == "deposit_exceeded"
                 refusals += 1
             else:
                 before = model.balance

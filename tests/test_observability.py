@@ -196,18 +196,13 @@ def test_explicit_arguments_override_environment(monkeypatch: pytest.MonkeyPatch
     assert "INFO kitward.cli visible" in stream.getvalue()
 
 
-@pytest.mark.parametrize(
-    ("level", "fmt"),
-    [("chatty", None), (None, "xml"), ("", "yaml")],
-)
+@pytest.mark.parametrize(("level", "fmt"), [("chatty", None), (None, "xml"), ("", "yaml")])
 def test_invalid_level_or_format_is_a_validation_error(level: str | None, fmt: str | None) -> None:
     with pytest.raises(ValidationError):
         configure_logging(level, fmt, stream=io.StringIO())
 
 
-def test_invalid_environment_value_is_a_validation_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_invalid_environment_value_is_a_validation_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KITWARD_LOG_LEVEL", "verbose")
     with pytest.raises(ValidationError):
         configure_logging(stream=io.StringIO())
@@ -324,7 +319,22 @@ def test_health_degrades_when_database_file_is_missing(tmp_path: Path) -> None:
     report = health(store)
     assert report["status"] == "degraded"
     assert report["database_size_bytes"] == 0
-    assert f"database file is missing: {path}" in report["reasons"]
+    # Exact list (review-0926 V2): closing first for Windows makes
+    # every guarded query fail by name, then the missing file itself.
+    closed = "could not be read: Cannot operate on a closed database."
+    assert report["reasons"] == [
+        f"integrity check {closed}",
+        f"foreign key check {closed}",
+        f"schema migrations {closed}",
+        f"foreign key enforcement {closed}",
+        f"journal mode {closed}",
+        f"entity counts {closed}",
+        f"overdue rentals {closed}",
+        f"maintenance due {closed}",
+        "integrity check reported: unreadable",
+        f"schema version 0 is not the latest {LATEST_SCHEMA}",
+        f"database file is missing: {path}",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -344,18 +354,8 @@ def test_metrics_reports_exact_status_counts_and_money(store: Store) -> None:
             "expired": 0,
         },
         "rentals_by_status": {"out": 2, "returned": 1},
-        "maintenance_by_status": {
-            "scheduled": 1,
-            "in_progress": 1,
-            "done": 1,
-            "cancelled": 0,
-        },
-        "transfers_by_status": {
-            "planned": 1,
-            "in_transit": 0,
-            "received": 1,
-            "cancelled": 0,
-        },
+        "maintenance_by_status": {"scheduled": 1, "in_progress": 1, "done": 1, "cancelled": 0},
+        "transfers_by_status": {"planned": 1, "in_transit": 0, "received": 1, "cancelled": 0},
         # 10000 + 1500 + 8000 - 500.
         "charges_cents": 19000,
         # Settlements: 12000 payment + 1000 writeoff - 500 goodwill refund.
@@ -560,8 +560,7 @@ def test_log_event_unrenderable_values_still_produce_one_line() -> None:
     )
     # Strict JSON: no Infinity/NaN literals, and the line is not lost.
     payload = json.loads(
-        stream.getvalue(),
-        parse_constant=lambda name: (_ for _ in ()).throw(ValueError(name)),
+        stream.getvalue(), parse_constant=lambda name: (_ for _ in ()).throw(ValueError(name))
     )
     assert payload["event"] == "ev"
     assert isinstance(payload["huge"], str)

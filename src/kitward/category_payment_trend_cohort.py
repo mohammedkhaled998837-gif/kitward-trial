@@ -8,13 +8,12 @@ from kitward.asset_payment_trend import _SUM_KEYS, _add_share, _blank_month, _si
 from kitward.asset_revenue_trend import _split
 from kitward.scoped_trend_support import finish_seen_counts
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
 ) -> dict[str, Any]:
     """Per-category monthly shares, plus reconciliation figures.
@@ -26,6 +25,7 @@ def aggregates(
     touches, so category settlement counts are incidences; the window
     count is rows.
     """
+    start_text, end_text, segments = cohort
     blank = {str(segment["month"]): segment for segment in segments}
     monthly: dict[tuple[str, str], dict[str, Any]] = {}
     methods: dict[str, dict[str, int]] = {}

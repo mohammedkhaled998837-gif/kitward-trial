@@ -8,7 +8,14 @@ import random
 from pathlib import Path
 from typing import Any
 
-from conftest import audit_count, insert_category, insert_customer, insert_depot, raises_code
+from conftest import (
+    audit_count,
+    insert_category,
+    insert_customer,
+    insert_depot,
+    raises_code,
+    unchanged,
+)
 from kitward.errors import ValidationError
 from kitward.importing import MAX_IMPORT_ROWS, import_records, parse_import_text
 from kitward.ledger import MAX_AMOUNT_CENTS
@@ -281,10 +288,7 @@ def _seed_source(store: Store) -> None:
 
 def test_round_trip_and_reimport_idempotence(store: Store, tmp_path: Path) -> None:
     _seed_source(store)
-    for label, render, fmt in (
-        ("json", export_json, "json"),
-        ("csv", export_csv, "csv"),
-    ):
+    for label, render, fmt in (("json", export_json, "json"), ("csv", export_csv, "csv")):
         with Store.open(tmp_path / f"{label}.db") as fresh:
             # Assets cannot land before their register references exist:
             # category is judged before depot, and nothing is written.
@@ -353,11 +357,10 @@ def test_validation_precedence_with_stacked_faults(store: Store) -> None:
         ("assets", {k: v for k, v in asset.items() if k != "code"}, "missing_field"),
     ]
     for table, record, code in cases:
-        before = snapshot(store)
-        result = import_records(store, "importer", table, [record])
-        assert result["imported"] == 0, (table, record)
-        assert errors_of(result) == [(1, code)], (table, record)
-        assert snapshot(store) == before
+        with unchanged(store, snapshot):
+            result = import_records(store, "importer", table, [record])
+            assert result["imported"] == 0, (table, record)
+            assert errors_of(result) == [(1, code)], (table, record)
     # Whole-call order: actor, table, records shape, row cap; and a
     # whole-call refusal writes nothing at all.
     before = snapshot(store)

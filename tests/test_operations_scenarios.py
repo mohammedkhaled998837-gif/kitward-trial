@@ -11,9 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from conftest import (
+    Capsys,
     balances_row_cli,
     customer_balance_cli,
     hire_cli,
@@ -39,7 +38,7 @@ FLEET = (
 )
 
 
-def _hire_generator(db: str, capsys: pytest.CaptureFixture[str]) -> int:
+def _hire_generator(db: str, capsys: Capsys) -> int:
     """Hire GEN-1 to CUST-1, 2-4 February, 500.00 deposit held."""
     _, rental_id = hire_cli(
         db,
@@ -53,10 +52,7 @@ def _hire_generator(db: str, capsys: pytest.CaptureFixture[str]) -> int:
     return rental_id
 
 
-def test_photographed_hire_handover_and_stocktake(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_photographed_hire_handover_and_stocktake(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     rental_id = _hire_generator(db, capsys)
 
@@ -147,9 +143,7 @@ def test_photographed_hire_handover_and_stocktake(
     assert calendar["busy_seconds"] == 172_800
 
 
-def test_documents_service_plan_and_insurance_claim(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_documents_service_plan_and_insurance_claim(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys, assets=FLEET[:1])
 
@@ -192,12 +186,7 @@ def test_documents_service_plan_and_insurance_claim(
         {"kind": "manual", "reason": "absent", "expires_at": None}
     ]
     register_document_cli(
-        db,
-        capsys,
-        "GEN-1",
-        kind="manual",
-        title="Operator manual",
-        reference="Shelf 2",
+        db, capsys, "GEN-1", kind="manual", title="Operator manual", reference="Shelf 2"
     )
     code, gaps = missing_documents_cli(db, capsys, requirements)
     assert code == 0
@@ -280,8 +269,7 @@ def test_documents_service_plan_and_insurance_claim(
     assert summary["open_claimed_cents"] == 0
 
 
-def test_scorecard_and_payment_reminder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_scorecard_and_payment_reminder(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     rental_id = _hire_generator(db, capsys)
     # Two late days, unpaid; the customer is unimpressed.

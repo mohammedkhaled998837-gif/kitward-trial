@@ -17,13 +17,12 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     category: str | None,
 ) -> dict[str, Any]:
     """Per-depot monthly shares, plus reconciliation figures.
@@ -34,6 +33,7 @@ def aggregates(
     shares per depot. A settlement counts once per depot it touches, so
     depot settlement counts are incidences; the window count is rows.
     """
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     methods: dict[str, dict[str, int]] = {}
     rentals_seen: dict[tuple[str, str], set[int]] = {}

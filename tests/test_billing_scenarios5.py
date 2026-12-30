@@ -10,27 +10,25 @@ on the same hire.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
-    cli_ok,
+    Capsys,
+    checkout_cli,
+    confirm_reservation_cli,
+    create_reservation_cli,
     customer_balance_cli,
     hire_cli,
     pay_rental_cli,
     refund_deposit_cli,
+    report_cli,
     return_rental_cli,
     seed_cli,
+    turnaround_ready_cli,
 )
 
 YEAR = ("--from", "2026-01-01T00:00:00Z", "--to", "2027-01-01T00:00:00Z")
 
 
-def test_discount_effectiveness_compares_full_and_shallow(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_discount_effectiveness_compares_full_and_shallow(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
 
     # Full price: two days at 25.00 is 50.00, returned and paid.
@@ -48,38 +46,23 @@ def test_discount_effectiveness_compares_full_and_shallow(
     refund_deposit_cli(db, capsys, str(full_rental), "100.00")
     # Returned kit sits in turnaround until marked ready; the next
     # hire cannot confirm or check out before that (README depot control).
-    cli_ok(db, capsys, "turnaround", "ready", "DRILL-1", "--at", "2026-12-04T10:00:00Z")
+    turnaround_ready_cli(db, capsys, "DRILL-1", at="2026-12-04T10:00:00Z")
 
     # Shallow: the same hire a week later with a 10% customer
     # discount quotes 45.00 against the same 50.00 list.
-    reservation = cli_ok(
+    reservation = create_reservation_cli(
         db,
         capsys,
-        "reservation",
-        "create",
-        "--customer",
         "CUST-1",
-        "--from",
         "2026-12-09T09:00:00Z",
-        "--to",
         "2026-12-11T09:00:00Z",
-        "--asset",
         "DRILL-1",
-        "--customer-discount-percent",
-        "10",
+        customer_discount_percent="10",
     )
     assert reservation["quoted_cents"] == 4_500
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-12-09T09:00:00Z",
-        "--deposit-held",
-        "100.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-12-09T09:00:00Z", deposit_held="100.00"
     )
     return_rental_cli(db, capsys, str(rental["id"]), at="2026-12-11T09:00:00Z")
     pay_rental_cli(db, capsys, "CUST-1", str(rental["id"]), "45.00", "card")
@@ -90,7 +73,7 @@ def test_discount_effectiveness_compares_full_and_shallow(
     # 95.00, so 5.00 given away, a 5% median depth across the two.
     # Both converted, completed and collected in full; realized
     # rental charges are the quoted 95.00, 95% of list.
-    report = cli_ok(db, capsys, "report", "discount-effectiveness", *YEAR)
+    report = report_cli(db, capsys, "discount-effectiveness", *YEAR)
     totals = report["totals"]
     assert totals["reservations"] == 2
     assert totals["list_cents"] == 10_000
@@ -124,10 +107,7 @@ def test_discount_effectiveness_compares_full_and_shallow(
     assert report["reasons"] == ["discounted_yield_below_undiscounted"]
 
 
-def test_payment_risk_scores_part_paid_balance(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_payment_risk_scores_part_paid_balance(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, credit_limit="100.00")
 
     # A 50.00 hire, 20.00 paid, deposit back whole: 30.00 owed
@@ -151,7 +131,7 @@ def test_payment_risk_scores_part_paid_balance(
     # of 25. Settlement speed: 20 of 50 billed paid in cash, so
     # 60% unpaid scores 12 of 20. Total 19.5, the watch band, and
     # expected loss is 19.5% of the 30.00 owed: 5.85.
-    report = cli_ok(db, capsys, "report", "customer-payment-risk")
+    report = report_cli(db, capsys, "customer-payment-risk")
     (row,) = report["customers"]
     assert row["customer_code"] == "CUST-1"
     assert row["band"] == "watch"
@@ -181,10 +161,7 @@ def test_payment_risk_scores_part_paid_balance(
     assert report["watchlist"] == []
 
 
-def test_working_capital_trend_explains_the_month(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_working_capital_trend_explains_the_month(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, credit_limit="100.00")
 
     # The same part-paid December hire: 50.00 billed, 20.00 cash,
@@ -207,15 +184,8 @@ def test_working_capital_trend_explains_the_month(
     # moves 0.00 to 30.00, and the flows explain it exactly:
     # billed 50.00 less settlements 20.00, less deposits taken
     # 100.00, plus deposit refunds 100.00, is 30.00.
-    trend = cli_ok(
-        db,
-        capsys,
-        "report",
-        "working-capital-trend",
-        "--at",
-        "2026-12-31T23:59:59Z",
-        "--months",
-        "3",
+    trend = report_cli(
+        db, capsys, "working-capital-trend", "--at", "2026-12-31T23:59:59Z", "--months", "3"
     )
     points = {point["month"]: point for point in trend["points"]}
     assert points["2026-10"]["net_working_capital_cents"] == 0
@@ -251,7 +221,7 @@ def test_working_capital_trend_explains_the_month(
     # instant: 50.00 of net revenue in TOOLS, no maintenance or
     # write-offs, capital the drill's 450.00 replacement value.
     # Profit is net less modelled depreciation, exactly.
-    profit = cli_ok(db, capsys, "report", "category-profitability", *YEAR)
+    profit = report_cli(db, capsys, "category-profitability", *YEAR)
     (tools,) = [row for row in profit["categories"] if row["category_code"] == "TOOLS"]
     assert tools["gross_revenue_cents"] == 5_000
     assert tools["credits_cents"] == 0

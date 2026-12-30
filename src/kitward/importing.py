@@ -120,8 +120,7 @@ def import_records(
         # The rejected value is not rendered: it may be an integer with
         # thousands of digits, and formatting it must not crash the refusal.
         raise ValidationError(
-            f"table cannot be imported; allowed: {', '.join(IMPORTABLE)}",
-            code="not_importable",
+            f"table cannot be imported; allowed: {', '.join(IMPORTABLE)}", code="not_importable"
         )
     if not isinstance(records, list):
         raise ValidationError("records must be a list of objects", code="bad_import")
@@ -297,16 +296,13 @@ def _import_row(
             # The rejected value is not rendered: it may hold an integer
             # with thousands of digits.
             raise ValidationError(
-                f"status must be one of {', '.join(_ASSET_STATUSES)}",
-                code="bad_choice",
+                f"status must be one of {', '.join(_ASSET_STATUSES)}", code="bad_choice"
             )
         meter_hours = _bounded_int(
             _optional_int(record, "meter_hours"), field="meter_hours", minimum=0
         )
         last_service_meter = _bounded_int(
-            _optional_int(record, "last_service_meter"),
-            field="last_service_meter",
-            minimum=0,
+            _optional_int(record, "last_service_meter"), field="last_service_meter", minimum=0
         )
         if last_service_meter > meter_hours:
             # The meter only advances and servicing records the reading
@@ -324,11 +320,7 @@ def _import_row(
         )
         deposit_cents = _money_field(record, "deposit_cents", "deposit", required_field=True)
         replacement_cents = _money_field(
-            record,
-            "replacement_cents",
-            "replacement",
-            "replacement_value",
-            required_field=True,
+            record, "replacement_cents", "replacement", "replacement_value", required_field=True
         )
         interval_hours = (
             None
@@ -352,17 +344,14 @@ def _import_row(
                 None
                 if record.get("minimum_hours") in (None, "")
                 else _bounded_int(
-                    _optional_int(record, "minimum_hours"),
-                    field="minimum_hours",
-                    minimum=1,
+                    _optional_int(record, "minimum_hours"), field="minimum_hours", minimum=1
                 )
             ),
         )
         for band in (bands.hourly_rate_cents, bands.half_day_rate_cents):
             if band is not None and band > daily_rate_cents:
                 raise ValidationError(
-                    "hourly/half-day rate must not exceed the daily rate",
-                    code="bad_rate_band",
+                    "hourly/half-day rate must not exceed the daily rate", code="bad_rate_band"
                 )
         if serial:
             carried = existing_serials.get(_cleaned_identifier(serial).casefold())

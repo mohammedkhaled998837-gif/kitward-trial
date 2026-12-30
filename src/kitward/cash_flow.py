@@ -59,22 +59,19 @@ from kitward.cash_flow_support import DEPOSIT_REFUND_MARKER as _DEPOSIT_REFUND_M
 from kitward.cash_flow_support import WEEK as _WEEK
 from kitward.cash_flow_support import Instant, cash_movements, is_internal_deposit
 from kitward.cash_flow_support import Week as _Week
-from kitward.cash_flow_support import moment as _moment
 from kitward.cash_flow_support import week_starts as _week_starts
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import report_rows as _report_rows
+from kitward.trend_support import required_moment as _moment
 from kitward.validation import require_code
 
 __all__ = ["Instant", "cash_flow", "cash_flow_rows"]
 
 
 def cash_flow(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
+    store: Store, starts_at: Instant, ends_at: Instant, *, customer_code: str | None = None
 ) -> dict[str, Any]:
     """Weekly cash in/out beside billing over ``[starts_at, ends_at)``.
 
@@ -201,12 +198,4 @@ def cash_flow_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     A mapping that is not a cash-flow report is refused with
     ``bad_report`` rather than rendered as nonsense rows.
     """
-    weeks = report.get("weeks") if isinstance(report, Mapping) else None
-    if not isinstance(weeks, list) or not all(isinstance(week, Mapping) for week in weeks):
-        raise ValidationError("not a cash flow report", code="bad_report")
-    rows: list[dict[str, Any]] = []
-    for week in weeks:
-        if "week_start" not in week or "net_cash_cents" not in week:
-            raise ValidationError("not a cash flow report", code="bad_report")
-        rows.append(dict(week))
-    return rows
+    return _report_rows(report, "weeks", "not a cash flow report", "week_start net_cash_cents")

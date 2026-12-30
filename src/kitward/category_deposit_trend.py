@@ -41,33 +41,21 @@ incidences; window counts are rental/payment rows.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
 from kitward.category_deposit_trend_cohort import aggregates as _aggregates
-from kitward.depot_deposit_trend import _SUM_KEYS, _blank_month, _decorate, _trend
+from kitward.category_trend_support import category_money_close as _category_money_close
+from kitward.category_trend_support import category_money_open as _category_money_open
+from kitward.depot_deposit_trend import _SUM_KEYS, _blank_month
 from kitward.scoped_trend_support import category_entry_head as _category_entry_head
-from kitward.scoped_trend_support import category_register as _category_register
-from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
-from kitward.scoped_trend_support import money_reasons as _money_reasons
 from kitward.scoped_trend_support import month_sums as _month_sums
-from kitward.scoped_trend_support import per_unit as _per_unit
-from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import require_known_code as _require_known_code
 from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
 from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_report as _scoped_report
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
-from kitward.scoped_trend_support import totals_head as _totals_head
-from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.store import Store
-from kitward.trend_support import percent as _percent
-from kitward.trend_support import require_filter as _require_filter
-
-Instant = datetime | str
+from kitward.trend_engine import DepositSpec, finish_movement
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "Instant",
@@ -76,48 +64,37 @@ __all__ = [
     "category_deposit_trend_rows",
 ]
 
+# The report definition: metric, scope, explicit attribution rule.
+SPEC = DepositSpec(
+    scope="category",
+    attribution="even_split_over_rental_lines_remainder_first_line",
+    shape="movement",
+)
+
 _fleet_months = _scoped_fleet_months_fn(
     _blank_month, _SUM_KEYS, "category", ("deposit_count", "refund_count")
 )
 
 
-def _reasons(entry: Mapping[str, Any]) -> list[str]:  # deterministic, fixed order
-    taken, refunded = int(entry["taken_cents"]), int(entry["refunded_cents"])
-    active = bool(entry["deposit_count"] or entry["refund_count"])
-    return _money_reasons(
-        entry,
-        ("custody_growing", "custody_shrinking", None, "no_deposits"),
-        (refunded > taken and refunded > 0, "refunds_exceed_taken"),
-        (taken > 0 and refunded * 2 > taken, "refund_heavy"),
-        (taken > 0 and not refunded, "zero_refunds"),
-        (bool(entry["retired_asset_deposit"]), "retired_asset_deposits"),
-        (not entry["registered_asset_count"], "empty_category"),
-        empty_check=(not active, "no_deposits"),
-        active=active,
-    )
-
-
-def category_deposit_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "depot_code", "limit")
+def category_deposit_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly deposit custody movement per category; read-only. Bad
     instants, reversed/empty or >10-year windows and unknown filters
     refused; ``limit`` caps the list only."""
-    _start, _end, checked_limit, wanted, start_text, end_text, segments = _report_window(
-        starts_at, ends_at, limit, category_code, field="category_code", moment_fn=_checked_moment
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    category_code, depot_code, limit = call.category_code, call.depot_code, call.limit
+    checked_limit, wanted, depot, start_text, end_text, segments, categories, data = (
+        _category_money_open(
+            store,
+            starts_at,
+            ends_at,
+            category_code,
+            depot_code,
+            limit,
+            _aggregates,
+            _checked_moment,
+        )
     )
-    depot = _require_filter(store, depot_code, field="depot")
-    categories = _category_register(store)
-    _require_known_code(
-        categories, wanted, message=f"category {wanted!r} does not exist", code="category_not_found"
-    )
-    data = _aggregates(store, start_text, end_text, segments, depot)
     monthly: dict[tuple[int, str], dict[str, Any]] = data["monthly"]
     entries: list[dict[str, Any]] = []
     for category in categories:
@@ -137,56 +114,9 @@ def category_deposit_trend_report(
             )
         )
     fleet_months = _fleet_months(entries, data, segments)
-    scope_taken = [int(fleet["taken_cents"]) for fleet in fleet_months]
-    total_taken = sum(scope_taken)
-    for entry in entries:
-        _decorate(entry["months"], scope_taken)
-        entry.update(_trend(entry["months"]))
-        taken, refunded = int(entry["taken_cents"]), int(entry["refunded_cents"])
-        net, rentals = int(entry["net_movement_cents"]), int(entry["rental_count"])
-        entry["share_of_scope_taken_percent"] = _percent(taken, total_taken)
-        entry["refund_rate_percent"] = _percent(refunded, taken)
-        entry["taken_per_rental_cents"] = _per_unit(taken, rentals)
-        entry["net_per_rental_cents"] = _per_unit(net, rentals)
-        deposits = int(entry["deposit_count"])
-        entry["refunds_per_deposit"] = _per_unit(int(entry["refund_count"]), deposits)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, None)
-    ranked = _rank_entries(
-        entries,
-        key=lambda e: (-int(e["taken_cents"]), -int(e["net_movement_cents"]), e["category_code"]),
-    )
-    outside, window = data["outside"], data["window"]
-    totals = dict(
-        **_totals_head(
-            "category",
-            entries,
-            segments,
-            "deposit_count",
-            "refund_count",
-            ranked=ranked,
-            top_key="taken_cents",
-        ),
-        **_totals_sums(
-            fleet_months, _SUM_KEYS, prefixes=("unattributed",), outside=outside, window=window
-        ),
-        window_rental_count=data["window_rental_count"],
-        window_deposit_rental_count=data["window_deposit_rental_count"],
-        window_refund_payment_count=data["window_refund_payment_count"],
-        ordinary_refund_count=data["ordinary_refund_count"],
-        ordinary_refund_cents=data["ordinary_refund_cents"],
-        direction_counts=_money_direction_counts(entries),
-    )
-    return _scoped_report(
-        ranked,
-        code_key="category_code",
-        wanted=wanted,
-        limit=checked_limit,
-        window=(start_text, end_text),
-        months=(segments, fleet_months),
-        totals=totals,
-        head=dict(category_code=wanted, depot_code=depot),
-        entries_key="categories",
+    ranked, totals = finish_movement(SPEC, entries, fleet_months, data, segments)
+    return _category_money_close(
+        ranked, wanted, checked_limit, start_text, end_text, segments, fleet_months, totals, depot
     )
 
 

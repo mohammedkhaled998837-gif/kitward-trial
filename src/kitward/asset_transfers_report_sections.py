@@ -14,11 +14,10 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.store import Store
 from kitward.timeparse import parse_instant
 from kitward.transfers import TRANSFER_STATUSES
-
-DAY_SECONDS = 86400
 
 # In-transit scheduled-age buckets, in report order. Bounds are whole
 # days of scheduled age: under_1_day is [0, 1), days_1_3 is [1, 3),

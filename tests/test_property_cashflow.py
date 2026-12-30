@@ -7,12 +7,12 @@ from __future__ import annotations
 import random
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -30,26 +30,24 @@ from conftest import (
     return_rental_cli,
     run_cli_json,
     seed_cli,
+    unchanged,
 )
+from conftest import stamp as _text
 from kitward.cash_flow import cash_flow, cash_flow_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 MON = datetime(2026, 2, 2, tzinfo=UTC)  # a Monday
 DAY = timedelta(days=1)
 WEEK = timedelta(days=7)
 SEC = timedelta(seconds=1)
 MARKER = "deposit refund"
 
-def _text(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def _percent(part: int, total: int) -> float | None:
     if total <= 0:
         return None
-    return float((Decimal(part * 100) / Decimal(total)).quantize(
-        Decimal("0.01"), ROUND_HALF_UP))
+    return float((Decimal(part * 100) / Decimal(total)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 
 class World:
     """Seeded payments/charges plus the exact data the model judges from."""
@@ -78,8 +76,7 @@ class World:
                 note: str = "", rental_of: str | None = None,
                 rental_less: bool = False) -> None:
         rid = None if rental_less else self.rentals[rental_of or code]
-        insert_payment(self.store, self.customers[code], rid, kind, amount,
-                       _text(at), note=note)
+        insert_payment(self.store, self.customers[code], rid, kind, amount, _text(at), note=note)
         self.payments.append({"customer": code, "kind": kind, "amount": amount,
                               "at": at, "note": note})
 
@@ -136,12 +133,10 @@ class World:
             cash_out = raw["refunds_out_cents"] + raw["deposit_refunds_out_cents"]
             billed_net = raw["billed_gross_cents"] - raw["billed_credits_cents"]
             return {"payments_in_cents": raw["payments_in_cents"],
-                    "deposits_in_cents": raw["deposits_in_cents"],
-                    "cash_in_cents": cash_in,
+                    "deposits_in_cents": raw["deposits_in_cents"], "cash_in_cents": cash_in,
                     "refunds_out_cents": raw["refunds_out_cents"],
                     "deposit_refunds_out_cents": raw["deposit_refunds_out_cents"],
-                    "cash_out_cents": cash_out,
-                    "net_cash_cents": cash_in - cash_out,
+                    "cash_out_cents": cash_out, "net_cash_cents": cash_in - cash_out,
                     "writeoff_cents": raw["writeoff_cents"],
                     "billed_gross_cents": raw["billed_gross_cents"],
                     "billed_credits_cents": raw["billed_credits_cents"],
@@ -184,16 +179,14 @@ def _seed(store: Store) -> World:
     world.payment("CUST-1", "payment", 30000, MON + 4 * DAY)
     world.payment("CUST-1", "refund", 2000, MON + WEEK + DAY, note="goodwill")
     world.payment("CUST-1", "writeoff", 3000, MON + WEEK + DAY)
-    world.payment("CUST-1", "refund", 50000, MON + WEEK + 3 * DAY,
-                  note="Deposit Refund returned")
+    world.payment("CUST-1", "refund", 50000, MON + WEEK + 3 * DAY, note="Deposit Refund returned")
     world.charge("CUST-1", 10000, MON + WEEK + 2 * DAY, "late")
     # Marker spellings: plural still matches the prefix, leading space does not,
     # and the marker on a payment/writeoff kind is ignored (kind wins).
     world.payment("cust-2", "refund", 7000, MON + 2 * WEEK, note="deposit refunds batch")
     world.payment("cust-2", "refund", 1100, MON + 2 * WEEK + DAY, note=" deposit refund")
     world.payment("cust-2", "payment", 2200, MON + 2 * WEEK + DAY, note="deposit refund")
-    world.payment("cust-2", "writeoff", 3300, MON + 2 * WEEK + 2 * DAY,
-                  note="DEPOSIT REFUND")
+    world.payment("cust-2", "writeoff", 3300, MON + 2 * WEEK + 2 * DAY, note="DEPOSIT REFUND")
     world.charge("cust-2", -9000, MON + 2 * WEEK + DAY, "damage")
     world.charge("cust-2", 1000, MON + 2 * WEEK + 2 * DAY)
     # Mismatched sides: payment recorded under cust-2 for CUST-1's rental, and a
@@ -210,36 +203,35 @@ def _seed(store: Store) -> World:
 
 def test_seeded_sweep_whole_report_model(store: Store) -> None:
     world = _seed(store)
-    before = audit_count(store)
-    rng = random.Random(20260202)
-    seen = {"positive": 0, "negative": 0, "zero_week": 0, "clipped": 0,
-            "collection_none": 0, "collection_over": 0, "custody": 0,
-            "writeoff": 0, "filtered": 0, "quiet_customer": 0}
-    for _ in range(160):
-        start = MON - 10 * DAY + timedelta(seconds=rng.randrange(0, 60 * 86400))
-        end = start + timedelta(seconds=rng.randrange(1, 45 * 86400))
-        customer = rng.choice([None, None, "CUST-1", "cust-2", "QUIET-1"])
-        report = cash_flow(store, start, end, customer_code=customer)
-        assert report == world.model(start, end, customer)
-        totals = report["totals"]
-        seen["positive"] += totals["positive_weeks"] > 0
-        seen["negative"] += totals["negative_weeks"] > 0
-        seen["zero_week"] += any(w["payment_count"] == 0 and w["charge_count"] == 0
-                                 for w in report["weeks"])
-        seen["clipped"] += report["weeks"][0]["starts_at"] != report["weeks"][0]["week_start"]
-        seen["collection_none"] += totals["collection_percent"] is None
-        seen["collection_over"] += (totals["collection_percent"] or 0) > 100
-        seen["custody"] += totals["custody_change_cents"] != 0
-        seen["writeoff"] += totals["writeoff_cents"] > 0
-        seen["filtered"] += customer is not None
-        seen["quiet_customer"] += customer == "QUIET-1"
-        # Weekly figures sum to totals; cumulative ends at total net.
-        for key in ("cash_in_cents", "cash_out_cents", "net_cash_cents",
-                    "billed_net_cents", "receivables_change_cents",
-                    "custody_change_cents", "payment_count", "charge_count"):
-            assert sum(w[key] for w in report["weeks"]) == totals[key]
-        assert report["weeks"][-1]["cumulative_net_cash_cents"] == totals["net_cash_cents"]
-    assert audit_count(store) == before  # reads write nothing
+    with unchanged(store, audit_count):  # reads write nothing
+        rng = random.Random(20260202)
+        seen = {"positive": 0, "negative": 0, "zero_week": 0, "clipped": 0,
+                "collection_none": 0, "collection_over": 0, "custody": 0,
+                "writeoff": 0, "filtered": 0, "quiet_customer": 0}
+        for _ in range(160):
+            start = MON - 10 * DAY + timedelta(seconds=rng.randrange(0, 60 * 86400))
+            end = start + timedelta(seconds=rng.randrange(1, 45 * 86400))
+            customer = rng.choice([None, None, "CUST-1", "cust-2", "QUIET-1"])
+            report = cash_flow(store, start, end, customer_code=customer)
+            assert report == world.model(start, end, customer)
+            totals = report["totals"]
+            seen["positive"] += totals["positive_weeks"] > 0
+            seen["negative"] += totals["negative_weeks"] > 0
+            seen["zero_week"] += any(w["payment_count"] == 0 and w["charge_count"] == 0
+                                     for w in report["weeks"])
+            seen["clipped"] += report["weeks"][0]["starts_at"] != report["weeks"][0]["week_start"]
+            seen["collection_none"] += totals["collection_percent"] is None
+            seen["collection_over"] += (totals["collection_percent"] or 0) > 100
+            seen["custody"] += totals["custody_change_cents"] != 0
+            seen["writeoff"] += totals["writeoff_cents"] > 0
+            seen["filtered"] += customer is not None
+            seen["quiet_customer"] += customer == "QUIET-1"
+            # Weekly figures sum to totals; cumulative ends at total net.
+            for key in ("cash_in_cents", "cash_out_cents", "net_cash_cents",
+                        "billed_net_cents", "receivables_change_cents",
+                        "custody_change_cents", "payment_count", "charge_count"):
+                assert sum(w[key] for w in report["weeks"]) == totals[key]
+            assert report["weeks"][-1]["cumulative_net_cash_cents"] == totals["net_cash_cents"]
     assert all(count >= 3 for count in seen.values()), seen
 
 def test_boundaries_clipping_and_collection(store: Store) -> None:
@@ -286,52 +278,46 @@ def test_boundaries_clipping_and_collection(store: Store) -> None:
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
     world = _seed(store)
-    before = audit_count(store)
-    naive = datetime(2026, 2, 4)
-    cases: list[tuple[Any, Any, Any, type[Exception], str]] = [
-        # start judged before end, end before window order, window before customer.
-        ("not-a-time", "also-bad", "NOPE", ValidationError, "bad_time"),
-        (MON, "not-a-time", "NOPE", ValidationError, "bad_time"),
-        (MON + WEEK, MON, "NOPE", ValidationError, "bad_window"),
-        (MON, MON, "NOPE", ValidationError, "bad_window"),
-        (MON, MON + WEEK, "NOPE", NotFoundError, "customer_not_found"),
-        (MON, MON + WEEK, "cust-1", NotFoundError, "customer_not_found"),  # case
-        (MON, MON + WEEK, "", ValidationError, "blank"),
-        (MON, MON + WEEK, "   ", ValidationError, "blank"),
-        (MON, MON + WEEK, None.__class__, ValidationError, "blank"),
-        (MON, MON + WEEK, "bad code!", ValidationError, "bad_code"),
-        (MON, MON + WEEK, "x" * 65, ValidationError, "too_long"),
-        (MON, MON + WEEK, "x" * 5000, ValidationError, "too_long"),
-    ]
-    for starts, ends, customer, error, code in cases:
-        with raises_code(error, code) as caught:
-            cash_flow(store, starts, ends, customer_code=customer)
-        assert len(str(caught.value)) < 300
-    bad_instants: list[Any] = [
-        naive, datetime(2026, 2, 4, tzinfo=OffsetlessTz()),
-        datetime(2026, 2, 4, tzinfo=BrokenTz()),
-        datetime(2026, 2, 4, tzinfo=WideTz()),
-        datetime(2026, 2, 4, microsecond=500000, tzinfo=UTC),
-        "2026-02-04T00:00:00.500Z", "2026-02-04T00:00:00.000Z",
-        "2026-02-04T00:00:00,500Z", "2026-02-04T00:00:00,000Z",
-        "2026-02-04", "2026-02-04T00:00:00", "", "x" * 5000, None,
-        date(2026, 2, 4), 20260204, b"2026-02-04T00:00:00Z",
-    ]
-    for bad in bad_instants:
-        for starts, ends in ((bad, MON + WEEK), (MON, bad)):
-            with raises_code(ValidationError, "bad_time") as caught:
-                cash_flow(store, starts, ends)
-            assert len(str(caught.value)) < 300
-    # Week cap: exactly 520 Mondays admitted, one second more refused; an
-    # unknown customer is judged before the cap.
-    report = cash_flow(store, MON, MON + 520 * WEEK)
-    assert report["totals"]["week_count"] == 520
-    assert report == world.model(MON, MON + 520 * WEEK)
-    with raises_code(ValidationError, "bad_window"):
-        cash_flow(store, MON, MON + 520 * WEEK + SEC)
-    with raises_code(NotFoundError, "customer_not_found"):
-        cash_flow(store, MON, MON + 600 * WEEK, customer_code="NOPE")
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        naive = datetime(2026, 2, 4)
+        cases: list[tuple[Any, Any, Any, type[Exception], str]] = [
+            # start judged before end, end before window order, window before customer.
+            ("not-a-time", "also-bad", "NOPE", ValidationError, "bad_time"),
+            (MON, "not-a-time", "NOPE", ValidationError, "bad_time"),
+            (MON + WEEK, MON, "NOPE", ValidationError, "bad_window"),
+            (MON, MON, "NOPE", ValidationError, "bad_window"),
+            (MON, MON + WEEK, "NOPE", NotFoundError, "customer_not_found"),
+            (MON, MON + WEEK, "cust-1", NotFoundError, "customer_not_found"),  # case
+            (MON, MON + WEEK, "", ValidationError, "blank"),
+            (MON, MON + WEEK, "   ", ValidationError, "blank"),
+            (MON, MON + WEEK, None.__class__, ValidationError, "blank"),
+            (MON, MON + WEEK, "bad code!", ValidationError, "bad_code"),
+            (MON, MON + WEEK, "x" * 65, ValidationError, "too_long"),
+            (MON, MON + WEEK, "x" * 5000, ValidationError, "too_long"),
+        ]
+        for starts, ends, customer, error, code in cases:
+            with raises_code(error, code, short=True):
+                cash_flow(store, starts, ends, customer_code=customer)
+        bad_instants: list[Any] = [naive, datetime(2026, 2, 4, tzinfo=OffsetlessTz()),
+            datetime(2026, 2, 4, tzinfo=BrokenTz()), datetime(2026, 2, 4, tzinfo=WideTz()),
+            datetime(2026, 2, 4, microsecond=500000, tzinfo=UTC),
+            "2026-02-04T00:00:00.500Z", "2026-02-04T00:00:00.000Z",
+            "2026-02-04T00:00:00,500Z", "2026-02-04T00:00:00,000Z",
+            "2026-02-04", "2026-02-04T00:00:00", "", "x" * 5000, None,
+            date(2026, 2, 4), 20260204, b"2026-02-04T00:00:00Z",]
+        for bad in bad_instants:
+            for starts, ends in ((bad, MON + WEEK), (MON, bad)):
+                with raises_code(ValidationError, "bad_time", short=True):
+                    cash_flow(store, starts, ends)
+        # Week cap: exactly 520 Mondays admitted, one second more refused; an
+        # unknown customer is judged before the cap.
+        report = cash_flow(store, MON, MON + 520 * WEEK)
+        assert report["totals"]["week_count"] == 520
+        assert report == world.model(MON, MON + 520 * WEEK)
+        with raises_code(ValidationError, "bad_window"):
+            cash_flow(store, MON, MON + 520 * WEEK + SEC)
+        with raises_code(NotFoundError, "customer_not_found"):
+            cash_flow(store, MON, MON + 600 * WEEK, customer_code="NOPE")
 
 def test_rows_foreign_empty_and_current_register(store: Store) -> None:
     world = _seed(store)
@@ -340,8 +326,7 @@ def test_rows_foreign_empty_and_current_register(store: Store) -> None:
     assert rows == report["weeks"]
     assert [row["week_start"] for row in rows] == [w["week_start"] for w in report["weeks"]]
     for foreign in ({"weeks": "nope"}, {"totals": {}}, {}, None, [],
-                    {"weeks": [{"net_cash_cents": 1}]},
-                    {"weeks": [{"week_start": "x"}]},
+                    {"weeks": [{"net_cash_cents": 1}]}, {"weeks": [{"week_start": "x"}]},
                     {"weeks": ["nope"]}, {"weeks": [None]}):
         with raises_code(ValidationError, "bad_report"):
             cash_flow_rows(foreign)  # type: ignore[arg-type]
@@ -358,8 +343,7 @@ def test_rows_foreign_empty_and_current_register(store: Store) -> None:
     padded = cash_flow(store, MON, MON + 7 * WEEK, customer_code=" CUST-1 ")
     assert padded["weeks"] == report["weeks"] and padded["totals"] == report["totals"]
     # Recode: history follows the customer id, old code stops answering.
-    store.connection.execute(
-        "UPDATE customers SET code = 'CUST-9' WHERE code = 'CUST-1'")
+    store.connection.execute("UPDATE customers SET code = 'CUST-9' WHERE code = 'CUST-1'")
     world.customers["CUST-9"] = world.customers.pop("CUST-1")
     for row in (*world.payments, *world.charges):
         if row["customer"] == "CUST-1":
@@ -384,8 +368,7 @@ def test_spellings_reproduce_report(store: Store) -> None:
         assert cash_flow(store, starts, ends) == expected
 
 def test_cli_cash_flow_exact_and_refusals(
-        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+        db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys)
     _, rental = hire_cli(db, capsys, "CUST-1", "2026-02-02T09:00:00Z",
                          "2026-02-04T09:00:00Z", "DRILL-1", deposit="100.00")
@@ -400,11 +383,9 @@ def test_cli_cash_flow_exact_and_refusals(
     rows = report_cli(db, capsys, "cash-flow-rows", *window, "--customer", "CUST-1")
     assert rows == cash_flow_rows(cash_flow(
         store, "2026-02-02T00:00:00Z", "2026-02-23T00:00:00Z", customer_code="CUST-1"))
-    code, doc = run_cli_json(db, capsys, "report", "cash-flow", *window,
-                             "--customer", "NOPE")
+    code, doc = run_cli_json(db, capsys, "report", "cash-flow", *window, "--customer", "NOPE")
     assert code == 1 and doc["error"] == "customer_not_found"
-    code, doc = run_cli_json(db, capsys, "report", "cash-flow",
-                             "--from", "2026-02-23T00:00:00Z",
+    code, doc = run_cli_json(db, capsys, "report", "cash-flow", "--from", "2026-02-23T00:00:00Z",
                              "--to", "2026-02-02T00:00:00Z")
     assert code == 2 and doc["error"] == "bad_window"
     with pytest.raises(SystemExit) as caught:

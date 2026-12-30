@@ -15,10 +15,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
-
-SECONDS_PER_DAY = 86_400
 
 
 @dataclass

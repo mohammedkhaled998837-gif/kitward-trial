@@ -12,6 +12,7 @@ from typing import Any
 
 from kitward.scoped_trend_support import aggregate_setup, finish_seen_counts, scoped_blank_month_fn
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 SUM_KEYS = (
     "charged_cents",
@@ -58,9 +59,11 @@ def add(month: dict[str, Any], kind: str, amount: int) -> None:
 
 
 def aggregates(
-    store: Store, start_text: str, end_text: str, segments: list[dict[str, Any]]
+    store: Store,
+    cohort: _CohortWindow,
 ) -> dict[str, Any]:
     """Opening balances, monthly movements, excluded custody, window totals."""
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, _window_rentals = aggregate_setup(segments)
     opening: dict[int, int] = {}
     rentals_seen: dict[tuple[int, str], set[int]] = {}
@@ -120,11 +123,7 @@ def aggregates(
             continue
         rental_id = row["rental_id"]
         record(
-            int(row["customer_id"]),
-            None if rental_id is None else int(rental_id),
-            kind,
-            amount,
-            at,
+            int(row["customer_id"]), None if rental_id is None else int(rental_id), kind, amount, at
         )
     finish_seen_counts(monthly, {"rental_count": rentals_seen})
     return dict(

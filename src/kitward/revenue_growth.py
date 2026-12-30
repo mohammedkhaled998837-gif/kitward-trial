@@ -22,37 +22,20 @@ stated only where the prior figure is positive -- new revenue is
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
 from kitward.errors import ValidationError
 from kitward.ledger import CHARGE_KINDS
-from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
+from kitward.trend_support import growth_band as _band
 from kitward.trend_support import moment as _moment
 from kitward.trend_support import rounded as _rounded
-
-Instant = datetime | str
-
-
-def _band(current: int, prior: int) -> str:
-    if prior <= 0:
-        return "new" if current > 0 else "dormant"
-    if current <= 0:
-        return "lost"
-    growth = Fraction(current - prior, prior)
-    if growth >= Fraction(1, 2):
-        return "surging"
-    if growth >= Fraction(1, 10):
-        return "growing"
-    if growth > Fraction(-1, 10):
-        return "steady"
-    if growth > Fraction(-1, 2):
-        return "shrinking"
-    return "collapsing"
 
 
 def _period(gross: int, credits: int, charges: int, days: Fraction) -> dict[str, Any]:
@@ -69,24 +52,20 @@ def _period(gross: int, credits: int, charges: int, days: Fraction) -> dict[str,
     }
 
 
-def revenue_growth_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def revenue_growth_report(call: TrendCall) -> dict[str, Any]:
     """Fleet revenue growth for the window against the prior window.
 
     Read-only. ``limit`` caps the ranked charge-kind list only;
     totals, the monthly series and the decomposition cover every
     charge in both windows.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start = _moment(starts_at, field="starts_at")
     end = _moment(ends_at, field="ends_at")
     if end <= start or end - start > timedelta(days=_MAX_WINDOW_DAYS):
         raise ValidationError("window must be positive and within ten years", code="bad_window")
-    cap = _checked_limit(limit)
+    cap = _checked_limit(call.limit)
     prior_start = start - (end - start)
     days = Fraction(int((end - start).total_seconds()), 86400)
 

@@ -41,18 +41,14 @@ from datetime import datetime
 from typing import Any
 
 from kitward.asset_cancellation_trend import _LOST, DIRECTIONS, _total, _trend
-from kitward.category_demand_trend import (
-    _checked_limit,
-    _percent,
-)
+from kitward.category_demand_trend import _checked_limit, _percent
 from kitward.kit_cancellation_trend_cohort import blank_month as _blank_month
 from kitward.kit_cancellation_trend_cohort import cohort as _cohort
 from kitward.kit_cancellation_trend_entry import kit_entries as _kit_entries
 from kitward.scoped_trend_support import checked_kit_components as _checked_kit_components
 from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
 from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import month_ints as _month_ints
 from kitward.scoped_trend_support import rank_entries as _rank_entries
@@ -60,8 +56,8 @@ from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.validation import require_code
 
 Instant = datetime | str
@@ -74,15 +70,11 @@ __all__ = [
 ]
 
 
-def kit_cancellation_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    kit_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("kit_code", "limit")
+def kit_cancellation_trend_report(call: TrendCall) -> dict[str, Any]:
     """Cancellation trend per kit; read-only, zero-filled, ranked by lost."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    kit_code, limit = call.kit_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
     cap = _checked_limit(limit)
     wanted = require_code(kit_code, field="kit_code") if kit_code is not None else None
@@ -91,17 +83,19 @@ def kit_cancellation_trend_report(
         store, starts, ends, month_index, components, kits_of_asset
     )
     fleet_months = _cohort_fleet_months(
-        _blank_month, tallies.values(), segments, union_keys=("customers",)
+        _blank_month,
+        tallies.values(),
+        [{"year": year, "month": month, "seconds": seconds} for year, month, seconds in segments],
+        union_keys=("customers",),
     )
     fleet_trend = _trend(fleet_months, labels)
     entries = _kit_entries(kits, components, tallies, labels, int(fleet_trend["lost"]))
     entries = _rank_entries(
         entries, lambda entry: (-int(entry["lost"]), -int(entry["bookings"]), entry["kit_code"])
     )
-    fastest, worst = _finish_exact(
-        entries, slope_key="_exact_slope", rate_key="_exact_rate", event_key="lost"
+    fastest, worst, direction_counts = _finish_exact_counts(
+        entries, DIRECTIONS, slope_key="_exact_slope", rate_key="_exact_rate", event_key="lost"
     )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
     shown, _truncated = _select_entries(entries, code_key="kit_code", wanted=wanted, limit=cap)
     return {
         "starts_at": format_instant(starts),

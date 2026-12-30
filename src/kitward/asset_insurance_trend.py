@@ -33,7 +33,6 @@ plus out-of-scope equals every policy touching the window.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
@@ -45,15 +44,14 @@ from kitward.asset_insurance_trend_reading import rates as _rates
 from kitward.asset_insurance_trend_reading import reasons as _reasons
 from kitward.asset_insurance_trend_reading import segment_seconds as _segment_seconds
 from kitward.asset_insurance_trend_reading import trend as _trend
-from kitward.store import Store
 from kitward.trend_support import MONEY_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import asset_scaffold_fn as _scaffold_fn
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
 from kitward.trend_support import finish_money_asset_report as _finish_money
 from kitward.trend_support import percent as _percent
-
-Instant = datetime | str
 
 __all__ = [
     "_DIRECTIONS",
@@ -80,18 +78,13 @@ _scaffold = _scaffold_fn(
     datetime_code_aggregates=True)  # fmt: skip
 
 
-def asset_insurance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_insurance_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly insurance trend per asset; read-only. Bad instants,
     reversed/empty or >10-year windows and unknown filters
     refused; ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     scope, data, entries, fleet_months = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit
     )

@@ -26,12 +26,11 @@ import json
 import sqlite3
 from datetime import date, datetime, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.customers import get_customer
-from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
+from kitward.errors import EnvironmentError_, NotFoundError, StateError
 from kitward.store import Store, utc_now
-from kitward.timeparse import UTC, aware_instant, parse_date
+from kitward.timeparse import UTC, aware_instant, parse_date, zone_or_refuse
 from kitward.validation import (
     optional_text,
     refuse_nameless_name,
@@ -79,13 +78,12 @@ def _zone(store: Store, timezone: str | None) -> tuple[tzinfo, str]:
         name = str(row["timezone"]).strip() if row is not None else "UTC"
     if name == "UTC":
         return UTC, "UTC"
-    try:
-        return ZoneInfo(name), name
-    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
-        raise ValidationError(
-            f"timezone {name!r} is not a known IANA timezone, for example Africa/Cairo",
-            code="bad_timezone",
-        ) from exc
+    return (
+        zone_or_refuse(
+            name, "timezone {name!r} is not a known IANA timezone, for example Africa/Cairo"
+        ),
+        name,
+    )
 
 
 def _moment(at: datetime | str | None) -> datetime:
@@ -255,9 +253,7 @@ def check_pickup(
     if person is None:
         return result
     result.update(
-        pickup_name=person["name"],
-        id_kind=person["id_kind"],
-        id_expires_on=person["id_expires_on"],
+        pickup_name=person["name"], id_kind=person["id_kind"], id_expires_on=person["id_expires_on"]
     )
     if checked_on > date.fromisoformat(str(person["id_expires_on"])):
         result["reason"] = "id_expired"

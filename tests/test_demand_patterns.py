@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from conftest import (
+    UTC,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_reservation,
     raises_code,
+    unchanged,
 )
 from kitward.demand_patterns import demand_pattern_report, demand_pattern_rows
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY = 86400
 START = "2026-01-01T00:00:00Z"
 END = "2026-02-01T00:00:00Z"
@@ -26,10 +30,8 @@ END = "2026-02-01T00:00:00Z"
 
 def seed_world(store: Store) -> None:
     """Four January starts; draft/cancelled/outside starts excluded."""
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     insert_category(store, "EMPTY")
     cust1 = insert_customer(store, "CUST-1")
     cust2 = insert_customer(store, "CUST-2")
@@ -302,10 +304,10 @@ def test_empty_store_and_rows(store: Store) -> None:
     assert len(rows) == 39
     assert rows[0]["dimension"] == "hour"
     assert rows[0]["bucket"] == 0
-    with raises_code(ValidationError, "bad_report"):
-        demand_pattern_rows({"hours": []})
-    with raises_code(ValidationError, "bad_report"):
-        demand_pattern_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: demand_pattern_rows({"hours": []})),
+        ("bad_report", lambda: demand_pattern_rows({})),
+    )
 
 
 def test_rows_flatten_seeded(store: Store) -> None:
@@ -324,25 +326,25 @@ def test_rows_flatten_seeded(store: Store) -> None:
 
 def test_read_only(store: Store) -> None:
     seed_world(store)
-    before = audit_count(store)
-    demand_pattern_report(store, START, END)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        demand_pattern_report(store, START, END)
 
 
 def test_validation_matrix(store: Store) -> None:
     seed_world(store)
-    with raises_code(ValidationError, "bad_window"):
-        demand_pattern_report(store, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        demand_pattern_report(store, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        demand_pattern_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        demand_pattern_report(store, datetime(2026, 1, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        demand_pattern_report(store, datetime(2026, 1, 1, microsecond=1, tzinfo=UTC), END)
-    with raises_code(ValidationError, "bad_window"):
-        demand_pattern_report(store, START, "2037-01-01T00:00:00Z")
+    assert_validation_refusals(
+        ("bad_window", lambda: demand_pattern_report(store, END, START)),
+        ("bad_window", lambda: demand_pattern_report(store, START, START)),
+        ("bad_time", lambda: demand_pattern_report(store, "2026-01-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: demand_pattern_report(store, datetime(2026, 1, 1), END)),
+        (
+            "bad_time",
+            lambda: demand_pattern_report(
+                store, datetime(2026, 1, 1, microsecond=1, tzinfo=UTC), END
+            ),
+        ),
+        ("bad_window", lambda: demand_pattern_report(store, START, "2037-01-01T00:00:00Z")),
+    )
     with raises_code(NotFoundError, "category_not_found"):
         demand_pattern_report(store, START, END, category_code="NOPE")
     with raises_code(NotFoundError, "depot_not_found"):

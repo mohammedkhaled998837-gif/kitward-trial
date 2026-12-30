@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
+    assert_direction_counts,
+    assert_month_fields,
+    assert_rows_sum,
+    assert_trend_validation,
+    hire_span,
     insert_asset,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
     insert_payment,
-    insert_returned_rental,
     raises_code,
 )
 from kitward import customer_profit_trend
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
 # Replacement 365000 over the default ten 365-day years wears exactly
 # 100 cents per hire day, so ten-day hires cost 1000 cents each.
 MONTHS = ("2026-01", "2026-02", "2026-03", "2026-04")
@@ -37,14 +41,13 @@ def _hire(
     charge_cents: int,
 ) -> None:
     """One ten-day returned hire billed inside its month."""
-    insert_returned_rental(
+    hire_span(
         store,
         rental_id,
         customer_id,
         [asset_id],
-        checked_out_at=f"2026-{month:02d}-01T00:00:00Z",
-        due_at=f"2026-{month:02d}-11T00:00:00Z",
-        deposit_held_cents=0,
+        f"2026-{month:02d}-01T00:00:00Z",
+        f"2026-{month:02d}-11T00:00:00Z",
     )
     insert_charge(store, rental_id, "rental", charge_cents, f"2026-{month:02d}-05T09:00:00Z")
 
@@ -111,20 +114,14 @@ def test_profit_months_direction_and_ranking_exact(world: Store) -> None:
     rows = _by_code(report)
 
     alpha = rows["ALPHA"]
-    assert [month["net_revenue_cents"] for month in alpha["months"]] == [
-        10000, 20000, 30000, 40000]  # fmt: skip
+    assert_month_fields(alpha["months"], net_revenue_cents=[10000, 20000, 30000, 40000])
     assert [month["depreciation_cents"] for month in alpha["months"]] == [1000] * 4
     assert [month["writeoff_cents"] for month in alpha["months"]] == [1000, 0, 0, 0]
-    assert [month["profit_cents"] for month in alpha["months"]] == [
-        8000, 19000, 29000, 39000]  # fmt: skip
-    assert [month["cumulative_profit_cents"] for month in alpha["months"]] == [
-        8000, 27000, 56000, 95000]  # fmt: skip
-    assert [month["change_cents"] for month in alpha["months"]] == [
-        None, 11000, 10000, 10000]  # fmt: skip
-    assert [month["change_percent"] for month in alpha["months"]] == [
-        None, 137.5, 52.63, 34.48]  # fmt: skip
-    assert [month["share_of_fleet_profit_percent"] for month in alpha["months"]] == [
-        12.12, 28.36, 46.03, 54.93]  # fmt: skip
+    assert_month_fields(alpha["months"], profit_cents=[8000, 19000, 29000, 39000])
+    assert_month_fields(alpha["months"], cumulative_profit_cents=[8000, 27000, 56000, 95000])
+    assert_month_fields(alpha["months"], change_cents=[None, 11000, 10000, 10000])
+    assert_month_fields(alpha["months"], change_percent=[None, 137.5, 52.63, 34.48])
+    assert_month_fields(alpha["months"], share_of_fleet_profit_percent=[12.12, 28.36, 46.03, 54.93])
     february = alpha["months"][1]
     assert february["gross_revenue_cents"] == 25000
     assert february["credits_cents"] == 5000
@@ -156,8 +153,7 @@ def test_profit_months_direction_and_ranking_exact(world: Store) -> None:
     assert alpha["share_of_fleet_profit_percent"] == 35.58
 
     beta = rows["BETA"]
-    assert [month["profit_cents"] for month in beta["months"]] == [
-        39000, 29000, 19000, 9000]  # fmt: skip
+    assert_month_fields(beta["months"], profit_cents=[39000, 29000, 19000, 9000])
     assert beta["profit_cents"] == 96000
     assert beta["direction"] == "declining"
     assert beta["slope_cents_per_month"] == -10000.0
@@ -196,12 +192,9 @@ def test_profit_months_direction_and_ranking_exact(world: Store) -> None:
 
 def test_fleet_months_and_totals_reconcile(world: Store) -> None:
     report = customer_profit_trend.customer_profit_trend_report(world, START, END)
-    assert [month["profit_cents"] for month in report["months"]] == [
-        66000, 67000, 63000, 71000]  # fmt: skip
-    assert [month["net_revenue_cents"] for month in report["months"]] == [
-        70000, 70000, 75000, 75000]  # fmt: skip
-    assert [month["margin_percent"] for month in report["months"]] == [
-        94.29, 95.71, 84.0, 94.67]  # fmt: skip
+    assert_month_fields(report["months"], profit_cents=[66000, 67000, 63000, 71000])
+    assert_month_fields(report["months"], net_revenue_cents=[70000, 70000, 75000, 75000])
+    assert_month_fields(report["months"], margin_percent=[94.29, 95.71, 84.0, 94.67])
     totals = report["totals"]
     assert totals["gross_revenue_cents"] == 295000
     assert totals["credits_cents"] == 5000
@@ -218,8 +211,7 @@ def test_fleet_months_and_totals_reconcile(world: Store) -> None:
     assert totals["rental_count"] == 14
     assert totals["provisional_rental_count"] == 1
     assert totals["charge_count"] == 16
-    assert totals["direction_counts"] == {
-        "improving": 1, "stable": 1, "declining": 1, "insufficient_data": 3}  # fmt: skip
+    assert_direction_counts(totals, improving=1, stable=1, declining=1, insufficient_data=3)
     # Customer months, fleet months and totals are the same cents.
     assert (
         sum(month["profit_cents"] for row in report["customers"] for month in row["months"])
@@ -247,7 +239,7 @@ def test_limit_filter_single_and_rows(world: Store) -> None:
     report = customer_profit_trend.customer_profit_trend_report(world, START, END)
     rows = customer_profit_trend.customer_profit_trend_rows(report)
     assert len(rows) == 24
-    assert sum(row["profit_cents"] for row in rows) == 267000
+    assert_rows_sum(rows, "profit_cents", 267000)
     assert rows[0]["customer_code"] == "BETA"
     assert rows[0]["month"] == "2026-01"
     with raises_code(ValidationError, "bad_report"):
@@ -271,9 +263,7 @@ def test_partial_months_and_offset_equivalence(world: Store) -> None:
 
     offset = timezone(timedelta(hours=2))
     shifted = customer_profit_trend.customer_profit_trend_report(
-        world,
-        datetime(2026, 1, 1, 2, tzinfo=offset),
-        datetime(2026, 5, 1, 2, tzinfo=offset),
+        world, datetime(2026, 1, 1, 2, tzinfo=offset), datetime(2026, 5, 1, 2, tzinfo=offset)
     )
     assert shifted["totals"]["profit_cents"] == 267000
     assert shifted["starts_at"] == "2026-01-01T00:00:00Z"
@@ -290,37 +280,16 @@ def test_read_only_and_empty_store(store: Store) -> None:
     assert [month["profit_cents"] for month in report["months"]] == [0, 0, 0, 0]
 
 
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-    def dst(self, dt: datetime | None) -> timedelta | None:
-        return None
-
-
 def test_validation_matrix(world: Store) -> None:
     report = customer_profit_trend.customer_profit_trend_report
-    with raises_code(ValidationError, "bad_time"):
-        report(world, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        report(world, datetime(2026, 1, 1), END)
-    with raises_code(ValidationError, "bad_time"):
-        report(world, datetime(2026, 1, 1, tzinfo=_Offsetless()), END)
-    with raises_code(ValidationError, "bad_window"):
-        report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        report(world, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        report(world, START, START + timedelta(days=3661))
-    for bad_life in (0, 101, True):
-        with raises_code(ValidationError, "bad_int"):
-            report(world, START, END, life_years=bad_life)  # type: ignore[arg-type]
+    assert_trend_validation(
+        report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+        option=("life_years", (0, 101, True)),
+    )
     with raises_code(ValidationError, "bad_int"):
         report(world, START, END, life_years=10**5000)
-    for bad_limit in (0, 1001, True):
-        with raises_code(ValidationError, "bad_int"):
-            report(world, START, END, limit=bad_limit)  # type: ignore[arg-type]
-    with raises_code(ValidationError, "bad_int"):
-        report(world, START, END, limit=10**5000)
     with raises_code(NotFoundError, "customer_not_found"):
         report(world, START, END, customer_code="NOPE")

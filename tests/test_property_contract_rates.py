@@ -16,9 +16,9 @@ import pytest
 
 # fmt: off
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, cli_ok, insert_asset,
-                      insert_category, insert_customer, insert_depot, raises_code, run_cli_json,
-                      seed_cli)
+                      raises_code, run_cli_json, seed_cli, stamp_utc as stamp)
 # fmt: on
+from conftest import rate_world
 from kitward import contract_rates as cr
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -36,19 +36,9 @@ PRICE = [code for code, spec in ASSETS.items() if spec[3] in ("available", "main
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    depot = insert_depot(store, "NORTH")
-    cats = {c: insert_category(store, c) for c in ("POWER", "TOOL", "EMPTYCAT")}
-    for code, blocked in CUST.items():
-        insert_customer(store, code, blocked=blocked)
-    for code, (category, rate, deposit, status) in ASSETS.items():
-        insert_asset(store, code, depot, cats[category], daily_rate_cents=rate,
-                     deposit_cents=deposit, status=status)
-    store.connection.commit()
-    return store
+    return rate_world(store, CUST, ASSETS)
 def day(days: float = 0, hours: float = 0, seconds: float = 0) -> datetime:
     return BASE + timedelta(days=days, hours=hours, seconds=seconds)
-def stamp(value: datetime) -> str:
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def ent(audit_id: int, customer: str, category: str, starts: datetime, ends: datetime,
         *, percent: int | None = None, daily: int | None = None, reference: str = "",
         note: str = "", actor: str = "tester") -> dict[str, Any]:
@@ -235,8 +225,7 @@ def test_list_and_expiring_model(world: Store) -> None:
     for index, as_of in enumerate(instants):
         cust, cat = filters[index % len(filters)]
         got = cr.list_contracts(world, customer_code=cust, category_code=cat, as_of=as_of)
-        assert {**got, "contracts": cleaned(got["contracts"])} == listed(
-            models, as_of, cust, cat)
+        assert {**got, "contracts": cleaned(got["contracts"])} == listed(models, as_of, cust, cat)
         if index % 3:
             continue
         for within in (0, 7, 30, 365):
@@ -266,9 +255,8 @@ def test_list_and_expiring_model(world: Store) -> None:
     with raises_code(ValidationError, "bad_time"):  # as_of judged before within_days
         cr.expiring_contracts(world, within_days=-1, as_of=datetime(2026, 1, 1))
     for bad in (-1, 3651, True, 1.5, "30", 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:
+        with raises_code(ValidationError, "bad_int", short=True):
             cr.expiring_contracts(world, within_days=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     edge = datetime(9999, 12, 31, tzinfo=UTC)  # horizon past the last instant refuses
     with raises_code(ValidationError, "bad_time"):
         cr.expiring_contracts(world, within_days=1, as_of=edge)
@@ -315,9 +303,8 @@ def test_validation_precedence_and_boundaries(world: Store) -> None:
                             ({"percent": None, "daily": 10**5000}, "bad_money"),
                             ({"customer": "x" * 5000}, "too_long"),
                             ({"reference": "x" * 5000}, "too_long")):
-        with raises_code(ValidationError, code) as caught:
+        with raises_code(ValidationError, code, short=True) as caught:
             rec(world, {**base, **overrides})
-        assert len(str(caught.value)) < 300
     assert audit_count(world) == 1
     starts, ends = day(31), day(33)
     cases: list[tuple[tuple[Any, ...], type[Exception], str]] = [

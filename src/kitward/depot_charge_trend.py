@@ -34,41 +34,27 @@ from typing import Any
 
 from kitward.asset_charge_trend import (
     _blank_month,
-    _checked_moment,
     _decorate,
     _trend,
 )
-from kitward.asset_revenue_trend import (
-    _percent,
-    _require_filter,
-)
-from kitward.depot_charge_trend_cohort import KINDS as _KINDS
-from kitward.depot_charge_trend_cohort import SUM_KEYS as _SUM_KEYS
+from kitward.depot_booking_trend_entry import registered_entry as _registered_entry
 from kitward.depot_charge_trend_cohort import aggregates as _aggregates
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
-from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
+from kitward.depot_trend_report import decorate_money_entries as _decorate_money_entries
+from kitward.depot_trend_report import depot_trend_report_fn
+from kitward.ledger_rows import CHARGE_KINDS as _KINDS
+from kitward.scoped_trend_support import CHARGE_TREND_SUM_KEYS as _SUM_KEYS
+from kitward.scoped_trend_support import charge_entry_fields as _charge_entry_fields
 from kitward.scoped_trend_support import kind_fields as _kind_fields
 from kitward.scoped_trend_support import kind_totals as _kind_totals
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
 from kitward.scoped_trend_support import money_reasons as _money_reasons
 from kitward.scoped_trend_support import month_sums as _month_sums
-from kitward.scoped_trend_support import per_unit as _per_unit
 from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import require_known_code as _require_known_code
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 Instant = datetime | str
-
-
-_fleet_months = _scoped_fleet_months_fn(_blank_month, _SUM_KEYS, "depot", ("charge_count",))
 
 
 def _reasons(entry: Mapping[str, Any]) -> list[str]:
@@ -85,98 +71,74 @@ def _reasons(entry: Mapping[str, Any]) -> list[str]:
     )
 
 
-def depot_charge_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
+def _entry(
+    depot: Any, depot_id: Any, months: list[dict[str, Any]], data: dict[str, Any], _extra: Any
 ) -> dict[str, Any]:
-    """Monthly charge-composition trend per depot; read-only. Bad
-    instants, reversed/empty or >10-year windows and unknown filters
-    refused; ``limit`` caps the list only."""
-    win = _report_window(
-        starts_at, ends_at, limit, depot_code, field="depot_code", moment_fn=_checked_moment
+    depot_kinds = data["kinds"].get(depot_id, dict.fromkeys(_KINDS, 0))
+    depot_counts = data["kind_counts"].get(depot_id, dict.fromkeys(_KINDS, 0))
+    return dict(
+        **_registered_entry(depot, months, data, depot_id, "charged_asset_count"),
+        **_month_sums(months, _SUM_KEYS),
+        **_kind_fields(depot_kinds, _KINDS[1:], "cents"),
+        **_kind_fields(depot_counts, _KINDS, "charge_count"),
     )
-    _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
-    category = _require_filter(store, category_code, field="category")
-    depots = _depot_register(store, "asset_count")
-    _require_known_code(
-        depots, wanted, message=f"depot {wanted!r} does not exist", code="depot_not_found"
-    )
-    data = _aggregates(store, start_text, end_text, segments, category)
-    entries: list[dict[str, Any]] = []
-    for depot, depot_id, months in _entity_month_rows(
-        depots, data, segments, _blank_month, ("asset_count",)
-    ):
-        depot_kinds = data["kinds"].get(depot_id, dict.fromkeys(_KINDS, 0))
-        depot_counts = data["kind_counts"].get(depot_id, dict.fromkeys(_KINDS, 0))
-        entries.append(
-            dict(
-                **_depot_entry_head(depot),
-                registered_asset_count=int(depot["asset_count"]),
-                months=months,
-                rental_count=len(data["depot_rentals"].get(depot_id, set())),
-                charged_asset_count=len(data["depot_assets"].get(depot_id, set())),
-                **_month_sums(months, _SUM_KEYS),
-                **_kind_fields(depot_kinds, _KINDS[1:], "cents"),
-                **_kind_fields(depot_counts, _KINDS, "charge_count"),
-            )
-        )
 
-    # Distinct rentals charged in scope, not line incidences.
-    fleet_months = _fleet_months(entries, data, segments)
-    scope_extras = [int(fleet["extras_cents"]) for fleet in fleet_months]
-    total_extras = sum(scope_extras)
-    for entry in entries:
-        _decorate(entry["months"], scope_extras)
-        entry.update(_trend(entry["months"]))
-        gross, net = int(entry["gross_charges_cents"]), int(entry["net_charges_cents"])
-        extras = int(entry["extras_cents"])
-        entry["share_of_scope_extras_percent"] = _percent(extras, total_extras)
-        entry["credit_rate_percent"] = _percent(int(entry["credits_cents"]), gross)
-        entry["extras_share_of_net_percent"] = _percent(extras, net)
-        entry["rental_share_of_net_percent"] = _percent(int(entry["rental_cents"]), net)
-        rentals, charges = int(entry["rental_count"]), int(entry["charge_count"])
-        entry["net_per_rental_cents"] = _per_unit(net, rentals)
-        entry["extras_per_rental_cents"] = _per_unit(extras, rentals)
-        entry["net_per_charge_cents"] = _per_unit(net, charges)
-        entry["charges_per_rental"] = _per_unit(charges, rentals)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, None)
+
+def _finish(
+    entries: list[dict[str, Any]],
+    fleet_months: list[dict[str, Any]],
+    data: dict[str, Any],
+    segments: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def entry_fields(entry: dict[str, Any], total_extras: int) -> None:
+        _charge_entry_fields(entry, total_extras, share_key="share_of_scope_extras_percent")
+
+    _decorate_money_entries(
+        entries,
+        fleet_months,
+        scope_key="extras_cents",
+        decorate=_decorate,
+        trend=_trend,
+        entry_fields=entry_fields,
+        reasons=_reasons,
+    )
     ranked = _rank_entries(
         entries,
         key=lambda e: (-int(e["extras_cents"]), -int(e["net_charges_cents"]), e["depot_code"]),
     )
-    direction_counts = _money_direction_counts(entries)
-    outside, window = data["outside"], data["window"]
     totals = dict(
         **_totals_head(
             "depot", entries, segments, "charge_count", ranked=ranked, top_key="charge_count"
         ),
         **_totals_sums(
-            fleet_months, _SUM_KEYS, prefixes=("unattributed",), outside=outside, window=window
+            fleet_months,
+            _SUM_KEYS,
+            prefixes=("unattributed",),
+            outside=data["outside"],
+            window=data["window"],
         ),
         **_kind_totals(entries, _KINDS[1:], "cents"),
         **_kind_totals(entries, _KINDS, "charge_count"),
         window_rental_count=data["window_rental_count"],
-        direction_counts=direction_counts,
+        direction_counts=_money_direction_counts(entries),
     )
-    return _trend_report(
-        ranked,
-        "depot",
-        win,
-        fleet_months,
-        totals,
-        head=dict(depot_code=wanted, category_code=category),
-    )
+    return ranked, totals
 
 
-depot_charge_trend = _scoped_single_fn(depot_charge_trend_report, "depot", "depot_code")
-
-
-depot_charge_trend_rows = _scoped_money_rows_fn(
-    "depot", "extras_cents", "depot_charge_trend_report"
+depot_charge_trend_report, depot_charge_trend, depot_charge_trend_rows = depot_trend_report_fn(
+    name="depot_charge_trend_report",
+    doc="Monthly charge-composition trend per depot; read-only. Bad "
+    "instants, reversed/empty or >10-year windows and unknown filters "
+    "refused; ``limit`` caps the list only.",
+    blank_month=_blank_month,
+    sum_keys=_SUM_KEYS,
+    count_keys=("charge_count",),
+    load=lambda store, win, category: (
+        _aggregates(store, _CohortWindow(win[4], win[5], win[6]), category),
+        None,
+    ),
+    entry=_entry,
+    finish=_finish,
+    rows_key="extras_cents",
+    defaults=("asset_count",),
 )

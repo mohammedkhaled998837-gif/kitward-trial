@@ -67,12 +67,7 @@ from kitward.kit_pricing_support import side as _side
 from kitward.store import Store
 from kitward.validation import require_code
 
-__all__ = [
-    "MAX_COMPARE_KITS",
-    "compare_kit_bundles",
-    "kit_price_preview",
-    "kit_price_rows",
-]
+__all__ = ["MAX_COMPARE_KITS", "compare_kit_bundles", "kit_price_preview", "kit_price_rows"]
 
 # One comparison previews at most this many kits; comparing more is a
 # catalogue report, not a bundle decision.
@@ -209,8 +204,7 @@ def compare_kit_bundles(
         raise ValidationError("kit_codes must be a list of codes, not one code", code="bad_code")
     if len(kit_codes) > MAX_COMPARE_KITS:
         raise ValidationError(
-            f"a comparison holds at most {MAX_COMPARE_KITS} kits",
-            code="too_many_kits",
+            f"a comparison holds at most {MAX_COMPARE_KITS} kits", code="too_many_kits"
         )
     cleaned = [require_code(code, field="kit code") for code in kit_codes]
     starts_text, ends_text = selection.checked_window(starts_at, ends_at)

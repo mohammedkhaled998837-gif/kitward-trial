@@ -209,11 +209,7 @@ def retention_report(store: Store, cutoff: Instant) -> dict[str, Any]:
 
 
 def purge_notifications(
-    store: Store,
-    actor: str,
-    before: Instant,
-    *,
-    now: datetime | None = None,
+    store: Store, actor: str, before: Instant, *, now: datetime | None = None
 ) -> dict[str, Any]:
     """Delete read notifications created and read before ``before``.
 

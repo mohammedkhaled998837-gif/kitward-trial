@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.errors import NotFoundError
-from kitward.reports import Instant, _instant_text, _window, customer_balances
+from kitward.reports import Instant, _instant_text, _window
 from kitward.store import Store
 from kitward.validation import require_code
 
@@ -34,77 +34,181 @@ def _aging_bucket(age_seconds: int) -> str:
 
 
 def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
-    """Positive customer balances aged by the due date of each rental.
+    """Positive customer balances aged by the due date of each charge.
 
-    Bucket rule: age is whole 24-hour days from a rental's ``due_at`` to
-    ``as_of``. Not yet a full day past due (including rentals not due yet)
-    is ``current``; then 1-30, 31-60, 61-90 and over 90 days. Exactly 30
-    days past due is still ``days_1_30``; 31 days moves to ``days_31_60``.
-
-    Payments are not always tied to a rental, so a customer's positive
-    balance (as in :func:`customer_balances`, deposits excluded) is aged
-    by allocating it to rentals oldest-due-first: each rental can carry
-    at most its charges less settlements recorded against that rental,
-    and unallocated settlements therefore clear the oldest debt first.
-    Balance beyond every rental's net (for example an unallocated refund)
-    has no due date and is aged ``current``. Customers who owe nothing
-    are omitted. Bucket amounts always sum to the customer's balance.
+    Only movements recorded at or before ``as_of`` count, so the report
+    agrees with a statement closing at ``as_of``: a correction recorded
+    in April never rewrites the March reading. Each positive charge
+    ages from the later of its rental's ``due_at`` and its own date, so
+    correcting an old debt upward does not age the increase with the
+    unchanged part, and the unchanged part keeps its first date.
+    Negative charges and settlements recorded against a rental reduce
+    that rental's oldest buckets first; a correction larger than its
+    rental, like an unallocated settlement, leaves the oldest debt
+    standing and clears the newest first, so the buckets still sum to
+    the statement balance. An ordinary refund with no
+    charge behind it has no due date and is aged ``current``. Bucket
+    rule: whole 24-hour days past the aging date; under one day is
+    ``current``, then 1-30, 31-60, 61-90 and over 90 days. Customers
+    who owe nothing at ``as_of`` are omitted, and bucket amounts always
+    sum to the customer's balance at ``as_of``.
     """
     as_of_moment, as_of_text = _instant_text(as_of, field="as_of")
-    balances = {
-        row["customer_code"]: row for row in customer_balances(store, only_outstanding=True)
-    }
-    rental_rows = store.fetch_all(
+    charge_rows = store.fetch_all(
         """
-        SELECT cu.code AS customer_code, rt.due_at AS due_at,
-               COALESCE(SUM(c.amount_cents), 0) AS charges_cents,
-               COALESCE((
-                   SELECT SUM(CASE
-                                  WHEN p.kind = 'refund'
-                                       AND lower(p.note) LIKE 'deposit refund%'
-                                  THEN 0
-                                  WHEN p.kind = 'refund' THEN -p.amount_cents
-                                  WHEN p.kind IN ('payment', 'writeoff')
-                                  THEN p.amount_cents
-                                  ELSE 0 END)
-                   FROM payments p WHERE p.rental_id = rt.id
-               ), 0) AS settled_cents
-        FROM rentals rt
+        SELECT cu.code AS customer_code, cu.name AS name, rt.id AS rental_id,
+               rt.due_at AS due_at, c.amount_cents AS amount_cents,
+               c.created_at AS at
+        FROM charges c
+        JOIN rentals rt ON rt.id = c.rental_id
         JOIN reservations r ON r.id = rt.reservation_id
         JOIN customers cu ON cu.id = r.customer_id
-        LEFT JOIN charges c ON c.rental_id = rt.id
-        GROUP BY cu.code, rt.id, rt.due_at
-        ORDER BY cu.code, rt.due_at, rt.id
-        """
+        WHERE c.created_at <= ?
+        ORDER BY cu.code, c.created_at, c.id
+        """,
+        (as_of_text,),
     )
+    sale_rows = store.fetch_all(
+        """
+        SELECT cu.code AS customer_code, cu.name AS name,
+               s.total_cents AS amount_cents, s.created_at AS at
+        FROM consumable_sales s
+        JOIN customers cu ON cu.id = s.customer_id
+        WHERE s.settlement = 'account' AND s.charge_id IS NULL
+          AND s.created_at <= ?
+        ORDER BY cu.code, s.created_at, s.id
+        """,
+        (as_of_text,),
+    )
+    payment_rows = store.fetch_all(
+        """
+        SELECT cu.code AS customer_code, cu.name AS name, p.rental_id AS rental_id,
+               p.kind AS kind, p.note AS note, p.amount_cents AS amount_cents,
+               p.created_at AS at, rt.due_at AS due_at
+        FROM payments p
+        JOIN customers cu ON cu.id = p.customer_id
+        LEFT JOIN rentals rt ON rt.id = p.rental_id
+        WHERE p.created_at <= ?
+        ORDER BY cu.code, p.created_at, p.id
+        """,
+        (as_of_text,),
+    )
+    # Per customer: list of [bucket, rental_id or None, due_at or None, cents]
+    # kept oldest-aging-date first so reductions clear the oldest debt.
+    entries: dict[str, list[list[Any]]] = {}
+    names: dict[str, str] = {}
+
+    def bucket_for(aging_moment: Any) -> str:
+        age = int((as_of_moment - aging_moment).total_seconds())
+        return _aging_bucket(age)
+
+    def reduce(code: str, rental_id: Any, amount: int, newest_first: bool = False) -> int:
+        """Take ``amount`` off entries; return what is left.
+
+        A reduction tied to a rental clears that rental's oldest debt.
+        An unallocated settlement leaves the oldest debt standing and
+        clears the newest first, as the allocation always has.
+        """
+        ordered = list(reversed(entries.get(code, []))) if newest_first else entries.get(code, [])
+        for entry in ordered:
+            if amount <= 0:
+                break
+            if rental_id is not None and entry[1] != rental_id:
+                continue
+            taken = min(int(entry[3]), amount)
+            entry[3] = int(entry[3]) - taken
+            amount -= taken
+        return amount
+
+    # Positive charges first, corrections after: a correction dated
+    # before the charge it corrects still counts against it, exactly
+    # as the statement counts both.
+    for row in charge_rows:
+        code = str(row["customer_code"])
+        names[code] = str(row["name"])
+        amount = int(row["amount_cents"])
+        if amount < 0:
+            continue
+        due_moment, _ = _instant_text(row["due_at"], field="due_at")
+        charge_moment, _ = _instant_text(row["at"], field="created_at")
+        aging_moment = max(due_moment, charge_moment)
+        entries.setdefault(code, []).append(
+            [
+                bucket_for(aging_moment),
+                int(row["rental_id"]),
+                str(row["due_at"]),
+                amount,
+                aging_moment,
+            ]
+        )
+    for row in sale_rows:
+        code = str(row["customer_code"])
+        names[code] = str(row["name"])
+        sale_moment, _ = _instant_text(row["at"], field="created_at")
+        entries.setdefault(code, []).append(
+            [bucket_for(sale_moment), None, None, int(row["amount_cents"]), sale_moment]
+        )
+    for code in entries:
+        entries[code].sort(key=lambda entry: entry[4])
+    for row in charge_rows:
+        amount = int(row["amount_cents"])
+        if amount >= 0:
+            continue
+        code = str(row["customer_code"])
+        leftover = reduce(code, int(row["rental_id"]), -amount)
+        if leftover:
+            # Overcorrection is customer credit: clear the newest
+            # debt first, as an unallocated settlement does, rather
+            # than dropping the excess and overstating the balance.
+            reduce(code, None, leftover, newest_first=True)
+    for row in payment_rows:
+        code = str(row["customer_code"])
+        names.setdefault(code, str(row["name"]))
+        kind = str(row["kind"])
+        note = str(row["note"] or "")
+        if kind == "refund" and note.lower().startswith("deposit refund"):
+            continue  # custody money, never settlement
+        amount = int(row["amount_cents"])
+        rental_id = int(row["rental_id"]) if row["rental_id"] is not None else None
+        if kind in ("payment", "writeoff"):
+            if rental_id is None:
+                reduce(code, None, amount, newest_first=True)
+            else:
+                leftover = reduce(code, rental_id, amount)
+                if leftover:
+                    reduce(code, None, leftover, newest_first=True)
+        elif kind == "refund":
+            # A refund tied to a rental reopens that debt on its own
+            # date; only an unallocated refund has no due date.
+            refund_moment, _ = _instant_text(row["at"], field="created_at")
+            if rental_id is not None and row["due_at"] is not None:
+                due_moment, _ = _instant_text(row["due_at"], field="due_at")
+                aging_moment = max(due_moment, refund_moment)
+                entries.setdefault(code, []).append(
+                    [bucket_for(aging_moment), rental_id, str(row["due_at"]), amount, aging_moment]
+                )
+            else:
+                entries.setdefault(code, []).append(["current", None, None, amount, as_of_moment])
     customers: list[dict[str, Any]] = []
     totals = {bucket: 0 for bucket in _AGING_BUCKETS}
-    for code in sorted(balances):
-        balance = int(balances[code]["balance_cents"])
+    for code in sorted(entries):
         buckets = {bucket: 0 for bucket in _AGING_BUCKETS}
-        remaining = balance
         oldest_due: str | None = None
-        for row in rental_rows:
-            if row["customer_code"] != code or remaining <= 0:
+        for bucket, _rental_id, due_at, cents, _moment in entries[code]:
+            if int(cents) <= 0:
                 continue
-            capacity = int(row["charges_cents"]) - int(row["settled_cents"])
-            if capacity <= 0:
-                continue
-            allocated = min(capacity, remaining)
-            due_moment, _ = _instant_text(row["due_at"], field="due_at")
-            age = int((as_of_moment - due_moment).total_seconds())
-            buckets[_aging_bucket(age)] += allocated
-            remaining -= allocated
-            if oldest_due is None:
-                oldest_due = row["due_at"]
-        if remaining > 0:
-            buckets["current"] += remaining
+            buckets[str(bucket)] += int(cents)
+            if due_at is not None and (oldest_due is None or str(due_at) < oldest_due):
+                oldest_due = str(due_at)
+        balance = sum(buckets.values())
+        if balance <= 0:
+            continue
         for bucket in _AGING_BUCKETS:
             totals[bucket] += buckets[bucket]
         customers.append(
             {
                 "customer_code": code,
-                "name": balances[code]["name"],
+                "name": names[code],
                 "balance_cents": balance,
                 "oldest_due_at": oldest_due,
                 **{f"{bucket}_cents": buckets[bucket] for bucket in _AGING_BUCKETS},

@@ -15,8 +15,8 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.depot_staffing_demand import Demand
-from kitward.depot_staffing_demand import ceil as _ceil
 from kitward.depot_staffing_demand import peak as _peak
+from kitward.trend_support import ceil_fraction as _ceil
 from kitward.trend_support import rounded as _two_decimals
 
 __all__ = ["row"]

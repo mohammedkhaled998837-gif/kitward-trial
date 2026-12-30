@@ -10,6 +10,7 @@ from kitward.rentals import LATE_GRACE
 from kitward.scoped_trend_support import depot_bucket
 from kitward.store import Store
 from kitward.timeparse import format_instant, late_days, parse_instant
+from kitward.trend_support import grouped_rows
 
 
 def blank() -> dict[str, Any]:
@@ -18,10 +19,7 @@ def blank() -> dict[str, Any]:
 
 def grouped(rows: list[Any]) -> dict[int, list[Any]]:
     """Rental lines grouped per rental, first line first."""
-    grouped_rows: dict[int, list[Any]] = {}
-    for row in rows:
-        grouped_rows.setdefault(int(row["rental_id"]), []).append(row)
-    return grouped_rows
+    return grouped_rows(rows, "rental_id")
 
 
 def cohort(
@@ -107,8 +105,7 @@ def still_out(store: Store, ends: datetime, category: str | None) -> dict[str, d
             continue
         depot = str(first["depot_code"]) if first["depot_code"] else "unattributed"
         entry = per_depot.setdefault(
-            depot,
-            {"still_out_overdue": 0, "still_out_billable": 0, "still_out_max_days": 0},
+            depot, {"still_out_overdue": 0, "still_out_billable": 0, "still_out_max_days": 0}
         )
         days = late_days(parse_instant(str(first["due_at"])), ends, grace=LATE_GRACE)
         entry["still_out_overdue"] += 1

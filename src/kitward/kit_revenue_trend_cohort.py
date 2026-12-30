@@ -10,11 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from kitward.kit_profitability_entries import split as split
 from kitward.kit_revenue_trend_reading import MonthAccumulator
 from kitward.scoped_trend_support import kit_register as _kit_register
 from kitward.store import Store
 from kitward.timeparse import parse_instant
+from kitward.trend_support import split_share as split
 
 
 @dataclass(frozen=True)
@@ -28,11 +28,7 @@ class CohortData:
 
 
 def load(
-    store: Store,
-    start_text: str,
-    end_text: str,
-    kit_code: str | None,
-    month_names: list[str],
+    store: Store, start_text: str, end_text: str, kit_code: str | None, month_names: list[str]
 ) -> CohortData:
     """Load the kit cohort and accumulate the window's charges."""
     kits, kit_ids = _kit_register(store, kit_code)

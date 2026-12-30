@@ -2,40 +2,32 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import pytest
 
-from conftest import insert_category, insert_depot, raises_code
+from conftest import (
+    UTC,
+    assert_validation_refusals,
+    asset_row,
+    audit_count,
+    insert_depot,
+    order_row,
+    raises_code,
+    unchanged,
+)
+from conftest import asset_entry as entry
 from kitward import asset_downtime
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 START = "2026-03-01T00:00:00Z"
 END = "2026-03-11T00:00:00Z"  # ten days: 864,000 seconds
 
 
-def make_asset(
-    store: Store,
-    code: str,
-    *,
-    created_at: str = "2026-01-01T00:00:00Z",
-    depot_code: str = "NORTH",
-    status: str = "available",
-) -> int:
-    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
-    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
-    category = store.fetch_one("SELECT id FROM categories WHERE code = 'POWER'")
-    category_id = int(category["id"]) if category else insert_category(store, "POWER")
-    cursor = store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, 900000, ?, ?)",
-        (code, f"Asset {code}", category_id, depot_id, status, created_at),
-    )
-    return int(cursor.lastrowid)
+make_asset = partial(asset_row, replacement_cents=900000, created_at="2026-01-01T00:00:00Z")
 
 
 def make_order(
@@ -47,12 +39,7 @@ def make_order(
     kind: str = "repair",
     status: str = "done",
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (asset_id, kind, starts_at, ends_at, status, starts_at),
-    )
-    return int(cursor.lastrowid)
+    return order_row(store, asset_id, kind, starts_at, ends_at, status, created_at=starts_at)
 
 
 def make_transfer(
@@ -67,10 +54,6 @@ def make_transfer(
         "ends_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (asset_id, north_id, south_id, starts_at, ends_at, status, starts_at),
     )
-
-
-def entry(report: dict[str, Any], code: str) -> dict[str, Any]:
-    return next(asset for asset in report["assets"] if asset["asset_code"] == code)
 
 
 def cause(entry_row: dict[str, Any], name: str) -> dict[str, Any]:
@@ -93,20 +76,8 @@ def seed_world(store: Store) -> None:
         status="in_progress",
     )
     # Scheduled and cancelled orders are not downtime.
-    make_order(
-        store,
-        gen,
-        "2026-03-08T00:00:00Z",
-        "2026-03-09T00:00:00Z",
-        status="scheduled",
-    )
-    make_order(
-        store,
-        gen,
-        "2026-03-09T00:00:00Z",
-        "2026-03-10T00:00:00Z",
-        status="cancelled",
-    )
+    make_order(store, gen, "2026-03-08T00:00:00Z", "2026-03-09T00:00:00Z", status="scheduled")
+    make_order(store, gen, "2026-03-09T00:00:00Z", "2026-03-10T00:00:00Z", status="cancelled")
     # Received transfer Mar 6 12:00 - Mar 7 12:00 overlaps the
     # service by 43,200s; that overlap is attributed to maintenance.
     make_transfer(store, gen, "2026-03-06T12:00:00Z", "2026-03-07T12:00:00Z")
@@ -136,11 +107,7 @@ def test_downtime_by_cause_exact(store: Store) -> None:
     seed_world(store)
     report = asset_downtime.downtime_report(store, START, END)
     assert report["window_seconds"] == 864000
-    assert [asset["asset_code"] for asset in report["assets"]] == [
-        "GEN-1",
-        "DRILL-1",
-        "SAW-1",
-    ]
+    assert [asset["asset_code"] for asset in report["assets"]] == ["GEN-1", "DRILL-1", "SAW-1"]
 
     gen = entry(report, "GEN-1")
     assert gen["partial_window"] is False
@@ -293,10 +260,10 @@ def test_rows_flat_and_foreign_refused(store: Store) -> None:
         "event_count": 4,
         "overlap_seconds": 43200,
     }
-    with raises_code(ValidationError, "bad_report"):
-        asset_downtime.downtime_rows({"assets": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        asset_downtime.downtime_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: asset_downtime.downtime_rows({"assets": "nope"})),
+        ("bad_report", lambda: asset_downtime.downtime_rows({})),
+    )
 
 
 def test_empty_store_and_read_only(store: Store) -> None:
@@ -307,12 +274,9 @@ def test_empty_store_and_read_only(store: Store) -> None:
     assert report["totals"]["availability_percent"] is None
     assert report["totals"]["causes"][0]["share_of_downtime_percent"] is None
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    asset_downtime.downtime_report(store, START, END)
-    asset_downtime.asset_downtime(store, "GEN-1", START, END)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None and after is not None
-    assert before["n"] == after["n"]
+    with unchanged(store, audit_count):
+        asset_downtime.downtime_report(store, START, END)
+        asset_downtime.asset_downtime(store, "GEN-1", START, END)
 
 
 @pytest.mark.parametrize(

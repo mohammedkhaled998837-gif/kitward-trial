@@ -32,8 +32,7 @@ def checked_pricing(
     """Exactly one pricing kind, validated; returns kind, percent, fixed."""
     if (percent is None) == (daily_rate_cents is None):
         raise ValidationError(
-            "a contract needs exactly one of percent or daily_rate_cents",
-            code="bad_contract",
+            "a contract needs exactly one of percent or daily_rate_cents", code="bad_contract"
         )
     if percent is not None:
         return "percent", require_int(percent, field="percent", minimum=1, maximum=90), None

@@ -49,21 +49,20 @@ hire would invent attribution the ledger does not carry.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
 from kitward.asset_condition_cohort import load as _load
-from kitward.asset_condition_scoring import present as _present
 from kitward.asset_condition_scoring import score_at as _score_at
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
+from kitward.asset_report_support import two_decimals as _present
 from kitward.markers import stored_moment as _checked_instant
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
 from kitward.validation import require_int
-
-Instant = datetime | str
 
 DEFAULT_WINDOW_DAYS = 365
 DEFAULT_COMPARE_DAYS = 90
@@ -102,10 +101,7 @@ def condition_report(
     window_days = require_int(window_days, field="window_days", minimum=1, maximum=MAX_DAYS)
     compare_days = require_int(compare_days, field="compare_days", minimum=1, maximum=MAX_DAYS)
     deterioration_threshold = require_int(
-        deterioration_threshold,
-        field="deterioration_threshold",
-        minimum=1,
-        maximum=100,
+        deterioration_threshold, field="deterioration_threshold", minimum=1, maximum=100
     )
     cohort = _load(store, moment)
     assets = cohort.assets

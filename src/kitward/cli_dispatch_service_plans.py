@@ -8,13 +8,11 @@ import surface. No business rules live here.
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from kitward import service_plans
 from kitward.cli_dispatch_report_support import Command, dispatch_commands
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.store import Store
-
-Result = tuple[Any, int]
 
 _PLANS: dict[str, Command] = {
     "create": (
@@ -30,11 +28,7 @@ _PLANS: dict[str, Command] = {
     "show": (service_plans.get_plan, "@id"),
     "deactivate": (service_plans.deactivate_plan, "* @id"),
     "due": (service_plans.due_plans, "as_of", lambda due: bool(due)),
-    "*": (
-        service_plans.generate_due_orders,
-        "* as_of",
-        "skipped",
-    ),
+    "*": (service_plans.generate_due_orders, "* as_of", "skipped"),
 }
 
 

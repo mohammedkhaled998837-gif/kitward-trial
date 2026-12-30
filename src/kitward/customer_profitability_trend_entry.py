@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kitward.customer_profitability_trend_cohort import KINDS as _KINDS
+from kitward.asset_report_support import CHARGE_KINDS as _KINDS
 from kitward.customer_profitability_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.customer_profitability_trend_cohort import blank_month as _blank_month
 from kitward.customer_profitability_trend_reading import change_percent as _change_percent

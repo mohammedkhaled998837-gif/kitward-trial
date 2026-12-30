@@ -47,7 +47,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.customer_segments_support import customer_entry as _customer_entry
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
+from kitward.customer_segments_support import registered_customer_code as _registered_customer_code
 from kitward.customer_value_matrix_entry import cell_summary as _cell_summary
 from kitward.customer_value_matrix_entry import customer_rows as _rows
 from kitward.customer_value_matrix_history import history as _history
@@ -56,24 +58,14 @@ from kitward.customer_value_matrix_support import YEAR as _YEAR
 from kitward.customer_value_matrix_support import Instant
 from kitward.customer_value_matrix_support import checked_limit as _checked_limit
 from kitward.customer_value_matrix_support import evaluation_instant as _evaluation_instant
-from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.validation import require_code
 
-__all__ = [
-    "Instant",
-    "customer_value_cell",
-    "value_matrix_report",
-    "value_matrix_rows",
-]
+__all__ = ["Instant", "customer_value_cell", "value_matrix_report", "value_matrix_rows"]
 
 
 def value_matrix_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, limit: int | None = None
 ) -> dict[str, Any]:
     """Read-only customer value matrix at ``as_of``.
 
@@ -89,10 +81,7 @@ def value_matrix_report(
     moment = _evaluation_instant(as_of)
     as_of_text = format_instant(moment)
     history = _history(
-        store,
-        as_of_text,
-        format_instant(moment - _YEAR),
-        format_instant(moment - 2 * _YEAR),
+        store, as_of_text, format_instant(moment - _YEAR), format_instant(moment - 2 * _YEAR)
     )
     excluded = store.fetch_one(
         "SELECT COUNT(*) AS n FROM customers WHERE created_at > ?", (as_of_text,)
@@ -104,10 +93,7 @@ def value_matrix_report(
     by_cell = {str(cell["cell"]): cell for cell in cells}
     return {
         "as_of": as_of_text,
-        "recent_window": {
-            "starts_after": format_instant(moment - _YEAR),
-            "ends_at": as_of_text,
-        },
+        "recent_window": {"starts_after": format_instant(moment - _YEAR), "ends_at": as_of_text},
         "prior_window": {
             "starts_after": format_instant(moment - 2 * _YEAR),
             "ends_at": format_instant(moment - _YEAR),
@@ -142,10 +128,7 @@ def value_matrix_report(
 
 
 def customer_value_cell(
-    store: Store,
-    customer_code: str,
-    *,
-    as_of: Instant | None = None,
+    store: Store, customer_code: str, *, as_of: Instant | None = None
 ) -> dict[str, Any]:
     """One customer's matrix placement, keeping its rated rank.
 
@@ -153,18 +136,15 @@ def customer_value_cell(
     after ``as_of`` is ``bad_time``, because that day's matrix cannot
     place someone who did not exist yet.
     """
-    code = require_code(customer_code, field="customer code")
     moment = _evaluation_instant(as_of)
-    known = store.fetch_one("SELECT created_at FROM customers WHERE code = ?", (code,))
-    if known is None:
-        raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
-    if str(known["created_at"]) > format_instant(moment):
-        raise ValidationError(f"customer {code!r} was registered after as_of", code="bad_time")
+    code = _registered_customer_code(
+        store,
+        customer_code,
+        moment,
+        after_message="customer {code!r} was registered after as_of",
+    )
     report = value_matrix_report(store, as_of=moment)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {"as_of": report["as_of"], **row}
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    return _customer_entry(report, code, "as_of")
 
 
 value_matrix_rows = _customer_rows_fn(

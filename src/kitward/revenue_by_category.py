@@ -64,6 +64,7 @@ from kitward.revenue_by_category_support import moment as _moment
 from kitward.revenue_by_category_support import months as _months
 from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import bucket_in
 from kitward.validation import require_code
 
 __all__ = ["Instant", "category_revenue", "revenue_breakdown", "revenue_rows"]
@@ -102,10 +103,7 @@ def revenue_breakdown(store: Store, starts_at: Instant, ends_at: Instant) -> dic
     depot_codes = [row["code"] for row in depots]
 
     def bucket(table: dict[Any, _Bucket], key: Any) -> _Bucket:
-        found = table.get(key)
-        if found is None:
-            found = table[key] = _Bucket()
-        return found
+        return bucket_in(table, key, _Bucket)
 
     window_total = totals.total_cents
     category_names = {row["code"]: row["name"] for row in categories}

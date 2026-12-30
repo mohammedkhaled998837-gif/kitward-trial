@@ -7,9 +7,15 @@ from typing import Any
 
 import pytest
 
-from conftest import insert_customer, raises_code
+from conftest import (
+    assert_validation_refusals,
+    audit_row,
+    insert_customer,
+    raises_code,
+    reservation_row,
+)
 from kitward import booking_lead_time
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
 
 START = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -26,20 +32,20 @@ def _reservation(
     status: str,
     quoted_cents: int,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (customer_id, starts_at, ends_at, status, quoted_cents, created_at),
+    return reservation_row(
+        store,
+        customer_id,
+        [],
+        created_at=created_at,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        status=status,
+        quoted_cents=quoted_cents,
     )
-    return int(cursor.lastrowid or 0)
 
 
 def _audit(store: Store, action: str, reservation_id: int, detail: str, created_at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES ('tester', ?, 'reservation', ?, ?, ?)",
-        (action, reservation_id, detail, created_at),
-    )
+    audit_row(store, action, "reservation", reservation_id, detail, created_at)
 
 
 @pytest.fixture()
@@ -85,13 +91,7 @@ def world(store: Store) -> Store:
         "customer ALPHA, 1 asset(s)",
         "2026-02-02T10:00:00Z",
     )
-    _audit(
-        store,
-        "reservation.cancelled",
-        cancelled,
-        "was confirmed",
-        "2026-02-02T21:00:00Z",
-    )
+    _audit(store, "reservation.cancelled", cancelled, "was confirmed", "2026-02-02T21:00:00Z")
     # Zero lead, same day, cancelled an hour after the start.
     walk_in = _reservation(
         store,
@@ -430,10 +430,10 @@ def test_rows_flatten(world: Store) -> None:
         "days_30_plus",
     ]
     assert rows[1]["cancellation_rate_percent"] == 50.0
-    with raises_code(ValidationError, "bad_report"):
-        booking_lead_time.lead_time_rows({"buckets": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        booking_lead_time.lead_time_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: booking_lead_time.lead_time_rows({"buckets": "nope"})),
+        ("bad_report", lambda: booking_lead_time.lead_time_rows({})),
+    )
 
 
 def test_empty_store(store: Store) -> None:
@@ -452,17 +452,20 @@ def test_empty_store(store: Store) -> None:
 
 
 def test_validation(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        booking_lead_time.booking_lead_time(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        booking_lead_time.booking_lead_time(world, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        booking_lead_time.booking_lead_time(world, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        booking_lead_time.booking_lead_time(world, datetime(2026, 2, 1), END)
-    with raises_code(ValidationError, "bad_int"):
-        booking_lead_time.booking_lead_time(world, START, END, limit=0)
-    with raises_code(ValidationError, "bad_int"):
-        booking_lead_time.booking_lead_time(world, START, END, limit=True)
-    with raises_code(ValidationError, "bad_code"):
-        booking_lead_time.booking_lead_time(world, START, END, customer_code="not a code")
+    assert_validation_refusals(
+        ("bad_window", lambda: booking_lead_time.booking_lead_time(world, END, START)),
+        ("bad_window", lambda: booking_lead_time.booking_lead_time(world, START, START)),
+        (
+            "bad_time",
+            lambda: booking_lead_time.booking_lead_time(world, "2026-02-01T00:00:00.500Z", END),
+        ),
+        ("bad_time", lambda: booking_lead_time.booking_lead_time(world, datetime(2026, 2, 1), END)),
+        ("bad_int", lambda: booking_lead_time.booking_lead_time(world, START, END, limit=0)),
+        ("bad_int", lambda: booking_lead_time.booking_lead_time(world, START, END, limit=True)),
+        (
+            "bad_code",
+            lambda: booking_lead_time.booking_lead_time(
+                world, START, END, customer_code="not a code"
+            ),
+        ),
+    )

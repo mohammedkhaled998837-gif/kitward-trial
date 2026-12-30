@@ -47,11 +47,11 @@ from kitward.partial_returns import returned_asset_ids
 from kitward.pricing import GRACE, PricingRule, priced_segment_cents
 from kitward.store import Store
 from kitward.timeparse import billable_days, format_instant, parse_instant
+from kitward.validation import MAX_ID as _MAX_STORED_INT
 from kitward.validation import require_actor, require_int
 
 # SQLite integers are signed 64-bit; anything larger cannot be bound as
 # a query parameter, so refuse it typed instead of crashing.
-_MAX_STORED_INT = 2**63 - 1
 
 
 def _checked_id(rental_id: int) -> int:
@@ -104,8 +104,7 @@ def _extension_context(
     ]
     if not lines:
         raise StateError(
-            f"rental {rental_id} has no lines still out; it cannot be extended",
-            code="not_out",
+            f"rental {rental_id} has no lines still out; it cannot be extended", code="not_out"
         )
     return rental, due_at, lines
 
@@ -168,9 +167,7 @@ def _priced(
         or rule.weekend_days is not None
     )
     original_days = billable_days(
-        starts_at,
-        parse_instant(str(reservation["ends_at"]), field="ends_at"),
-        grace=GRACE,
+        starts_at, parse_instant(str(reservation["ends_at"]), field="ends_at"), grace=GRACE
     )
     long_earned = (
         rule.long_rental_threshold_days is not None

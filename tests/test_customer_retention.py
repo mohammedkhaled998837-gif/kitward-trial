@@ -2,57 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import (
+    assert_offset_report_read_only,
+    assert_validation_refusals,
+    insert_customer,
+    raises_code,
+)
+from conftest import customer_rental_row as _rental
 from kitward.customer_retention import cohort_retention, retention_report, retention_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-07-01T09:00:00Z"
-
-
-def _rental(
-    store: Store,
-    customer_id: int,
-    checked_out_at: str,
-    returned_at: str | None,
-    charge_cents: int,
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, 0, ?)",
-        (
-            customer_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            charge_cents,
-            checked_out_at,
-        ),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            returned_at,
-            "returned" if returned_at else "out",
-            checked_out_at,
-        ),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    if charge_cents:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, 'rental', ?, '', ?)",
-            (rental_id, charge_cents, checked_out_at),
-        )
-    return rental_id
 
 
 def _seed(store: Store) -> None:
@@ -103,8 +68,7 @@ def _seed(store: Store) -> None:
 
     future = insert_customer(store, "FUTURE-REG")
     store.connection.execute(
-        "UPDATE customers SET created_at = '2026-08-01T09:00:00Z' WHERE id = ?",
-        (future,),
+        "UPDATE customers SET created_at = '2026-08-01T09:00:00Z' WHERE id = ?", (future,)
     )
 
 
@@ -325,19 +289,15 @@ def test_single_cohort_and_rows(store: Store) -> None:
     for bad in ("2026-13", "2026-1", "Jan 2026", ""):
         with raises_code(ValidationError, "bad_cohort"):
             cohort_retention(store, bad, as_of=AS_OF)
-    with raises_code(ValidationError, "bad_report"):
-        retention_rows({"cohorts": "nope"})
-    with raises_code(ValidationError, "bad_report"):
-        retention_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: retention_rows({"cohorts": "nope"})),
+        ("bad_report", lambda: retention_rows({})),
+    )
 
 
 def test_offset_text_and_read_only(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    by_offset = retention_report(store, as_of="2026-07-01T11:00:00+02:00")
-    aware = retention_report(store, as_of=datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc))
-    assert by_offset == aware == retention_report(store, as_of=AS_OF)
-    assert audit_count(store) == before
+    assert_offset_report_read_only(store, retention_report, AS_OF)
 
 
 def test_empty_store(store: Store) -> None:
@@ -360,15 +320,7 @@ def test_empty_store(store: Store) -> None:
     assert retention_rows(report) == []
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"limit": 0},
-        {"limit": -1},
-        {"limit": 1001},
-        {"limit": True},
-    ],
-)
+@pytest.mark.parametrize("kwargs", [{"limit": 0}, {"limit": -1}, {"limit": 1001}, {"limit": True}])
 def test_limit_validation(store: Store, kwargs: dict[str, object]) -> None:
     with raises_code(ValidationError, "bad_int"):
         retention_report(store, as_of=AS_OF, **kwargs)  # type: ignore[arg-type]
@@ -376,11 +328,9 @@ def test_limit_validation(store: Store, kwargs: dict[str, object]) -> None:
 
 def test_absurd_limit_and_bad_instants(store: Store) -> None:
     # Refused typed, without rendering the absurd value.
-    with raises_code(ValidationError, "bad_int"):
-        retention_report(store, as_of=AS_OF, limit=10**5000)
-    with raises_code(ValidationError, "bad_time"):
-        retention_report(store, as_of="2026-07-01T09:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        retention_report(store, as_of="2026-07-01T09:00:00")
-    with raises_code(ValidationError, "bad_time"):
-        retention_report(store, as_of=datetime(2026, 7, 1, 9, 0))
+    assert_validation_refusals(
+        ("bad_int", lambda: retention_report(store, as_of=AS_OF, limit=10**5000)),
+        ("bad_time", lambda: retention_report(store, as_of="2026-07-01T09:00:00.500Z")),
+        ("bad_time", lambda: retention_report(store, as_of="2026-07-01T09:00:00")),
+        ("bad_time", lambda: retention_report(store, as_of=datetime(2026, 7, 1, 9, 0))),
+    )

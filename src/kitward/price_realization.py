@@ -40,7 +40,7 @@ zero.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
@@ -51,14 +51,13 @@ from kitward.price_realization_figures import figures as _figures
 from kitward.price_realization_figures import rental_entries as _rental_entries
 from kitward.price_realization_figures import rollup as _rollup
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import parse_instant
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import moment as _moment
-from kitward.trend_support import require_window_cap
 from kitward.trend_support import rounded as _rounded
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 __all__ = [
     "Instant",
@@ -68,37 +67,30 @@ __all__ = [
 ]
 
 
-def price_realization_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def price_realization_report(call: TrendCall) -> dict[str, Any]:
     """Price realization for rentals checked out in the window.
 
     Read-only. ``limit`` caps the ranked rental list only; totals
     and rollups always cover the whole cohort.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     starts = _moment(starts_at, field="starts_at")
     ends = _moment(ends_at, field="ends_at")
     if ends <= starts:
         raise ValidationError("ends_at must be after starts_at", code="bad_window")
     require_window_cap(starts, ends)
-    limit = _checked_limit(limit)
+    limit = _checked_limit(call.limit)
     for code, query, field, error in (
         (
-            customer_code,
+            call.customer_code,
             "SELECT id FROM customers WHERE code = ?",
             "customer_code",
             "customer_not_found",
         ),
-        (depot_code, "SELECT id FROM depots WHERE code = ?", "depot_code", "depot_not_found"),
+        (call.depot_code, "SELECT id FROM depots WHERE code = ?", "depot_code", "depot_not_found"),
         (
-            category_code,
+            call.category_code,
             "SELECT id FROM categories WHERE code = ?",
             "category_code",
             "category_not_found",
@@ -113,9 +105,9 @@ def price_realization_report(
         store,
         starts,
         ends,
-        customer_code=customer_code,
-        depot_code=depot_code,
-        category_code=category_code,
+        customer_code=call.customer_code,
+        depot_code=call.depot_code,
+        category_code=call.category_code,
     )
     entries = _rental_entries(rows)
     ratios = sorted(
@@ -141,9 +133,9 @@ def price_realization_report(
     return {
         "starts_at": starts.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "ends_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "customer_code": customer_code,
-        "depot_code": depot_code,
-        "category_code": category_code,
+        "customer_code": call.customer_code,
+        "depot_code": call.depot_code,
+        "category_code": call.category_code,
         "totals": totals,
         "rentals": entries if limit is None else entries[:limit],
         "by_customer": _rollup(rows, "customer_code"),

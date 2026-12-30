@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import audit_actions, insert_asset, insert_depot, seed_fleet
+from conftest import audit_actions, insert_asset, insert_depot, raises_code, seeded_fleet_store
 from kitward import stocktake
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-
-@pytest.fixture()
-def fleet(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+fleet = seeded_fleet_store
 
 
 def test_clean_count_matches_everything_expected(fleet: Store) -> None:
@@ -33,12 +29,7 @@ def test_clean_count_matches_everything_expected(fleet: Store) -> None:
     assert result["missing_count"] == 0
     assert result["unexpected_count"] == 0
     assert result["expected_by_status"] == {"available": 2, "maintenance": 0}
-    assert result["seen_by_status"] == {
-        "available": 2,
-        "maintenance": 0,
-        "retired": 0,
-        "lost": 0,
-    }
+    assert result["seen_by_status"] == {"available": 2, "maintenance": 0, "retired": 0, "lost": 0}
     assert result["missing_by_status"] == {"available": 0, "maintenance": 0}
     assert result["clean"] is True
 
@@ -48,12 +39,7 @@ def test_missing_and_unexpected_from_another_depot(fleet: Store) -> None:
 
     assert [entry["code"] for entry in result["matched"]] == ["GEN-1"]
     assert result["missing"] == [
-        {
-            "code": "GEN-2",
-            "name": "Generator 9kW",
-            "status": "available",
-            "depot_code": "NORTH",
-        }
+        {"code": "GEN-2", "name": "Generator 9kW", "status": "available", "depot_code": "NORTH"}
     ]
     assert result["unexpected"] == [
         {
@@ -82,12 +68,7 @@ def test_maintenance_is_expected_retired_and_lost_are_not(fleet: Store) -> None:
     ]
     assert result["expected_by_status"] == {"available": 2, "maintenance": 1}
     assert result["missing_by_status"] == {"available": 0, "maintenance": 1}
-    assert result["seen_by_status"] == {
-        "available": 2,
-        "maintenance": 0,
-        "retired": 1,
-        "lost": 1,
-    }
+    assert result["seen_by_status"] == {"available": 2, "maintenance": 0, "retired": 1, "lost": 1}
     assert result["clean"] is False
 
 
@@ -118,14 +99,11 @@ def test_stocktake_writes_nothing(fleet: Store) -> None:
 
 
 def test_unknown_depot_and_unknown_asset_are_typed(fleet: Store) -> None:
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "depot_not_found", exit_status=1):
         stocktake.stocktake(fleet, "WEST", [])
-    assert caught.value.code == "depot_not_found"
-    assert caught.value.exit_status == 1
 
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found") as caught:
         stocktake.stocktake(fleet, "NORTH", ["GEN-1", "NOPE-1", "NOPE-2"])
-    assert caught.value.code == "asset_not_found"
     assert "NOPE-1" in caught.value.message
     assert "NOPE-2" in caught.value.message
 
@@ -144,10 +122,8 @@ def test_unknown_depot_and_unknown_asset_are_typed(fleet: Store) -> None:
     ],
 )
 def test_bad_seen_codes_are_refused(fleet: Store, seen: object, code: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, code, exit_status=2):
         stocktake.stocktake(fleet, "NORTH", seen)  # type: ignore[arg-type]
-    assert caught.value.code == code
-    assert caught.value.exit_status == 2
 
 
 def test_record_stocktake_marks_verified_in_audit(fleet: Store, actor: str) -> None:
@@ -177,9 +153,8 @@ def test_record_clean_stocktake_detail(fleet: Store, actor: str) -> None:
 def test_record_refusals_write_no_audit(fleet: Store, actor: str) -> None:
     with pytest.raises(NotFoundError):
         stocktake.record_stocktake(fleet, actor, "NORTH", ["NOPE-1"])
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "blank"):
         stocktake.record_stocktake(fleet, "  ", "NORTH", ["GEN-1"])
-    assert caught.value.code == "blank"
     with pytest.raises(NotFoundError):
         stocktake.record_stocktake(fleet, actor, "WEST", [])
 
@@ -220,25 +195,20 @@ def test_fleet_stocktake_complete_and_clean(fleet: Store) -> None:
 
 
 def test_fleet_stocktake_refuses_asset_seen_twice(fleet: Store) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "duplicate_asset") as caught:
         stocktake.fleet_stocktake(fleet, {"NORTH": ["DRILL-1"], "SOUTH": ["DRILL-1"]})
-    assert caught.value.code == "duplicate_asset"
     assert "DRILL-1" in caught.value.message
 
 
 def test_fleet_stocktake_refuses_bad_mappings(fleet: Store) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_codes"):
         stocktake.fleet_stocktake(fleet, ["NORTH"])  # type: ignore[arg-type]
-    assert caught.value.code == "bad_codes"
 
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "duplicate_depot"):
         stocktake.fleet_stocktake(fleet, {"NORTH": ["GEN-1"], " NORTH ": ["GEN-2"]})
-    assert caught.value.code == "duplicate_depot"
 
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "depot_not_found"):
         stocktake.fleet_stocktake(fleet, {"WEST": []})
-    assert caught.value.code == "depot_not_found"
 
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "duplicate_asset"):
         stocktake.fleet_stocktake(fleet, {"NORTH": ["GEN-1", "GEN-1"]})
-    assert caught.value.code == "duplicate_asset"

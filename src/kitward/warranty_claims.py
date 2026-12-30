@@ -31,6 +31,8 @@ from typing import Any
 from kitward import asset_documents
 from kitward.asset_report_support import asset_id as _asset_id
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
+from kitward.insurance_claim_records import _checked_id as _checked_id
+from kitward.insurance_claim_records import _public as _public
 from kitward.ledger import require_storable_cents
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
@@ -43,14 +45,8 @@ from kitward.validation import (
     require_int,
     require_text,
 )
-from kitward.warranty_claims_markers import (
-    CLAIM_STATUSES,
-    OPENED_ACTION,
-    RESOLVED_ACTION,
-)
-from kitward.warranty_claims_markers import (
-    claims as _claims,
-)
+from kitward.warranty_claims_markers import CLAIM_STATUSES, OPENED_ACTION, RESOLVED_ACTION
+from kitward.warranty_claims_markers import claims as _claims
 
 __all__ = [
     "CLAIM_STATUSES",
@@ -70,14 +66,6 @@ def _checked_note(value: str) -> str:
     if not isinstance(value, str):
         raise ValidationError("note must be text", code="bad_text")
     return optional_text(value, field="note")
-
-
-def _checked_id(claim_id: int) -> int:
-    return require_int(claim_id, field="claim_id", minimum=1, maximum=2**63 - 1)
-
-
-def _public(claim: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in claim.items() if key != "asset_id"}
 
 
 def open_claim(
@@ -145,10 +133,7 @@ def open_claim(
 
 
 def list_claims(
-    store: Store,
-    asset_code: str | None = None,
-    *,
-    status: str | None = None,
+    store: Store, asset_code: str | None = None, *, status: str | None = None
 ) -> dict[str, Any]:
     """Claims oldest first, optionally for one asset or status.
 

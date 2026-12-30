@@ -24,7 +24,7 @@ received, refunds or net cash.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from kitward.errors import ValidationError
@@ -32,13 +32,27 @@ from kitward.ledger import CHARGE_KINDS
 from kitward.money import percent_of
 from kitward.reports import Instant, _instant_text, _window
 from kitward.store import Store
+from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant
 from kitward.validation import require_int
 
-UTC = timezone.utc
-
 TAXABLE_KINDS = ("rental", "late", "damage", "cleaning", "delivery")
 NON_TAXABLE_KINDS = tuple(kind for kind in CHARGE_KINDS if kind not in TAXABLE_KINDS)
+
+
+def finish_tax_cell(cell: dict[str, Any], tax_percent: int, *, derive: bool = False) -> None:
+    """Floor the base at zero and model tax for one bucket-month cell.
+
+    With ``derive`` the net and charges total are first derived from
+    the gross, adjustments and non-taxable sums the caller folded;
+    without it those totals already stand in the cell.
+    """
+    if derive:
+        cell["net_taxable_cents"] = cell["gross_taxable_cents"] + cell["taxable_adjustments_cents"]
+        cell["charges_total_cents"] = cell["net_taxable_cents"] + cell["non_taxable_cents"]
+    cell["taxable_base_cents"] = max(int(cell["net_taxable_cents"]), 0)
+    cell["tax_cents"] = percent_of(int(cell["taxable_base_cents"]), tax_percent)
+    cell["total_with_tax_cents"] = int(cell["charges_total_cents"]) + int(cell["tax_cents"])
 
 
 def _checked_tax_percent(tax_percent: int) -> int:

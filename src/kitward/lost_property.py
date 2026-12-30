@@ -27,8 +27,9 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
+from kitward.markers import detail_instant, detail_text
 from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant, parse_instant
+from kitward.timeparse import format_instant, parse_instant, zone_or_refuse
 from kitward.validation import optional_text, require_actor, require_int, require_text
 
 RECORDED_ACTION = "lost_property.recorded"
@@ -77,16 +78,14 @@ def _zone(store: Store, timezone_name: str | None) -> tuple[tzinfo, str]:
         if name == "local":
             local = datetime.now().astimezone().tzinfo
             return (local if local is not None else timezone.utc), "local"
-        try:
-            return ZoneInfo(name), name
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValidationError(
-                f"timezone must be an IANA name such as Africa/Cairo, got {name!r}",
-                code="bad_timezone",
-            ) from exc
+        return (
+            zone_or_refuse(
+                name, "timezone must be an IANA name such as Africa/Cairo, got {name!r}"
+            ),
+            name,
+        )
     table = _fetch_one(
-        store,
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'shop_settings'",
+        store, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'shop_settings'"
     )
     if table is not None:
         row = _fetch_one(store, "SELECT timezone FROM shop_settings WHERE id = 1")
@@ -128,20 +127,11 @@ def _detail(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _text_field(detail: dict[str, Any], field: str, marker_id: Any) -> str:
-    value = detail.get(field)
-    if not isinstance(value, str) or not value.strip():
-        raise _read_failed(f"marker {marker_id} has no readable {field}")
-    return value
+    return detail_text(detail, field, marker_id, _read_failed, word="readable")
 
 
 def _instant_field(detail: dict[str, Any], field: str, marker_id: Any) -> datetime:
-    value = detail.get(field)
-    if not isinstance(value, str):
-        raise _read_failed(f"marker {marker_id} has no readable {field}")
-    try:
-        return parse_instant(value, field=field)
-    except ValidationError as exc:
-        raise _read_failed(f"marker {marker_id} has an unreadable {field}") from exc
+    return detail_instant(detail, field, marker_id, _read_failed)
 
 
 def _items(store: Store) -> list[dict[str, Any]]:
@@ -311,8 +301,7 @@ def record_item(
                 )
                 if line is None:
                     raise ValidationError(
-                        f"asset {asset} was not on rental {rental_id}",
-                        code="asset_not_on_rental",
+                        f"asset {asset} was not on rental {rental_id}", code="asset_not_on_rental"
                     )
         row = _fetch_one(
             store,
@@ -425,8 +414,7 @@ def _resolve(
         item = matches[0]
         if item["status"] != "held":
             raise StateError(
-                f"lost property item {item_id} is already {item['status']}",
-                code="item_resolved",
+                f"lost property item {item_id} is already {item['status']}", code="item_resolved"
             )
         if moment < item["found_at"]:
             raise ValidationError(

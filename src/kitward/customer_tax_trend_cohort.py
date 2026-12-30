@@ -6,13 +6,15 @@ whole-window reconciliation on the same floored, rounded basis.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from kitward.ledger import CHARGE_KINDS
-from kitward.money import percent_of
 from kitward.scoped_trend_support import month_seen_sets, scoped_blank_month_fn, segments_by_month
 from kitward.store import Store
 from kitward.tax_reports import TAXABLE_KINDS
+from kitward.tax_reports import finish_tax_cell as _finish_tax_cell
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 SUM_KEYS = (
     "gross_taxable_cents",
@@ -44,25 +46,18 @@ def blank_kind(kind: str) -> dict[str, Any]:
     )
 
 
-def finish(cell: dict[str, Any], tax_percent: int) -> None:
-    """Derive base, tax and total for one customer-month cell."""
-    cell["net_taxable_cents"] = cell["gross_taxable_cents"] + cell["taxable_adjustments_cents"]
-    cell["taxable_base_cents"] = max(int(cell["net_taxable_cents"]), 0)
-    cell["charges_total_cents"] = cell["net_taxable_cents"] + cell["non_taxable_cents"]
-    cell["tax_cents"] = percent_of(int(cell["taxable_base_cents"]), tax_percent)
-    cell["total_with_tax_cents"] = cell["charges_total_cents"] + cell["tax_cents"]
+finish = partial(_finish_tax_cell, derive=True)
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     depot: str | None,
     category: str | None,
     tax_percent: int,
 ) -> dict[str, Any]:
     """Per-customer monthly tax cells in scope, plus reconciliation."""
+    start_text, end_text, segments = cohort
     blank = segments_by_month(segments)
     first_line: dict[int, tuple[str, str]] = {}
     for row in store.fetch_all(

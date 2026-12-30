@@ -16,14 +16,14 @@ from typing import Any
 from kitward.store import Store
 from kitward.validation import require_code, require_int
 
+DETAIL = re.compile(
+    r"^code (\S+) customer (\S+) quoted_cents (\d+) discount_cents (\d+) total_cents (\d+)$"
+)
+
 # Applied discounts are audit rows under this action; see the
 # discount_codes module docstring for the no-table design.
 DISCOUNT_ACTION = "discount_code.applied"
 
-_DETAIL = re.compile(
-    r"^code (\S+) customer (\S+) quoted_cents (\d+) "
-    r"discount_cents (\d+) total_cents (\d+)$"
-)
 _MAX_USAGE_LIMIT = 1000
 
 
@@ -38,10 +38,7 @@ def usage_count(store: Store, code: str) -> int:
 
 
 def list_usage(
-    store: Store,
-    code: str | None = None,
-    customer_code: str | None = None,
-    limit: int = 100,
+    store: Store, code: str | None = None, customer_code: str | None = None, limit: int = 100
 ) -> list[dict[str, Any]]:
     """Recorded uses, oldest first, optionally filtered by code/customer.
 
@@ -70,7 +67,7 @@ def list_usage(
     rows = store.fetch_all(sql, tuple(params))
     usage: list[dict[str, Any]] = []
     for row in rows:
-        match = _DETAIL.match(str(row["detail"]))
+        match = DETAIL.match(str(row["detail"]))
         usage.append(
             {
                 "id": int(row["id"]),

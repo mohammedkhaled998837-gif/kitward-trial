@@ -46,11 +46,7 @@ def gini_percent(gross_values: list[int], gross_total: int) -> float | None:
 
 
 def dimension(
-    name: str,
-    entities: list[dict[str, Any]],
-    *,
-    registered_count: int,
-    limit: int | None,
+    name: str, entities: list[dict[str, Any]], *, registered_count: int, limit: int | None
 ) -> tuple[dict[str, Any], Fraction | None]:
     """One dimension's ranked entities and concentration metrics."""
     ranked = sorted(
@@ -72,10 +68,7 @@ def dimension(
 
     hhi: Fraction | None = None
     if gross_total > 0:
-        hhi = Fraction(
-            sum(int(row["gross_cents"]) ** 2 for row in ranked) * 10000,
-            gross_total**2,
-        )
+        hhi = Fraction(sum(int(row["gross_cents"]) ** 2 for row in ranked) * 10000, gross_total**2)
     if net_total <= 0:
         net_hhi, net_hhi_reason = None, "non_positive_total"
     elif any(int(row["net_cents"]) < 0 for row in ranked):

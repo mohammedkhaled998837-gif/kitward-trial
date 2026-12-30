@@ -15,10 +15,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from kitward.maintenance_backlog_support import SECONDS_PER_DAY as _SECONDS_PER_DAY
+from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
+from kitward.asset_report_support import age_bucket as _bucket
 from kitward.maintenance_backlog_support import STATE_POINTS as _STATE_POINTS
 from kitward.maintenance_backlog_support import band as _band
-from kitward.maintenance_backlog_support import bucket as _bucket
 from kitward.timeparse import parse_instant
 
 __all__ = ["judge_row", "rank_entries"]

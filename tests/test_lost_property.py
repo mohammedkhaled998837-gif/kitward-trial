@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import cli_ok, insert_returned_rental, raises_code, run_cli_json, seed_cli, seed_fleet
+from conftest import (
+    Capsys,
+    assert_refusals,
+    cli_ok,
+    insert_returned_rental,
+    raises_code,
+    run_cli_json,
+    seed_cli,
+    seed_fleet,
+)
 from kitward import lost_property
 from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -71,10 +79,11 @@ def test_search_and_filters(shop: Store) -> None:
     assert len(lost_property.list_items(shop, customer_code="CUST-2")) == 1
     assert len(lost_property.list_items(shop, rental_id=10)) == 1
     # An unknown filter is an error, never an empty-looking register.
-    with raises_code(NotFoundError, "customer_not_found"):
-        lost_property.list_items(shop, customer_code="NOPE")
-    with raises_code(NotFoundError, "rental_not_found"):
-        lost_property.list_items(shop, rental_id=999)
+    assert_refusals(
+        NotFoundError,
+        ("customer_not_found", lambda: lost_property.list_items(shop, customer_code="NOPE")),
+        ("rental_not_found", lambda: lost_property.list_items(shop, rental_id=999)),
+    )
 
 
 def test_return_to_owner_and_terminal_state(shop: Store) -> None:
@@ -140,8 +149,7 @@ def test_unreadable_marker_is_a_read_error_not_empty(shop: Store) -> None:
         lost_property.list_items(shop)
 
 
-def test_cli_record_list_return(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_cli_record_list_return(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     item = cli_ok(
         db,

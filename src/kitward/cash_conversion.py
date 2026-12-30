@@ -73,6 +73,7 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, require_window
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.trend_support import TrendCall, report_rows, trend_report
 from kitward.validation import require_code
 
 __all__ = [
@@ -84,25 +85,21 @@ __all__ = [
 ]
 
 
-def cash_conversion_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def cash_conversion_report(call: TrendCall) -> dict[str, Any]:
     """Cash conversion cycle over ``[starts_at, ends_at)``. Read-only.
 
     ``limit`` caps the ranked per-customer list only; every total
     and leg covers the whole ledger.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start = _moment(starts_at, field="starts_at")
     end = _moment(ends_at, field="ends_at")
     require_window(start, end)
     window_days = Fraction(int((end - start).total_seconds()), _DAY_SECONDS)
     if window_days > _MAX_WINDOW_DAYS:
         raise ValidationError(f"window spans more than {_MAX_WINDOW_DAYS} days", code="bad_window")
-    checked_limit = _checked_limit(limit)
+    checked_limit = _checked_limit(call.limit)
 
     figures = _customer_figures(store, start, end)
     codes = {
@@ -275,9 +272,4 @@ def cash_conversion_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     A mapping that is not a cash conversion report is refused with
     ``bad_report`` rather than rendered as nonsense rows.
     """
-    customers = report.get("customers") if isinstance(report, Mapping) else None
-    if not isinstance(customers, list) or not all(
-        isinstance(entry, Mapping) and "customer_code" in entry for entry in customers
-    ):
-        raise ValidationError("not a cash conversion report", code="bad_report")
-    return [dict(entry) for entry in customers]
+    return report_rows(report, "customers", "not a cash conversion report", ("customer_code",))

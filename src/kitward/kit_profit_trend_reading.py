@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 
 from kitward.kit_profitability import _percent
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
 from kitward.scoped_trend_support import (
     ChargeShareAccumulator,
     money_trend_fn,
@@ -32,8 +33,6 @@ __all__ = [
     "trend",
     "walk",
 ]
-
-CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 
 
 def month_segments(start: datetime, end: datetime) -> list[dict[str, Any]]:

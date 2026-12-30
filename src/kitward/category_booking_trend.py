@@ -35,32 +35,25 @@ only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.category_booking_trend_cohort import STATUSES
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
 from kitward.category_booking_trend_cohort import collect as _collect
 from kitward.category_booking_trend_entry import category_entries as _category_entries
 from kitward.category_booking_trend_reading import month_view as _month_view
 from kitward.category_booking_trend_reading import trend as _trend
-from kitward.category_demand_trend import (
-    MONTH_NAMES,
-    _checked_limit,
-    _full_month_seconds,
-    _percent,
-    _rounded,
-)
+from kitward.category_demand_trend import MONTH_NAMES, _checked_limit, _percent, _rounded
+from kitward.scoped_trend_support import _full_month_seconds
 from kitward.scoped_trend_support import depot_filter as _depot_filter
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import finish_exact_counts as _finish_exact_counts
 from kitward.scoped_trend_support import rate_window as _rate_window
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.store import Store
 from kitward.timeparse import format_instant
-
-Instant = datetime | str
+from kitward.trend_support import BOOKING_DIRECTIONS as DIRECTIONS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "DIRECTIONS",
@@ -71,30 +64,16 @@ __all__ = [
     "category_booking_trend_rows",
 ]
 
-DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_bookings",
-)
 
-
-def category_booking_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "limit")
+def category_booking_trend_report(call: TrendCall) -> dict[str, Any]:
     """Booking-intake trend per category over a window of months.
 
     Read-only; every category zero-filled, ranked by bookings, then
     quoted cents, then code. ``limit`` caps the list only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, limit = call.depot_code, call.limit
     starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
     depot = _depot_filter(store, depot_code)
     cap = _checked_limit(limit)
@@ -114,13 +93,13 @@ def category_booking_trend_report(
         attributed=attributed,
         labels=labels,
     )
-    fastest, steepest = _finish_exact(
+    fastest, steepest, direction_counts = _finish_exact_counts(
         entries,
+        DIRECTIONS,
         slope_key="_exact_slope_share",
         eligible=lambda e: len(segments) >= 3,
         drop_keys=("_exact_share_shift",),
     )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
     fleet_counts = [int(bucket["bookings"]) for bucket in fleet]
     fleet_trend = _trend(fleet_counts, exposure, attributed, labels)
     fleet_statuses = {
@@ -150,8 +129,7 @@ def category_booking_trend_report(
     totals.update(quoted_cents=sum(int(b["quoted_cents"]) for b in fleet))
     totals.update(quoted_share_cents=sum(int(e["quoted_cents"]) for e in entries))
     totals.update(
-        months_touched=len(segments),
-        complete_months=sum(1 for m in months if m["complete"]),
+        months_touched=len(segments), complete_months=sum(1 for m in months if m["complete"])
     )
     totals.update(categories=len(codes))
     totals.update(categories_with_bookings=sum(1 for e in entries if int(e["bookings"]) > 0))

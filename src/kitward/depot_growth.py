@@ -31,20 +31,22 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.depot_growth_data import load as _load
-from kitward.depot_growth_support import MAX_WINDOW_DAYS, SECONDS_PER_DAY, Instant
+from kitward.depot_growth_support import Instant
 from kitward.depot_growth_support import annualised as _annualised
 from kitward.depot_growth_support import band as _band
 from kitward.depot_growth_support import growth_percent as _growth_percent
 from kitward.depot_growth_support import merged_seconds as _merged_seconds
 from kitward.depot_growth_support import moment as _moment
 from kitward.depot_growth_support import share as _share
-from kitward.depot_growth_support import two_decimals as _two_decimals
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.validation import require_code
+from kitward.trend_support import MAX_WINDOW_DAYS as MAX_WINDOW_DAYS
+from kitward.trend_support import TrendCall, depot_single_fn, trend_report
+from kitward.trend_support import rounded as _two_decimals
 
 __all__ = [
     "Instant",
@@ -54,20 +56,18 @@ __all__ = [
 ]
 
 
-def growth_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def growth_report(call: TrendCall) -> dict[str, Any]:
     """Ranked depot growth for the window against the prior window.
 
     ``limit`` caps the ranked depot list after ranking; totals, the
     monthly trend and the unattributed figures cover every depot.
     """
-    if limit is not None and (
-        isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    if call.limit is not None and (
+        isinstance(call.limit, bool)
+        or not isinstance(call.limit, int)
+        or not 1 <= call.limit <= 1000
     ):
         raise ValidationError("limit must be a whole number from 1 to 1000", code="bad_int")
     start, end = _ordered_window(starts_at, ends_at, _moment)
@@ -236,7 +236,7 @@ def growth_report(
         "prior_starts_at": format_instant(prior_start),
         "prior_ends_at": format_instant(start),
         "window_days": _two_decimals(window_days),
-        "depots": entries[:limit] if limit is not None else entries,
+        "depots": entries[: call.limit] if call.limit is not None else entries,
         "totals": totals,
         "by_month": [
             {
@@ -255,18 +255,18 @@ def depot_growth(
     store: Store, depot_code: str, starts_at: Instant, ends_at: Instant
 ) -> dict[str, Any]:
     """One depot's growth row, keeping its fleet rank."""
-    code = require_code(depot_code, field="depot_code")
-    report = growth_report(store, starts_at, ends_at)
-    for entry in report["depots"]:
-        if entry["depot_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "prior_starts_at": report["prior_starts_at"],
-                "depot": entry,
-                "totals": report["totals"],
-            }
-    raise NotFoundError(f"depot {code} not found", code="depot_not_found")
+    return depot_single_fn(
+        growth_report,
+        "depots",
+        lambda report, entry: {
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "prior_starts_at": report["prior_starts_at"],
+            "depot": entry,
+            "totals": report["totals"],
+        },
+        message="depot {code} not found",
+    )(store, depot_code, starts_at, ends_at)
 
 
 def growth_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:

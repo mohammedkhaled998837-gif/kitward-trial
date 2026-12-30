@@ -86,11 +86,7 @@ def customer_rows(history: list[dict[str, Any]], moment: datetime) -> list[dict[
         rows.append(base)
     # Rated customers by value, unrated last; code breaks every tie.
     rows.sort(
-        key=lambda row: (
-            not row["rated"],
-            -int(row["value_cents"]),
-            str(row["customer_code"]),
-        )
+        key=lambda row: (not row["rated"], -int(row["value_cents"]), str(row["customer_code"]))
     )
     rank = 0
     for row in rows:

@@ -7,7 +7,6 @@ and status, and the sampled series, all whole-dict against an exact model."""
 # fmt: off
 from __future__ import annotations
 
-import calendar
 import random
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
@@ -16,38 +15,26 @@ from typing import Any
 
 import pytest
 
-from conftest import OffsetlessTz, audit_count, insert_depot, raises_code, run_cli_json
+from conftest import (
+    OffsetlessTz,
+    audit_count,
+    depreciation_valuation,
+    insert_depot,
+    raises_code,
+    run_cli_json,
+    unchanged,
+)
+from conftest import half_up_fraction as half_up
+from conftest import parse_instant as moment
+from conftest import stamp_utc as stamp
 from kitward import asset_valuation_history as history
 from kitward import depreciation
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from test_depreciation import make_asset
 
-UTC = timezone.utc
 METHODS = ("straight_line", "declining_balance")
 STATUSES = ("available", "maintenance", "retired", "lost")
-
-def moment(text: str) -> datetime:
-    return datetime.fromisoformat(text.replace("Z", "+00:00"))
-def stamp(when: datetime) -> str:
-    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-def add_months(when: datetime, months: int) -> datetime:
-    year, month = divmod(when.year * 12 + (when.month - 1) + months, 12)
-    day = min(when.day, calendar.monthrange(year, month + 1)[1])
-    return when.replace(year=year, month=month + 1, day=day)
-def half_up(value: Fraction) -> int:  # non-negative values only
-    return int(value + Fraction(1, 2))
-def amounts_of(cost: int, method: str, life: int, percent: int) -> list[int]:
-    periods, base = life * 12, cost - half_up(Fraction(cost * percent, 100))
-    if method == "straight_line":
-        targets = [half_up(Fraction(base * i, periods)) for i in range(periods + 1)]
-        return [targets[i + 1] - targets[i] for i in range(periods)]
-    amounts, book, remaining = [], cost, base
-    for index in range(periods):
-        amount = min(remaining, max(half_up(Fraction(book * 2, periods)),
-                                    half_up(Fraction(remaining, periods - index))))
-        amounts.append(amount); book -= amount; remaining -= amount  # noqa: E702
-    return amounts
 
 class World:
     """Seeded fleet mirrored in memory for the exact model."""
@@ -57,12 +44,11 @@ class World:
         insert_depot(self.store, code, active=active); self.depots.append(code)  # noqa: E702
     def asset(self, code: str, depot: str, status: str, cost: int,
               created: str) -> dict[str, Any]:
-        make_asset(self.store, code, cost_cents=cost, created_at=created,
+        make_asset(self.store, code, replacement_cents=cost, created_at=created,
                    depot_code=depot, status=status)
         if depot not in self.depots:
             self.depots.append(depot)
-        entry = {"code": code, "depot": depot, "status": status, "cost": cost,
-                 "created": created}
+        entry = {"code": code, "depot": depot, "status": status, "cost": cost, "created": created}
         self.assets.append(entry); return entry  # noqa: E702
     def by_code(self, code: str) -> dict[str, Any]:
         return next(asset for asset in self.assets if asset["code"] == code)
@@ -84,22 +70,8 @@ def build_world(store: Store) -> World:
 def valued(asset: dict[str, Any], method: str, life: int, percent: int,
            as_of: datetime) -> dict[str, Any]:
     """Headline figures plus the full period list, from first principles."""
-    cost, in_service = asset["cost"], moment(asset["created"])
-    salvage = half_up(Fraction(cost * percent, 100))
-    amounts = amounts_of(cost, method, life, percent)
-    periods, accumulated, elapsed = [], 0, 0
-    for index, amount in enumerate(amounts):
-        starts, ends = add_months(in_service, index), add_months(in_service, index + 1)
-        accumulated += amount; done = ends <= as_of; elapsed += done  # noqa: E702
-        periods.append({"period": index + 1, "starts_at": stamp(starts),
-                        "ends_at": stamp(ends), "amount_cents": amount, "elapsed": done,
-                        "accumulated_cents": accumulated,
-                        "book_value_cents": cost - accumulated})
-    taken = sum(amounts[:elapsed])
-    return {"cost_cents": cost, "salvage_cents": salvage, "periods": periods,
-            "depreciable_base_cents": cost - salvage, "periods_total": life * 12,
-            "periods_elapsed": elapsed, "accumulated_cents": taken,
-            "book_value_cents": cost - taken, "fully_depreciated": taken >= cost - salvage}
+    return depreciation_valuation(asset["cost"], moment(asset["created"]),
+                                  method, life, percent, as_of)
 
 def schedule_model(asset: dict[str, Any], method: str, life: int, percent: int,
                    as_of: datetime) -> dict[str, Any]:
@@ -189,11 +161,9 @@ def test_seeded_schedule_sweep(store: Store) -> None:
         as_of = moment(asset["created"]) + timedelta(
             days=rng.randrange(0, life * 400), seconds=rng.randrange(86400))
         expected = schedule_model(asset, method, life, percent, as_of)
-        result = depreciation.schedule(store, asset["code"], method, life, percent,
-                                       as_of=as_of)
+        result = depreciation.schedule(store, asset["code"], method, life, percent, as_of=as_of)
         assert result == expected
-        headline = depreciation.book_value(store, asset["code"], method, life, percent,
-                                           as_of=as_of)
+        headline = depreciation.book_value(store, asset["code"], method, life, percent, as_of=as_of)
         assert headline == {k: v for k, v in expected.items() if k != "periods"}
         amounts = [p["amount_cents"] for p in result["periods"]]
         assert sum(amounts) == result["depreciable_base_cents"] and all(a >= 0 for a in amounts)
@@ -298,8 +268,7 @@ def test_calendar_boundaries_and_caps(store: Store) -> None:
     # Entering service exactly at as_of is included; one second earlier excluded.
     for text, included in (("2026-12-31T23:59:59Z", False),
                            ("2027-01-01T00:00:00Z", True)):
-        fleet = depreciation.fleet_valuation(store, "straight_line", 1, 0,
-                                             as_of=moment(text))
+        fleet = depreciation.fleet_valuation(store, "straight_line", 1, 0, as_of=moment(text))
         assert ("FUTURE-1" in [a["asset_code"] for a in fleet["assets"]]) is included
         assert fleet["totals"]["excluded_not_in_service"] == (0 if included else 1)
     # Final sample point is ends itself: never duplicated, appended off-step.
@@ -332,14 +301,14 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
     assert series["summary"]["book_change_percent"] is None
     assert series["summary"]["lowest_at"] == "2026-01-01T00:00:00Z"
     # Percent tie: +800 on opening 640000 is exactly 0.125%, shown as 0.13.
-    make_asset(store, "BASE-1", cost_cents=6400000, created_at="2024-01-01T00:00:00Z")
-    make_asset(store, "JOIN-1", cost_cents=800, created_at="2026-03-01T00:00:00Z")
+    make_asset(store, "BASE-1", replacement_cents=6400000, created_at="2024-01-01T00:00:00Z")
+    make_asset(store, "JOIN-1", replacement_cents=800, created_at="2026-03-01T00:00:00Z")
     tie = history.valuation_series(store, "straight_line", 1, 10,
                                    "2026-01-30T00:00:00Z", "2026-03-01T00:00:00Z", 30)
     assert tie["summary"]["opening_book_value_cents"] == 640000
     assert tie["summary"]["book_delta_cents"] == 800
     assert tie["summary"]["book_change_percent"] == 0.13
-    make_asset(store, "GEN-1", cost_cents=120000)
+    make_asset(store, "GEN-1", replacement_cents=120000)
     at = moment("2026-04-01T00:00:00Z")
     def schedule(*args: Any, **kwargs: Any) -> Any:
         return depreciation.schedule(store, *args, **kwargs)
@@ -390,14 +359,13 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
             (("nope", 1, 0, jan, "2028-09-28T00:00:00Z", 1), "bad_window"),
             (("nope", 1, 0, jan, feb, 30), "bad_choice")]:
         cases.append((lambda a=args: series_call(*a), error))
-    before = audit_count(store)
-    for call, code in cases:
-        error = NotFoundError if code == "asset_not_found" else ValidationError
-        with raises_code(error, code) as caught:
-            call()
-        assert len(str(caught.value)) < 300, code
-        assert caught.value.exit_status == (1 if error is NotFoundError else 2)
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for call, code in cases:
+            error = NotFoundError if code == "asset_not_found" else ValidationError
+            with raises_code(error, code) as caught:
+                call()
+            assert len(str(caught.value)) < 300, code
+            assert caught.value.exit_status == (1 if error is NotFoundError else 2)
     # Exact boundaries admitted; a padded asset code is cleaned.
     for life, percent in ((1, 0), (50, 90), (50, 0), (1, 90)):
         result = schedule(" GEN-1 ", "declining_balance", life, percent, as_of=at)
@@ -464,8 +432,7 @@ def test_cli_law(store: Store, tmp_path: Path,
         "--life-years", "1", "--salvage-percent", "0", "--step-days", "30",
         "--from", "2026-01-01T00:00:00Z", "--to", "2026-04-01T00:00:00Z")
     assert code == 0
-    assert doc == series_model(world, "straight_line", 1, 0,
-                               moment("2026-01-01T00:00:00Z"), at, 30)
+    assert doc == series_model(world, "straight_line", 1, 0, moment("2026-01-01T00:00:00Z"), at, 30)
     code, offset_doc = run_cli_json(  # offset spelling values identically
         db, capsys, "report", "fleet-valuation", "--method", "declining_balance",
         "--life-years", "5", "--salvage-percent", "10",

@@ -14,6 +14,7 @@ from typing import Any
 
 from kitward.revenue_by_category_support import CHARGE_KINDS, UNATTRIBUTED, Bucket, split
 from kitward.store import Store
+from kitward.trend_support import bucket_in
 
 
 @dataclass(frozen=True)
@@ -95,10 +96,7 @@ def load(store: Store, start_text: str, end_text: str, month_keys: list[str]) ->
     cells: dict[tuple[str, str, str], Bucket] = {}
 
     def bucket(table: dict[Any, Bucket], key: Any) -> Bucket:
-        found = table.get(key)
-        if found is None:
-            found = table[key] = Bucket()
-        return found
+        return bucket_in(table, key, Bucket)
 
     for charge in charges:
         charge_id = int(charge["charge_id"])

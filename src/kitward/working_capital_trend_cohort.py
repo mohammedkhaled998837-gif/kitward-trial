@@ -14,10 +14,9 @@ from datetime import datetime
 from typing import Any
 
 from kitward import working_capital
+from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
 from kitward.store import Store
 from kitward.timeparse import format_instant
-
-DEPOSIT_REFUND_MARKER = "deposit refund"
 
 
 def snapshot(store: Store, instant: datetime) -> dict[str, Any]:

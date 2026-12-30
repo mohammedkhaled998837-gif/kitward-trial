@@ -377,8 +377,7 @@ def refuse_empty_row(record: dict[str, Any]) -> None:
     )
     if blank:
         raise ValidationError(
-            "row is empty: every cell is blank; fill it in or delete the row",
-            code="empty_row",
+            "row is empty: every cell is blank; fill it in or delete the row", code="empty_row"
         )
 
 

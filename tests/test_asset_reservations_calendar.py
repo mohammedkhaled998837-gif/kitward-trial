@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import UTC, audit_count, raises_code, seed_fleet, unchanged
+from conftest import stamp as _stamp
 from kitward.asset_reservations_calendar import asset_month_calendar, render_month_calendar
 from kitward.calendar_report import asset_calendar
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
-
 
 def _at(year: int, month: int, day: int, hour: int = 0) -> datetime:
     return datetime(year, month, day, hour, tzinfo=UTC)
-
-
-def _stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def add_reservation(
@@ -227,22 +222,16 @@ def test_december_rolls_into_january_and_clips(store: Store) -> None:
 
 def test_month_reconciles_with_asset_calendar_and_writes_nothing(store: Store) -> None:
     seed_february(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None
+    with unchanged(store, audit_count):
+        result = asset_month_calendar(store, "GEN-1", 2026, 2)
+        base = asset_calendar(store, "GEN-1", _at(2026, 2, 1), _at(2026, 3, 1))
 
-    result = asset_month_calendar(store, "GEN-1", 2026, 2)
-    base = asset_calendar(store, "GEN-1", _at(2026, 2, 1), _at(2026, 3, 1))
-
-    assert result["busy_seconds"] == base["busy_seconds"]
-    assert sum(day["busy_seconds"] for day in result["days"]) == base["busy_seconds"]
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert after is not None
-    assert after["n"] == before["n"]
+        assert result["busy_seconds"] == base["busy_seconds"]
+        assert sum(day["busy_seconds"] for day in result["days"]) == base["busy_seconds"]
 
 
 @pytest.mark.parametrize(
-    ("year", "month"),
-    [(2026, 0), (2026, 13), (1969, 2), (10000, 2), (True, 2), (2026, "2")],
+    ("year", "month"), [(2026, 0), (2026, 13), (1969, 2), (10000, 2), (True, 2), (2026, "2")]
 )
 def test_bad_year_or_month_is_refused(store: Store, year: object, month: object) -> None:
     seed_fleet(store)
@@ -259,8 +248,7 @@ def test_december_9999_and_unknown_asset_are_refused(store: Store) -> None:
 
 
 @pytest.mark.parametrize(
-    "foreign",
-    [{}, {"asset_code": "GEN-1"}, {"days": [], "weeks": []}, "GEN-1", None],
+    "foreign", [{}, {"asset_code": "GEN-1"}, {"days": [], "weeks": []}, "GEN-1", None]
 )
 def test_render_refuses_foreign_mappings(foreign: object) -> None:
     with raises_code(ValidationError, "bad_calendar"):

@@ -30,12 +30,11 @@ in the trailing 365 days or a rental still out. Read-only.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from statistics import median
 from typing import Any
 
-from kitward.customer_lifetime_data import _CHARGE_KINDS as _CHARGE_KINDS
 from kitward.customer_lifetime_data import _customer_rows as _customer_rows
 from kitward.customer_lifetime_entry import average_cents as _average_cents
 from kitward.customer_lifetime_entry import build_customer as _build_customer
@@ -48,10 +47,9 @@ from kitward.errors import ValidationError
 from kitward.scoped_trend_support import require_known_code as _require_known_code
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 __all__ = ["Instant", "customer_lifetime", "lifetime_report", "lifetime_rows"]
 

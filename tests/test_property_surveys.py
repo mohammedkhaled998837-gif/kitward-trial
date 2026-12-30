@@ -9,9 +9,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import pytest
-
-from conftest import insert_asset, insert_depot, raises_code, run_cli_json, seed_fleet
+from conftest import (
+    Capsys,
+    all_tables_snapshot,
+    assert_refusals,
+    insert_asset,
+    insert_depot,
+    raises_code,
+    run_cli_json,
+    seed_fleet,
+    unchanged,
+)
+from conftest import stamp_utc as stamp
 from kitward import customer_surveys as cs
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
@@ -28,10 +37,6 @@ CODES = ("GEN-1", "GEN-2", "DRILL-1", "SAW-1", "MIX-1", "PUMP-1", "LIFT-1", "COM
 DEPOT_OF = ("NORTH", "NORTH", "SOUTH", "SOUTH", "EAST", "EAST", "NORTH", "SOUTH")
 CAT_OF = ("POWER", "POWER", "POWER", "POWER", "TOOLS", "POWER", "TOOLS", "TOOLS")
 META = dict(enumerate(zip(CODES, DEPOT_OF, CAT_OF, strict=True), start=1))
-
-
-def stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def build_world(store: Store) -> dict[str, Any]:
@@ -77,13 +82,8 @@ def make_rental(s: Store, cust: int, assets: list[int], returned: datetime | Non
     return int(cursor.lastrowid or 0)
 
 
-def snapshot(store: Store) -> tuple[Any, ...]:
-    query = "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
-    tables = [row["name"] for row in store.fetch_all(query)]
-    return tuple(
-        (t, tuple(tuple(r.values()) for r in store.fetch_all(f"SELECT * FROM {t}")))  # noqa: S608
-        for t in tables
-    )
+def snapshot(store: Store) -> tuple[tuple[str, list[dict[str, Any]]], ...]:
+    return all_tables_snapshot(store)
 
 
 def figures(scores: list[int]) -> dict[str, Any]:
@@ -252,59 +252,60 @@ def test_summary_list_and_followups_model(store: Store) -> None:
             for code, name in sorted(rows)
         ]
 
-    before = snapshot(store)
-    for starts, ends in bounds:
-        if starts is not None and ends is not None and ends <= starts:
-            with raises_code(VE, "bad_window"):
-                cs.survey_summary(store, starts_at=starts, ends_at=ends)
-            continue
-        chosen = [s for s in model if (starts or "") <= s["recorded_at"] < (ends or "9999")]
-        expected = {
-            "starts_at": starts,
-            "ends_at": ends,
-            **figures([s["score"] for s in chosen]),
-            "by_depot": group(DEPOTS, "depot_codes", chosen),
-            "by_category": group(CATEGORIES, "category_codes", chosen),
-            "unreadable_records": 0,
-        }
-        assert cs.survey_summary(store, starts_at=starts, ends_at=ends) == expected
-        # Group counts cover cross-group hires once per group touched.
-        assert sum(row["count"] for row in expected["by_depot"]) == sum(
-            len(s["depot_codes"]) for s in chosen
+    with unchanged(store, snapshot):
+        for starts, ends in bounds:
+            if starts is not None and ends is not None and ends <= starts:
+                with raises_code(VE, "bad_window"):
+                    cs.survey_summary(store, starts_at=starts, ends_at=ends)
+                continue
+            chosen = [s for s in model if (starts or "") <= s["recorded_at"] < (ends or "9999")]
+            expected = {
+                "starts_at": starts,
+                "ends_at": ends,
+                **figures([s["score"] for s in chosen]),
+                "by_depot": group(DEPOTS, "depot_codes", chosen),
+                "by_category": group(CATEGORIES, "category_codes", chosen),
+                "unreadable_records": 0,
+            }
+            assert cs.survey_summary(store, starts_at=starts, ends_at=ends) == expected
+            # Group counts cover cross-group hires once per group touched.
+            assert sum(row["count"] for row in expected["by_depot"]) == sum(
+                len(s["depot_codes"]) for s in chosen
+            )
+        # Offset bounds name the same instants and echo back normalised.
+        summary = cs.survey_summary(
+            store,
+            starts_at="2026-02-10T10:00:00+01:00",
+            ends_at=datetime(2026, 3, 1, 9, 0, tzinfo=timezone(timedelta(hours=-1))),
         )
-    # Offset bounds name the same instants and echo back normalised.
-    summary = cs.survey_summary(
-        store,
-        starts_at="2026-02-10T10:00:00+01:00",
-        ends_at=datetime(2026, 3, 1, 9, 0, tzinfo=timezone(timedelta(hours=-1))),
-    )
-    assert (summary["starts_at"], summary["ends_at"]) == (
-        "2026-02-10T09:00:00Z",
-        "2026-03-01T10:00:00Z",
-    )
-    for code, *_ in CUSTOMERS:
-        chosen = [s for s in model if s["customer_code"] == code]
-        assert cs.list_surveys(store, customer_code=f"  {code}  ") == {
-            "surveys": chosen,
-            "count": len(chosen),
-            "unreadable_records": 0,
-        }
-    for cap in range(1, 6):
-        chosen = [s for s in model if s["score"] <= cap]
-        assert cs.list_surveys(store, max_score=cap)["surveys"] == chosen
-        combined = [s for s in chosen if s["customer_code"] == "CUST-2"]
-        assert cs.list_surveys(store, customer_code="CUST-2", max_score=cap)["surveys"] == combined
-        assert cs.low_score_followups(store, threshold=cap) == {
-            "threshold": cap,
-            "followups": chosen,
-            "count": len(chosen),
-            "unreadable_records": 0,
-        }
-    # Oldest first is recording (id) order, not recorded_at order.
-    listed = cs.list_surveys(store)["surveys"]
-    assert [s["id"] for s in listed] == sorted(s["id"] for s in listed)
-    assert [s["recorded_at"] for s in listed] != sorted(s["recorded_at"] for s in listed)
-    assert snapshot(store) == before
+        assert (summary["starts_at"], summary["ends_at"]) == (
+            "2026-02-10T09:00:00Z",
+            "2026-03-01T10:00:00Z",
+        )
+        for code, *_ in CUSTOMERS:
+            chosen = [s for s in model if s["customer_code"] == code]
+            assert cs.list_surveys(store, customer_code=f"  {code}  ") == {
+                "surveys": chosen,
+                "count": len(chosen),
+                "unreadable_records": 0,
+            }
+        for cap in range(1, 6):
+            chosen = [s for s in model if s["score"] <= cap]
+            assert cs.list_surveys(store, max_score=cap)["surveys"] == chosen
+            combined = [s for s in chosen if s["customer_code"] == "CUST-2"]
+            assert (
+                cs.list_surveys(store, customer_code="CUST-2", max_score=cap)["surveys"] == combined
+            )
+            assert cs.low_score_followups(store, threshold=cap) == {
+                "threshold": cap,
+                "followups": chosen,
+                "count": len(chosen),
+                "unreadable_records": 0,
+            }
+        # Oldest first is recording (id) order, not recorded_at order.
+        listed = cs.list_surveys(store)["surveys"]
+        assert [s["id"] for s in listed] == sorted(s["id"] for s in listed)
+        assert [s["recorded_at"] for s in listed] != sorted(s["recorded_at"] for s in listed)
 
 
 def test_validation_precedence_and_boundaries(store: Store) -> None:
@@ -313,43 +314,43 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
     still_out = make_rental(store, 1, [world["assets"][0]], None)
     fresh = make_rental(store, 1, [world["assets"][1]], BASE)
     cs.record_survey(store, "tester", returned, 3, at=BASE)
-    before = snapshot(store)
-    cases: list[tuple[tuple[Any, ...], dict[str, Any], type[Exception], str]] = [
-        (("  ", 0, 9), {}, VE, "blank"),  # actor first
-        (("x" * 121, 0, 9), {}, VE, "too_long"),
-        (("tester", 0, 9), {}, VE, "bad_int"),  # rental before score
-        (("tester", fresh, 9), dict(comment="x" * 1001), VE, "bad_int"),
-        (("tester", fresh, 5), dict(comment=5, at="junk"), VE, "bad_text"),
-        (("tester", fresh, 5), dict(comment="x" * 1001, at="junk"), VE, "too_long"),
-        (("tester", 9999, 5), dict(at="junk"), VE, "bad_time"),
-        (("tester", still_out, 5), dict(at=BASE), SE, "rental_not_returned"),
-        (("tester", returned, 5), dict(at=BASE - timedelta(seconds=1)), VE, "bad_time"),
-        (("tester", returned, 5), dict(at=BASE), CE, "duplicate_survey"),
-        (("tester", 2**63 - 1, 5), dict(at=BASE), NE, "rental_not_found"),
-    ]
-    for args, kwargs, error, code in cases:
-        with raises_code(error, code):
-            cs.record_survey(store, *args, **kwargs)
-    with raises_code(VE, "bad_int") as caught:
-        cs.record_survey(store, "tester", 10**5000, 5, at=BASE)
-    assert len(str(caught.value)) < 200  # absurd ids are never rendered
-    # Filter validation order: customer shape, existence, then score cap.
-    with raises_code(VE, "blank"):
-        cs.list_surveys(store, customer_code=" ", max_score=9)
-    with raises_code(VE, "bad_code"):
-        cs.list_surveys(store, customer_code="NO PE", max_score=9)
-    with raises_code(NE, "customer_not_found"):
-        cs.list_surveys(store, customer_code="NOPE-1", max_score=9)
-    for cap in (0, 6, True, 10**5000):
-        with raises_code(VE, "bad_int"):
-            cs.list_surveys(store, max_score=cap)
-        with raises_code(VE, "bad_int"):
-            cs.low_score_followups(store, threshold=cap)
-    with raises_code(VE, "bad_time"):
-        cs.survey_summary(store, starts_at="junk", ends_at="also junk")
-    with raises_code(VE, "bad_window"):
-        cs.survey_summary(store, starts_at=stamp(BASE), ends_at=stamp(BASE))
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        cases: list[tuple[tuple[Any, ...], dict[str, Any], type[Exception], str]] = [
+            (("  ", 0, 9), {}, VE, "blank"),  # actor first
+            (("x" * 121, 0, 9), {}, VE, "too_long"),
+            (("tester", 0, 9), {}, VE, "bad_int"),  # rental before score
+            (("tester", fresh, 9), dict(comment="x" * 1001), VE, "bad_int"),
+            (("tester", fresh, 5), dict(comment=5, at="junk"), VE, "bad_text"),
+            (("tester", fresh, 5), dict(comment="x" * 1001, at="junk"), VE, "too_long"),
+            (("tester", 9999, 5), dict(at="junk"), VE, "bad_time"),
+            (("tester", still_out, 5), dict(at=BASE), SE, "rental_not_returned"),
+            (("tester", returned, 5), dict(at=BASE - timedelta(seconds=1)), VE, "bad_time"),
+            (("tester", returned, 5), dict(at=BASE), CE, "duplicate_survey"),
+            (("tester", 2**63 - 1, 5), dict(at=BASE), NE, "rental_not_found"),
+        ]
+        for args, kwargs, error, code in cases:
+            with raises_code(error, code):
+                cs.record_survey(store, *args, **kwargs)
+        with raises_code(VE, "bad_int") as caught:
+            cs.record_survey(store, "tester", 10**5000, 5, at=BASE)
+        assert len(str(caught.value)) < 200  # absurd ids are never rendered
+        # Filter validation order: customer shape, existence, then score cap.
+        with raises_code(VE, "blank"):
+            cs.list_surveys(store, customer_code=" ", max_score=9)
+        with raises_code(VE, "bad_code"):
+            cs.list_surveys(store, customer_code="NO PE", max_score=9)
+        with raises_code(NE, "customer_not_found"):
+            cs.list_surveys(store, customer_code="NOPE-1", max_score=9)
+        for cap in (0, 6, True, 10**5000):
+            assert_refusals(
+                VE,
+                ("bad_int", lambda cap=cap: cs.list_surveys(store, max_score=cap)),
+                ("bad_int", lambda cap=cap: cs.low_score_followups(store, threshold=cap)),
+            )
+        with raises_code(VE, "bad_time"):
+            cs.survey_summary(store, starts_at="junk", ends_at="also junk")
+        with raises_code(VE, "bad_window"):
+            cs.survey_summary(store, starts_at=stamp(BASE), ends_at=stamp(BASE))
     # Boundaries admitted exactly: 120-char actor, 1000-char comment, at return.
     survey = cs.record_survey(store, "a" * 120, fresh, 1, " " + "x" * 1000 + " ", at=BASE)
     assert survey["recorded_by"] == "a" * 120 and len(survey["comment"]) == 1000
@@ -397,11 +398,10 @@ def test_corrupt_marker_matrix(store: Store) -> None:
         store, starts_at="2030-01-01T00:00:00Z", ends_at="2030-02-01T00:00:00Z"
     )
     assert windowed["count"] == 0 and windowed["unreadable_records"] == unreadable
-    before = snapshot(store)
-    for rental_id in rentals:  # a corrupt marker blocks recording, writing nothing
-        with raises_code(SE, "survey_corrupt"):
-            cs.record_survey(store, "tester", rental_id, 5, at=BASE)
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        for rental_id in rentals:  # a corrupt marker blocks recording, writing nothing
+            with raises_code(SE, "survey_corrupt"):
+                cs.record_survey(store, "tester", rental_id, 5, at=BASE)
     # Wrong entity/action markers are not surveys and do not block.
     other = make_rental(store, 1, [world["assets"][0]], BASE)
     with store.transaction() as conn:
@@ -454,7 +454,7 @@ def test_current_register_attribution(store: Store) -> None:
     assert cs.low_score_followups(store)["followups"][0]["customer_contact"] == "new@example"
 
 
-def test_cli_survey_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_survey_law(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     with Store.open(tmp_path / "kitward.db") as store:
         world = build_world(store)

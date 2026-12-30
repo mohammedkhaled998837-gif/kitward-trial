@@ -32,7 +32,6 @@ Scope reservation counts are incidences; window count is bookings.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_charge_trend import _checked_moment
@@ -45,17 +44,18 @@ from kitward.asset_discount_trend_cohort import blank_month as _blank_month
 from kitward.asset_discount_trend_reading import decorate as _decorate
 from kitward.asset_discount_trend_reading import reasons as _reasons
 from kitward.asset_discount_trend_reading import trend as _trend
-from kitward.store import Store
+from kitward.trend_engine import TrendSpec, register, spec_report, spec_rows
 from kitward.trend_support import MONEY_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall
 from kitward.trend_support import asset_scaffold_fn as _scaffold_fn
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
 from kitward.trend_support import derived_money_report_fn as _report_fn
 from kitward.trend_support import trend_extra_fn as _extra_fn
 
-Instant = datetime | str
-
 __all__ = [
+    "SPEC",
     "_DIRECTIONS",
     "_MONEY_KEYS",
     "_SUM_KEYS",
@@ -101,22 +101,36 @@ _report = _report_fn(
 )
 
 
-def asset_discount_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Monthly quote-discount trend per asset; read-only. Bad instants,
-    reversed/empty or >10-year windows and unknown filters refused;
-    ``limit`` caps the list only."""
-    return _report(store, starts_at, ends_at, depot_code, category_code, limit)
+def _build(call: TrendCall) -> dict[str, Any]:
+    return _report(
+        call.store,
+        call.starts_at,
+        call.ends_at,
+        call.depot_code,
+        call.category_code,
+        call.limit,
+    )
 
+
+# The report definition: metric, scope and the attribution rule --
+# the quote allocated across lines in proportion to list share.
+SPEC = register(
+    TrendSpec(
+        metric="discount",
+        scope="asset",
+        attribution="proportional_list",
+        report_name="asset_discount_trend_report",
+        doc="Monthly quote-discount trend per asset; read-only. Bad instants,\n"
+        "    reversed/empty or >10-year windows and unknown filters refused;\n"
+        "    ``limit`` caps the list only.",
+        options=("depot_code", "category_code", "limit"),
+        build=_build,
+        rows=_rows_fn("discount_cents", "asset_discount_trend_report"),
+    )
+)
+
+asset_discount_trend_report = spec_report(SPEC)
 
 asset_discount_trend = _single_fn(asset_discount_trend_report)
 
-
-asset_discount_trend_rows = _rows_fn("discount_cents", "asset_discount_trend_report")
+asset_discount_trend_rows = spec_rows(SPEC)

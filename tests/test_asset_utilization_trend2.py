@@ -11,47 +11,31 @@ after the window, so both leave the fleet figures.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone
 
-import pytest
-
+from conftest import TREND_APR_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
+    assert_counts,
+    assert_direction_counts,
+    assert_rows_sum,
+    assert_trend_validation,
     insert_asset,
     insert_category,
     insert_customer,
     insert_depot,
     insert_maintenance,
-    insert_reservation,
     insert_transfer,
+    raises_code,
+    trend_world,
 )
 from kitward import asset_utilization_trend2 as trend
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
+from trend_seeders import book_asset_span as _book
 
 UTC = timezone.utc
 DAY = 86_400
-START = "2026-01-01T00:00:00Z"
-END = "2026-04-01T00:00:00Z"
-
-
-def _book(
-    store: Store,
-    customer: int,
-    asset: int,
-    starts_at: str,
-    ends_at: str,
-    *,
-    status: str = "confirmed",
-) -> None:
-    insert_reservation(
-        store,
-        customer,
-        [(asset, 10_000)],
-        starts_at=starts_at,
-        ends_at=ends_at,
-        status=status,
-        quoted_cents=10_000,
-    )
 
 
 def _seed(store: Store) -> None:
@@ -116,32 +100,25 @@ def _seed(store: Store) -> None:
     )
 
 
+world = trend_world(_seed)
+
+
 def _asset(report: dict, code: str) -> dict:
     return next(row for row in report["assets"] if row["asset_code"] == code)
 
 
-def test_monthly_trend_is_exact(store: Store) -> None:
-    _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = trend.monthly_utilization_trend_report(store, START, END)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
+def test_monthly_trend_is_exact(world: Store) -> None:
+    before = world.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
+    report = trend.monthly_utilization_trend_report(world, START, END)
+    after = world.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
     assert before is not None and after is not None and before["n"] == after["n"]
 
-    assert [row["asset_code"] for row in report["assets"]] == [
-        "GEN-1",
-        "DRILL-1",
-        "NEW-1",
-        "GEN-2",
-    ]
+    assert [row["asset_code"] for row in report["assets"]] == ["GEN-1", "DRILL-1", "NEW-1", "GEN-2"]
     gen1 = _asset(report, "GEN-1")
     assert gen1["rank"] == 1
     assert [m["month"] for m in gen1["months"]] == ["2026-01", "2026-02", "2026-03"]
     assert all(m["complete"] for m in gen1["months"])
-    assert [m["booked_seconds"] for m in gen1["months"]] == [
-        int(15.5 * DAY),
-        14 * DAY,
-        31 * DAY,
-    ]
+    assert [m["booked_seconds"] for m in gen1["months"]] == [int(15.5 * DAY), 14 * DAY, 31 * DAY]
     assert [m["utilization_percent"] for m in gen1["months"]] == [50.0, 50.0, 100.0]
     assert [m["delta_percentage_points"] for m in gen1["months"]] == [None, 0.0, 50.0]
     assert [m["reservation_lines"] for m in gen1["months"]] == [2, 1, 1]
@@ -221,20 +198,8 @@ def test_monthly_trend_is_exact(store: Store) -> None:
     assert totals["transfer_seconds"] == 7 * DAY
     assert totals["idle_seconds"] == 149 * DAY
     assert totals["utilization_percent"] == 38.41
-    assert totals["band_counts"] == {
-        "high": 0,
-        "healthy": 2,
-        "moderate": 1,
-        "low": 0,
-        "idle": 1,
-        "unrated": 0,
-    }
-    assert totals["direction_counts"] == {
-        "improving": 1,
-        "stable": 1,
-        "declining": 2,
-        "insufficient_data": 0,
-    }
+    assert_counts(totals, "band_counts", high=0, healthy=2, moderate=1, low=0, idle=1, unrated=0)
+    assert_direction_counts(totals, improving=1, stable=1, declining=2, insufficient_data=0)
     assert totals["best_asset"] == "GEN-1"
     assert totals["worst_asset"] == "GEN-2"
 
@@ -250,10 +215,9 @@ def test_monthly_trend_is_exact(store: Store) -> None:
     assert sum(row["booked_seconds"] for row in report["by_category"]) == totals["booked_seconds"]
 
 
-def test_partial_months_filters_limit_and_single(store: Store) -> None:
-    _seed(store)
+def test_partial_months_filters_limit_and_single(world: Store) -> None:
     partial = trend.monthly_utilization_trend_report(
-        store, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z"
+        world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z"
     )
     gen1 = _asset(partial, "GEN-1")
     assert [m["complete"] for m in gen1["months"]] == [False, False]
@@ -261,37 +225,35 @@ def test_partial_months_filters_limit_and_single(store: Store) -> None:
     assert [m["utilization_percent"] for m in gen1["months"]] == [8.82, 100.0]
     assert gen1["change_percentage_points"] == 91.18
 
-    south = trend.monthly_utilization_trend_report(store, START, END, depot_code="SOUTH")
+    south = trend.monthly_utilization_trend_report(world, START, END, depot_code="SOUTH")
     assert [row["asset_code"] for row in south["assets"]] == ["DRILL-1"]
     assert south["totals"]["asset_count"] == 1
     assert [row["depot_code"] for row in south["by_depot"]] == ["SOUTH"]
 
-    limited = trend.monthly_utilization_trend_report(store, START, END, limit=1)
+    limited = trend.monthly_utilization_trend_report(world, START, END, limit=1)
     assert [row["asset_code"] for row in limited["assets"]] == ["GEN-1"]
     assert limited["totals"]["booked_seconds"] == 121 * DAY
 
-    single = trend.asset_monthly_utilization(store, "DRILL-1", START, END)
+    single = trend.asset_monthly_utilization(world, "DRILL-1", START, END)
     assert single["rank"] == 2
     assert single["utilization_percent"] == 51.67
-    retired = trend.asset_monthly_utilization(store, "OLD-1", START, END)
+    retired = trend.asset_monthly_utilization(world, "OLD-1", START, END)
     assert retired["rank"] is None
     assert retired["rentable"] is False
     assert retired["utilization_percent"] == 34.44
 
     rows = trend.monthly_utilization_trend_rows(
-        trend.monthly_utilization_trend_report(store, START, END)
+        trend.monthly_utilization_trend_report(world, START, END)
     )
     assert len(rows) == 12
-    assert sum(row["booked_seconds"] for row in rows) == 121 * DAY
-    with pytest.raises(ValidationError) as excinfo:
+    assert_rows_sum(rows, "booked_seconds", 121 * DAY)
+    with raises_code(ValidationError, "bad_report"):
         trend.monthly_utilization_trend_rows({"assets": "nope"})
-    assert excinfo.value.code == "bad_report"
 
 
-def test_offset_equivalence_and_empty_store(store: Store) -> None:
-    _seed(store)
+def test_offset_equivalence_and_empty_store(world: Store) -> None:
     offset = trend.monthly_utilization_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00"
+        world, "2026-01-01T02:00:00+02:00", "2026-04-01T02:00:00+02:00"
     )
     assert offset["starts_at"] == START
     assert offset["totals"]["booked_seconds"] == 121 * DAY
@@ -306,49 +268,19 @@ def test_empty_store(store: Store) -> None:
     assert report["by_depot"] == []
 
 
-def test_validation(store: Store) -> None:
-    _seed(store)
-    with pytest.raises(ValidationError) as excinfo:
-        trend.monthly_utilization_trend_report(store, END, START)
-    assert excinfo.value.code == "bad_window"
-    with pytest.raises(ValidationError) as excinfo:
-        trend.monthly_utilization_trend_report(store, "2026-01-01T00:00:00.500Z", END)
-    assert excinfo.value.code == "bad_time"
-    with pytest.raises(ValidationError) as excinfo:
-        trend.monthly_utilization_trend_report(store, datetime(2026, 1, 1), END)
-    assert excinfo.value.code == "bad_time"
+def test_validation(world: Store) -> None:
+    assert_trend_validation(
+        trend.monthly_utilization_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-04-01T00:00:00Z",
+    )
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-        def tzname(self, dt: datetime | None) -> str | None:
-            return None
-
-        def dst(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-    with pytest.raises(ValidationError) as excinfo:
-        trend.monthly_utilization_trend_report(
-            store, datetime(2026, 1, 1, tzinfo=OffsetLess()), END
-        )
-    assert excinfo.value.code == "bad_time"
-    for bad_limit in (0, True):
-        with pytest.raises(ValidationError) as excinfo:
-            trend.monthly_utilization_trend_report(store, START, END, limit=bad_limit)
-        assert excinfo.value.code == "bad_int"
-    with pytest.raises(ValidationError) as excinfo:
-        trend.monthly_utilization_trend_report(store, START, END, limit=10**5000)
-    assert excinfo.value.code == "bad_int"
-    with pytest.raises(NotFoundError) as excinfo:
-        trend.monthly_utilization_trend_report(store, START, END, depot_code="NOWHERE")
-    assert excinfo.value.code == "depot_not_found"
-    with pytest.raises(NotFoundError) as excinfo:
-        trend.monthly_utilization_trend_report(store, START, END, category_code="NOWHERE")
-    assert excinfo.value.code == "category_not_found"
-    with pytest.raises(NotFoundError) as excinfo:
-        trend.asset_monthly_utilization(store, "NOPE-1", START, END)
-    assert excinfo.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as excinfo:
-        trend.asset_monthly_utilization(store, "FUTURE-1", START, END)
-    assert excinfo.value.code == "bad_time"
+    with raises_code(NotFoundError, "depot_not_found"):
+        trend.monthly_utilization_trend_report(world, START, END, depot_code="NOWHERE")
+    with raises_code(NotFoundError, "category_not_found"):
+        trend.monthly_utilization_trend_report(world, START, END, category_code="NOWHERE")
+    with raises_code(NotFoundError, "asset_not_found"):
+        trend.asset_monthly_utilization(world, "NOPE-1", START, END)
+    with raises_code(ValidationError, "bad_time"):
+        trend.asset_monthly_utilization(world, "FUTURE-1", START, END)

@@ -23,7 +23,7 @@ from typing import Any
 
 from kitward.errors import NotFoundError, StateError, ValidationError
 from kitward.markers import stored_moment
-from kitward.store import Store
+from kitward.store import Store, coded_row
 from kitward.timeparse import format_instant, require_window
 
 # Statuses that hold an asset against other bookings. Drafts hold nothing,
@@ -62,25 +62,30 @@ def checked_window(starts_at: datetime, ends_at: datetime) -> tuple[str, str]:
 
 def customer_row(store: Store, customer_code: str) -> dict[str, Any]:
     """The customer a selection is for, or NotFoundError naming the code."""
-    row = store.fetch_one(
-        "SELECT id, code, name, blocked FROM customers WHERE code = ?",
-        (customer_code,),
+    return coded_row(
+        store,
+        "customers",
+        customer_code,
+        field="customer_code",
+        noun="customer",
+        columns="id, code, name, blocked",
+        clean=False,
+        exists_message=True,
     )
-    if row is None:
-        raise NotFoundError(f"customer {customer_code!r} does not exist")
-    return row
 
 
 def asset_row(store: Store, asset_code: str) -> dict[str, Any]:
-    row = store.fetch_one(
-        "SELECT id, code, name, status, daily_rate_cents, deposit_cents, "
-        "hourly_rate_cents, half_day_rate_cents, minimum_hours "
-        "FROM assets WHERE code = ?",
-        (asset_code,),
+    return coded_row(
+        store,
+        "assets",
+        asset_code,
+        field="asset_code",
+        noun="asset",
+        columns="id, code, name, status, daily_rate_cents, deposit_cents, "
+        "hourly_rate_cents, half_day_rate_cents, minimum_hours",
+        clean=False,
+        exists_message=True,
     )
-    if row is None:
-        raise NotFoundError(f"asset {asset_code!r} does not exist")
-    return row
 
 
 def _kit_asset_rows(store: Store, kit_code: str) -> list[dict[str, Any]]:

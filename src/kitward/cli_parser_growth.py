@@ -11,22 +11,16 @@ behaviour are unchanged.
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Callable
 from datetime import datetime
-from functools import partial
 
-from kitward.cli_parser_support import Option, add_command, add_group
+from kitward.cli_parser_support import Option, SubParsers, register_helpers
 
 
 def register_growth_ops(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser],
-    *,
-    _money: Callable[[str], int],
-    _instant: Callable[[str], datetime],
+    sub: SubParsers, *, _money: Callable[[str], int], _instant: Callable[[str], datetime]
 ) -> None:
-    group = partial(add_group, sub)
-    add = partial(add_command, instant=_instant, money=_money)
+    group, add = register_helpers(sub, money=_money, instant=_instant)
 
     # Claim shapes shared by warranty and insurance claims.
     resolve_shape: tuple[Option, ...] = (

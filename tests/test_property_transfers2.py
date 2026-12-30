@@ -25,7 +25,7 @@ import random
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from conftest import OffsetlessTz, audit_count, insert_transfer, raises_code
+from conftest import OffsetlessTz, audit_count, insert_transfer, raises_code, unchanged
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 from kitward.transfers import (
@@ -104,10 +104,7 @@ class TransferModel:
         return sorted(rows, key=lambda row: (row[4], row[0]))
 
 
-ERROR_TYPES = {
-    "same_depot": ValidationError,
-    "transfer_conflict": ConflictError,
-}
+ERROR_TYPES = {"same_depot": ValidationError, "transfer_conflict": ConflictError}
 
 
 def refusal_type(code: str) -> type[Exception]:
@@ -305,26 +302,25 @@ def test_listing_order_filters_and_read_only_are_exact(store: Store, actor: str)
     ]
     ordered = sorted(model, key=lambda row: (row[2], row[0]))
 
-    before = snapshot(store)
-    everything = list_transfers(store)
-    assert [
-        (row["id"], row["asset_code"], row["starts_at"], row["ends_at"], row["status"])
-        for row in everything
-    ] == ordered
-    for code in ASSETS:
-        assert [row["id"] for row in list_transfers(store, asset_code=code)] == [
-            row[0] for row in ordered if row[1] == code
-        ]
-    for status in ("planned", "in_transit", "received", "cancelled"):
-        assert [row["id"] for row in list_transfers(store, status=status)] == [
-            row[0] for row in ordered if row[4] == status
-        ]
+    with unchanged(store, snapshot) as before:
+        everything = list_transfers(store)
+        assert [
+            (row["id"], row["asset_code"], row["starts_at"], row["ends_at"], row["status"])
+            for row in everything
+        ] == ordered
         for code in ASSETS:
-            assert [row["id"] for row in list_transfers(store, asset_code=code, status=status)] == [
-                row[0] for row in ordered if row[1] == code and row[4] == status
+            assert [row["id"] for row in list_transfers(store, asset_code=code)] == [
+                row[0] for row in ordered if row[1] == code
             ]
-    # Listing is a pure read, filters and all.
-    assert snapshot(store) == before
+        for status in ("planned", "in_transit", "received", "cancelled"):
+            assert [row["id"] for row in list_transfers(store, status=status)] == [
+                row[0] for row in ordered if row[4] == status
+            ]
+            for code in ASSETS:
+                assert [
+                    row["id"] for row in list_transfers(store, asset_code=code, status=status)
+                ] == [row[0] for row in ordered if row[1] == code and row[4] == status]
+        # Listing is a pure read, filters and all.
     assert audit_count(store) == 0
 
     with raises_code(NotFoundError, "asset_not_found"):
@@ -385,12 +381,7 @@ def test_plan_input_validation_leaves_no_trace(store: Store, actor: str) -> None
         refused(ValidationError, "bad_time", starts_at=moment)
     refused(ValidationError, "bad_window", starts_at=at(12), ends_at=at(12))
     refused(ValidationError, "bad_window", starts_at=at(12), ends_at=at(10))
-    refused(
-        ValidationError,
-        "bad_window",
-        starts_at=at(10),
-        ends_at=at(10) - timedelta(seconds=1),
-    )
+    refused(ValidationError, "bad_window", starts_at=at(10), ends_at=at(10) - timedelta(seconds=1))
     # Codes: blank, malformed, over-long and unknown, asset before depot.
     refused(ValidationError, "blank", asset_code="")
     refused(ValidationError, "bad_code", asset_code="bad code!")
@@ -447,10 +438,7 @@ def test_offsets_canonicalise_and_touching_windows_plan(store: Store, actor: str
     assert planned["note"] == "harbour job"
     audit = store.fetch_all("SELECT actor, detail FROM audit_log ORDER BY id")
     assert [(row["actor"], row["detail"]) for row in audit] == [
-        (
-            "op-7",
-            "asset EXC-1 to depot SOUTH 2026-03-12T09:00:00Z to 2026-03-14T09:00:00Z",
-        )
+        ("op-7", "asset EXC-1 to depot SOUTH 2026-03-12T09:00:00Z to 2026-03-14T09:00:00Z")
     ]
     # A window touching the first at its end, written in another
     # offset, does not clash; one second of overlap does.

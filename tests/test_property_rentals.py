@@ -27,7 +27,7 @@ helpers and snapshot proof defined here.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from conftest import (
@@ -41,12 +41,13 @@ from conftest import (
     insert_reservation,
     raises_code,
     stamp,
+    tables_snapshot,
+    unchanged,
 )
 from kitward import bookings, extensions, ledger, rentals, turnaround
 from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY = timedelta(days=1)
 GRACE = timedelta(hours=2)
 DAY_SECONDS = 24 * 60 * 60
@@ -106,10 +107,7 @@ def snapshot(store: Store) -> tuple[Any, ...]:
     """Every table a rental mutation may touch, for refusal proofs."""
     return (
         audit_count(store),
-        store.fetch_all("SELECT * FROM rentals ORDER BY id"),
-        store.fetch_all("SELECT * FROM reservations ORDER BY id"),
-        store.fetch_all("SELECT * FROM charges ORDER BY id"),
-        store.fetch_all("SELECT * FROM payments ORDER BY id"),
+        *tables_snapshot(store, "rentals", "reservations", "charges", "payments", order="1, 2"),
         store.fetch_all("SELECT id, status, meter_hours FROM assets ORDER BY id"),
     )
 
@@ -229,8 +227,7 @@ class RentalModel:
             # The reservation window and the rental due instant are
             # one fact stated twice; they never drift apart.
             reservation = store.fetch_one(
-                "SELECT status, ends_at FROM reservations WHERE id = ?",
-                (row["reservation_id"],),
+                "SELECT status, ends_at FROM reservations WHERE id = ?", (row["reservation_id"],)
             )
             assert reservation is not None
             assert reservation["status"] == "fulfilled", step
@@ -239,9 +236,7 @@ class RentalModel:
             assert charge_pairs(statement["charges"]) == model["charges"], step
             assert statement["charges_cents"] == sum(amount for _, amount in model["charges"])
             assert statement["payments_cents"] == model["settled"], step
-            assert statement["balance_cents"] == (statement["charges_cents"] - model["settled"]), (
-                step
-            )
+            assert statement["balance_cents"] == statement["charges_cents"] - model["settled"], step
             assert statement["deposit_refunded_cents"] == model["refunded"], step
             assert 0 <= model["refunded"] <= model["deposit"], step
         for code in CUSTOMERS:
@@ -492,20 +487,10 @@ def test_extension_split_charges_exactly_the_single_jump(store: Store, actor: st
         jump_asset = make_asset(store, f"JUMP-{case:02d}", rate)
         step_asset = make_asset(store, f"STEP-{case:02d}", rate)
         jump = make_rental(
-            store,
-            actor,
-            lines=[(jump_asset, rate)],
-            starts=starts,
-            ends=due,
-            quoted_cents=quoted,
+            store, actor, lines=[(jump_asset, rate)], starts=starts, ends=due, quoted_cents=quoted
         )
         stepped = make_rental(
-            store,
-            actor,
-            lines=[(step_asset, rate)],
-            starts=starts,
-            ends=due,
-            quoted_cents=quoted,
+            store, actor, lines=[(step_asset, rate)], starts=starts, ends=due, quoted_cents=quoted
         )
         final_due = due + timedelta(seconds=rng.randint(1, 6 * DAY_SECONDS))
         extra = expected_billable_days(starts, final_due) - expected_billable_days(starts, due)
@@ -541,9 +526,7 @@ def test_extension_grace_spent_and_unspent_boundaries(store: Store, actor: str) 
     # A whole-day hire has its grace unspent: extending to due+grace
     # is free, one second past bills a whole day.
     asset = make_asset(store, "GRACE-1", 10_000)
-    rental = make_rental(
-        store, actor, lines=[(asset, 10_000)], ends=START + DAY, quoted_cents=10_000
-    )
+    rental = make_rental(store, actor, lines=[(asset, 10000)], ends=START + DAY, quoted_cents=10000)
     free = extensions.extend_rental(store, actor, int(rental["id"]), START + DAY + GRACE)
     assert free["extension"]["extra_days"] == 0
     assert free["extension"]["charge"] is None
@@ -556,11 +539,7 @@ def test_extension_grace_spent_and_unspent_boundaries(store: Store, actor: str) 
     # the first second of extension bills the next day.
     asset = make_asset(store, "GRACE-2", 10_000)
     rental = make_rental(
-        store,
-        actor,
-        lines=[(asset, 10_000)],
-        ends=START + timedelta(hours=26),
-        quoted_cents=10_000,
+        store, actor, lines=[(asset, 10_000)], ends=START + timedelta(hours=26), quoted_cents=10_000
     )
     billed = extensions.extend_rental(
         store, actor, int(rental["id"]), START + timedelta(hours=26, seconds=1)
@@ -569,10 +548,9 @@ def test_extension_grace_spent_and_unspent_boundaries(store: Store, actor: str) 
     assert billed["extension"]["charge_cents"] == 10_000
     # A due instant that does not move forward is refused typed,
     # by quote and extend alike, without a trace.
-    before = snapshot(store)
-    for target in (START + timedelta(hours=26, seconds=1), START):
-        with raises_code(ValidationError, "bad_window"):
-            extensions.quote_extension(store, int(rental["id"]), target)
-        with raises_code(ValidationError, "bad_window"):
-            extensions.extend_rental(store, actor, int(rental["id"]), target)
-    assert snapshot(store) == before
+    with unchanged(store, snapshot):
+        for target in (START + timedelta(hours=26, seconds=1), START):
+            with raises_code(ValidationError, "bad_window"):
+                extensions.quote_extension(store, int(rental["id"]), target)
+            with raises_code(ValidationError, "bad_window"):
+                extensions.extend_rental(store, actor, int(rental["id"]), target)

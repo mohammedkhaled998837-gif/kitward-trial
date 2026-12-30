@@ -2,14 +2,11 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
+from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, ymd_h as D, unchanged
 from kitward import customer_growth as cg
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 def pct(fr):
     mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator)) / 100
 # code, blocked
@@ -80,28 +77,29 @@ def model(start, end, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "prior_starts_at": stamp(prior_start),
         "customers": rows[:limit] if limit is not None else rows, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys((*BANDS, "truncated", "no_contribution", "no_share", "tie"), 0)
-    fixed = [(D(2026, 3, 1, 0), D(2026, 4, 1, 0)), (D(2026, 1, 1, 0), D(2027, 1, 1, 0)),
-        (D(2025, 1, 1, 0), D(2025, 7, 1, 0)), (D(2026, 10, 1, 0), D(2027, 1, 1, 0)),
-        (D(2024, 1, 1, 0), D(2024, 4, 1, 0))]
-    cases = [(s, e, lim) for s, e in fixed for lim in (None, 1, 1000)]
-    for _ in range(160):
-        start = D(2024, 6, 1, 0) + timedelta(days=rng.randrange(0, 900), hours=rng.randrange(0, 24))
-        cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365, 730))),
-            rng.choice((None, 1, 3, 1000))))
-    for start, end, limit in cases:
-        got = cg.growth_report(store, stamp(start), stamp(end), limit=limit)
-        assert got == model(start, end, limit)
-        full = model(start, end)
-        for row in full["customers"]:
-            seen[row["band"]] += 1
-            seen["no_contribution"] += row["contribution_percent"] is None
-            seen["no_share"] += row["current_share_percent"] is None
-        changes = [r["change_cents"] for r in full["customers"]]
-        seen["tie"] += len(changes) != len(set(changes))
-        seen["truncated"] += limit is not None and len(got["customers"]) < len(full["customers"])
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys((*BANDS, "truncated", "no_contribution", "no_share", "tie"), 0)
+        fixed = [(D(2026, 3, 1, 0), D(2026, 4, 1, 0)), (D(2026, 1, 1, 0), D(2027, 1, 1, 0)),
+            (D(2025, 1, 1, 0), D(2025, 7, 1, 0)), (D(2026, 10, 1, 0), D(2027, 1, 1, 0)),
+            (D(2024, 1, 1, 0), D(2024, 4, 1, 0))]
+        cases = [(s, e, lim) for s, e in fixed for lim in (None, 1, 1000)]
+        for _ in range(160):
+            start = D(2024, 6, 1, 0) + timedelta(days=rng.randrange(0, 900), hours=rng.randrange(0, 24))
+            cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365, 730))),
+                rng.choice((None, 1, 3, 1000))))
+        for start, end, limit in cases:
+            got = cg.growth_report(store, stamp(start), stamp(end), limit=limit)
+            assert got == model(start, end, limit)
+            full = model(start, end)
+            for row in full["customers"]:
+                seen[row["band"]] += 1
+                seen["no_contribution"] += row["contribution_percent"] is None
+                seen["no_share"] += row["current_share_percent"] is None
+            changes = [r["change_cents"] for r in full["customers"]]
+            seen["tie"] += len(changes) != len(set(changes))
+            seen["truncated"] += limit is not None and len(got["customers"]) < len(full["customers"])
     assert all(seen[k] >= 3 for k in seen), seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = cg.growth_report(store, "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z")
@@ -135,10 +133,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             datetime(2026, 3, 1), datetime(2026, 3, 1, tzinfo=OffsetlessTz()),
             datetime(2026, 3, 1, 0, 0, 0, 500000, tzinfo=UTC)):
         for args in ((bad, stamp(end)), (stamp(start), bad)):
-            with raises_code(ValidationError, "bad_time") as caught: cg.growth_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+            with raises_code(ValidationError, "bad_time", short=True): cg.growth_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     store = Store.open(db)
     cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     for at, until, amount in (("2026-02-10T09:00:00Z", "2026-02-12T09:00:00Z", 10000),

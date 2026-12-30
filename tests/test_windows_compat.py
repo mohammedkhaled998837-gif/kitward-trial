@@ -62,23 +62,18 @@ def test_create_private_file_tightens_existing_file(tmp_path: Path) -> None:
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
-def test_secret_file_read_without_geteuid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    mounted = tmp_path / "dsn"
-    mounted.write_text(f"{DSN}\n", encoding="utf-8")
-    mounted.chmod(0o600)
-    monkeypatch.delattr(os, "geteuid", raising=False)
-    value = secrets.get_secret(NAME, environ={f"{NAME}_FILE": str(mounted)})
-    assert value is not None and value.reveal() == DSN
-
-
-def test_secret_file_mode_not_checked_without_geteuid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "mode", [0o600, 0o666], ids=["read_without_geteuid", "mode_not_checked_without_geteuid"]
+)
+def test_secret_file_without_geteuid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
 ) -> None:
     # Windows mode bits always read 0666, so without os.geteuid the
-    # mode cannot be checked and must not refuse the secret.
+    # mode cannot be checked and must not refuse the secret; the
+    # owner-only 0600 mount reads the same way.
     mounted = tmp_path / "dsn"
     mounted.write_text(f"{DSN}\n", encoding="utf-8")
-    mounted.chmod(0o666)
+    mounted.chmod(mode)
     monkeypatch.delattr(os, "geteuid", raising=False)
     value = secrets.get_secret(NAME, environ={f"{NAME}_FILE": str(mounted)})
     assert value is not None and value.reveal() == DSN

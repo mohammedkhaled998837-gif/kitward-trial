@@ -35,12 +35,7 @@ from kitward.money import format_money
 from kitward.store import Store
 from kitward.validation import require_code, require_int
 
-__all__ = [
-    "asset_label",
-    "kit_packing_list",
-    "label_sheet",
-    "rental_handover_sheet",
-]
+__all__ = ["asset_label", "kit_packing_list", "label_sheet", "rental_handover_sheet"]
 
 _ASSET_SELECT = (
     "SELECT assets.*, categories.code AS category_code, "
@@ -106,9 +101,7 @@ def asset_label(store: Store, asset_code: str, width: int = 42) -> str:
 
 
 def _sheet_assets(
-    store: Store,
-    asset_codes: Sequence[str] | None,
-    depot_code: str | None,
+    store: Store, asset_codes: Sequence[str] | None, depot_code: str | None
 ) -> list[dict[str, Any]]:
     depot = registry.get_depot(store, depot_code) if depot_code is not None else None
     if asset_codes is None:
@@ -116,8 +109,7 @@ def _sheet_assets(
             rows = store.fetch_all(_ASSET_SELECT + " ORDER BY assets.code")
         else:
             rows = store.fetch_all(
-                _ASSET_SELECT + " WHERE assets.depot_id = ? ORDER BY assets.code",
-                (depot["id"],),
+                _ASSET_SELECT + " WHERE assets.depot_id = ? ORDER BY assets.code", (depot["id"],)
             )
     else:
         if isinstance(asset_codes, str) or not isinstance(asset_codes, (list, tuple)):
@@ -133,8 +125,7 @@ def _sheet_assets(
             raise ValidationError("no assets selected for labels", code="empty_selection")
         placeholders = ", ".join("?" for _ in cleaned)
         found = store.fetch_all(
-            _ASSET_SELECT + f" WHERE assets.code IN ({placeholders})",
-            tuple(cleaned),
+            _ASSET_SELECT + f" WHERE assets.code IN ({placeholders})", tuple(cleaned)
         )
         by_code = {_stored_text(row["code"], "asset code"): row for row in found}
         rows = []

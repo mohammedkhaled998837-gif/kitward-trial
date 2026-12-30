@@ -50,6 +50,33 @@ def distinct(events: list[dict[str, Any]], key: str) -> int:
     return len({event[key] for event in events})
 
 
+def breakdown_rows(
+    events: list[dict[str, Any]],
+    total: int,
+    key: str,
+    distinct_keys: tuple[tuple[str, str], ...],
+    extra: Any = None,
+) -> list[dict[str, Any]]:
+    """One breakdown: count, share, distinct counts and span per group."""
+    rows: list[dict[str, Any]] = []
+    for name, group_events in group(events, key).items():
+        first_at, last_at = span(group_events)
+        row: dict[str, Any] = {
+            key: name,
+            "event_count": len(group_events),
+            "share_percent": share(len(group_events), total),
+        }
+        for stem, event_key in distinct_keys:
+            row[f"{stem}_count"] = distinct(group_events, event_key)
+        if extra is not None:
+            row.update(extra(group_events))
+        row["first_at"] = first_at
+        row["last_at"] = last_at
+        rows.append(row)
+    rows.sort(key=lambda row: (-int(row["event_count"]), str(row[key])))
+    return rows
+
+
 def by_actor(
     events: list[dict[str, Any]], operators: Mapping[str, dict[str, Any]], total: int
 ) -> list[dict[str, Any]]:
@@ -82,48 +109,27 @@ def by_actor(
 
 
 def by_action(events: list[dict[str, Any]], total: int) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for action, group_events in group(events, "action").items():
-        first_at, last_at = span(group_events)
-        rows.append(
-            {
-                "action": action,
-                "event_count": len(group_events),
-                "share_percent": share(len(group_events), total),
-                "actor_count": distinct(group_events, "actor"),
-                "entity_count": distinct(group_events, "entity"),
-                "day_count": distinct(group_events, "date"),
-                "first_at": first_at,
-                "last_at": last_at,
-            }
-        )
-    rows.sort(key=lambda row: (-int(row["event_count"]), str(row["action"])))
-    return rows
+    return breakdown_rows(
+        events, total, "action", (("actor", "actor"), ("entity", "entity"), ("day", "date"))
+    )
 
 
 def by_entity(events: list[dict[str, Any]], total: int) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for entity, group_events in group(events, "entity").items():
-        first_at, last_at = span(group_events)
-        rows.append(
-            {
-                "entity": entity,
-                "event_count": len(group_events),
-                "share_percent": share(len(group_events), total),
-                "actor_count": distinct(group_events, "actor"),
-                "action_count": distinct(group_events, "action"),
-                "distinct_entity_id_count": len(
-                    {event["entity_id"] for event in group_events if event["entity_id"] is not None}
-                ),
-                "null_entity_id_count": sum(
-                    1 for event in group_events if event["entity_id"] is None
-                ),
-                "first_at": first_at,
-                "last_at": last_at,
-            }
-        )
-    rows.sort(key=lambda row: (-int(row["event_count"]), str(row["entity"])))
-    return rows
+    def extra(group_events: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "distinct_entity_id_count": len(
+                {event["entity_id"] for event in group_events if event["entity_id"] is not None}
+            ),
+            "null_entity_id_count": sum(1 for event in group_events if event["entity_id"] is None),
+        }
+
+    return breakdown_rows(
+        events,
+        total,
+        "entity",
+        (("actor", "actor"), ("action", "action")),
+        extra,
+    )
 
 
 def by_day(

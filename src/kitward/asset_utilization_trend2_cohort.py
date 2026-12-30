@@ -14,8 +14,9 @@ from typing import Any
 
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.store import Store
-from kitward.timeparse import format_instant, parse_instant
+from kitward.timeparse import format_instant
 from kitward.trend_support import Interval
+from kitward.trend_support import utilization_intervals as _intervals
 
 
 @dataclass(frozen=True)
@@ -40,27 +41,7 @@ def load(store: Store, start: datetime, end: datetime) -> CohortData:
         "c.code AS category_code",
     )
 
-    def intervals(query: str) -> dict[int, list[Interval]]:
-        grouped: dict[int, list[Interval]] = {}
-        for row in store.fetch_all(query, bounds):
-            span = (parse_instant(str(row["starts_at"])), parse_instant(str(row["ends_at"])))
-            grouped.setdefault(int(row["asset_id"]), []).append(span)
-        return grouped
-
-    booked_raw = intervals(
-        "SELECT rl.asset_id, r.starts_at, r.ends_at FROM reservation_lines rl "
-        "JOIN reservations r ON r.id = rl.reservation_id WHERE r.status IN "
-        "('confirmed', 'fulfilled') AND r.starts_at < ? AND r.ends_at > ?"
-    )
-
-    def events(table: str, statuses: str) -> dict[int, list[Interval]]:
-        return intervals(
-            f"SELECT asset_id, starts_at, ends_at FROM {table} "  # noqa: S608
-            f"WHERE status IN {statuses} AND starts_at < ? AND ends_at > ?"
-        )
-
-    maintenance = events("maintenance_orders", "('done', 'in_progress')")
-    transfers = events("transfers", "('received', 'in_transit')")
+    booked_raw, maintenance, transfers = _intervals(store, start, end)
 
     def counted(table: str, status: str) -> dict[int, int]:
         rows = store.fetch_all(

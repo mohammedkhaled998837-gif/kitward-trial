@@ -58,9 +58,9 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.demand_forecast_entry import category_entry as _category_entry
 from kitward.demand_forecast_model import DAY as _DAY
-from kitward.demand_forecast_model import SECONDS_PER_DAY as _SECONDS_PER_DAY
 from kitward.demand_forecast_model import Instant
 from kitward.demand_forecast_model import checked as _checked
 from kitward.demand_forecast_model import moment as _moment
@@ -71,20 +71,11 @@ from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_code
 
-__all__ = [
-    "Instant",
-    "category_demand_forecast",
-    "demand_forecast_report",
-    "demand_forecast_rows",
-]
+__all__ = ["Instant", "category_demand_forecast", "demand_forecast_report", "demand_forecast_rows"]
 
 
 def _daily_seconds(
-    store: Store,
-    start: datetime,
-    end: datetime,
-    *,
-    depot_id: int | None,
+    store: Store, start: datetime, end: datetime, *, depot_id: int | None
 ) -> dict[int, list[int]]:
     """Clipped demand seconds per category per day in ``[start, end)``."""
     days = (end - start).days

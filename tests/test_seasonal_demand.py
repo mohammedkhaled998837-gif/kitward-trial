@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
+    OffsetlessTz,
+    assert_refusals,
+    audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_reservation,
     raises_code,
+    unchanged,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.seasonal_demand import (
@@ -23,7 +30,6 @@ from kitward.seasonal_demand import (
 )
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY = 86400
 START = "2025-01-01T00:00:00Z"
 END = "2027-01-01T00:00:00Z"
@@ -31,10 +37,8 @@ END = "2027-01-01T00:00:00Z"
 
 def seed_world(store: Store) -> None:
     """Two years: POWER 60 demand days (Jan/Jul), LIFT 20 (April)."""
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     insert_category(store, "EMPTY")
     customer = insert_customer(store, "CUST-1")
     gen = insert_asset(store, "GEN-1", north, power)
@@ -218,10 +222,11 @@ def test_filters_limit_and_single_category(store: Store) -> None:
     assert single["totals"]["demand_seconds"] == 80 * DAY
     quiet = category_seasonal_demand(store, "EMPTY", START, END)
     assert quiet["category"]["seasonal_strength"] == "no_demand"
-    with raises_code(NotFoundError, "category_not_found"):
-        category_seasonal_demand(store, "NOPE", START, END)
-    with raises_code(NotFoundError, "depot_not_found"):
-        seasonal_demand_report(store, START, END, depot_code="NOPE")
+    assert_refusals(
+        NotFoundError,
+        ("category_not_found", lambda: category_seasonal_demand(store, "NOPE", START, END)),
+        ("depot_not_found", lambda: seasonal_demand_report(store, START, END, depot_code="NOPE")),
+    )
 
 
 def test_partial_window_clipping_and_coverage(store: Store) -> None:
@@ -285,20 +290,16 @@ def test_flat_demand_band_and_ratio(store: Store) -> None:
 
 def test_offset_equivalence_and_read_only(store: Store) -> None:
     seed_world(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before is not None
-    plain = seasonal_demand_report(store, START, END)
-    equivalent = seasonal_demand_report(
-        store, "2025-01-01T02:00:00+02:00", "2027-01-01T02:00:00+02:00"
-    )
-    assert equivalent == plain
-    as_datetimes = seasonal_demand_report(
-        store, datetime(2025, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)
-    )
-    assert as_datetimes == plain
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert after is not None
-    assert after["n"] == before["n"]
+    with unchanged(store, audit_count):
+        plain = seasonal_demand_report(store, START, END)
+        equivalent = seasonal_demand_report(
+            store, "2025-01-01T02:00:00+02:00", "2027-01-01T02:00:00+02:00"
+        )
+        assert equivalent == plain
+        as_datetimes = seasonal_demand_report(
+            store, datetime(2025, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)
+        )
+        assert as_datetimes == plain
 
 
 def test_empty_store_and_rows(store: Store) -> None:
@@ -340,18 +341,8 @@ def test_validation_matrix(store: Store, starts: str, ends: str, code: str) -> N
     with raises_code(ValidationError, "bad_time"):
         seasonal_demand_report(store, datetime(2025, 1, 1), END)
 
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
-        def tzname(self, dt: datetime | None) -> str | None:
-            return None
-
-        def dst(self, dt: datetime | None) -> timedelta | None:
-            return None
-
     with raises_code(ValidationError, "bad_time"):
-        seasonal_demand_report(store, datetime(2025, 1, 1, tzinfo=OffsetLess()), END)
+        seasonal_demand_report(store, datetime(2025, 1, 1, tzinfo=OffsetlessTz()), END)
     with raises_code(NotFoundError, "category_not_found"):
         seasonal_demand_report(store, START, END, category_code="NOPE")
     for bad_limit in (0, 1001, True):

@@ -48,36 +48,23 @@ from kitward import markers
 from kitward.customer_profitability_cohort import charge_rows as _charge_rows
 from kitward.customer_profitability_cohort import discounts as _discounts
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
-from kitward.errors import ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.scoped_trend_support import require_known_code as _require_known_code
-from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import capped as _capped
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import percent as _percent
 from kitward.validation import require_code
 
-Instant = datetime | str
-
 
 def _moment(value: Instant, *, field: str) -> datetime:
-    # Kept local: trend_support.moment probes utcoffset() unguarded and
-    # crashes on a broken tzinfo instead of refusing typed.
-    if isinstance(value, str) and "." in value:
-        # parse_instant truncates fractional seconds; refuse them first
-        # so the truncation can never move a window boundary.
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    return markers.stored_moment(value, field=field)
+    return markers.checked_moment(value, field=field, dot="must not carry fractional seconds")
 
 
-def customer_profitability(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "limit")
+def customer_profitability(call: TrendCall) -> dict[str, Any]:
     """Ranked customer profitability for charges created in the window.
 
     Instants may be aware datetimes or ISO-8601 text with an offset;
@@ -87,9 +74,14 @@ def customer_profitability(
     while totals still describe every customer. ``limit`` caps the
     ranked rows returned. Read-only.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     start, end = _ordered_window(starts_at, ends_at, _moment)
-    checked_limit = _checked_limit(limit)
-    wanted = None if customer_code is None else require_code(customer_code, field="customer_code")
+    checked_limit = _checked_limit(call.limit)
+    wanted = (
+        None
+        if call.customer_code is None
+        else require_code(call.customer_code, field="customer_code")
+    )
     start_text, end_text = format_instant(start), format_instant(end)
 
     discounts, unreadable = _discounts(store, start_text, end_text)
@@ -186,10 +178,7 @@ def customer_profitability(
     selected = ranked
     if wanted is not None:
         selected = [row for row in ranked if row["customer_code"] == wanted]
-    truncated = False
-    if checked_limit is not None and len(selected) > checked_limit:
-        selected = selected[:checked_limit]
-        truncated = True
+    selected, truncated = _capped(selected, checked_limit)
     return {
         "starts_at": start_text,
         "ends_at": end_text,

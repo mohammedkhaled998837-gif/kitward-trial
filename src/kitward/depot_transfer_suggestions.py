@@ -51,20 +51,20 @@ plan them.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
 from kitward import markers
 from kitward.depot_transfer_suggestions_allocation import allocate as _allocate
 from kitward.depot_transfer_suggestions_allocation import checked_limits as _checked_limits
-from kitward.depot_transfer_suggestions_allocation import rounded as _rounded
 from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
 from kitward.transfer_suggestions_data import _demand, _fleet, _movable
-
-Instant = datetime | str
+from kitward.trend_support import report_rows as _report_rows
+from kitward.trend_support import rounded_places as _rounded
 
 
 def transfer_suggestions(
@@ -291,21 +291,13 @@ def suggestion_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     did not come from :func:`transfer_suggestions` is refused rather
     than guessed at.
     """
-    suggestions = report.get("suggestions") if isinstance(report, Mapping) else None
-    if not isinstance(suggestions, list):
-        raise ValidationError("report must come from transfer_suggestions", code="bad_report")
-    rows: list[dict[str, Any]] = []
-    for item in suggestions:
-        if not isinstance(item, Mapping) or not isinstance(item.get("asset_codes"), list):
-            raise ValidationError("report must come from transfer_suggestions", code="bad_report")
-        rows.append(
-            {
-                "category_code": item["category_code"],
-                "from_depot": item["from_depot"],
-                "to_depot": item["to_depot"],
-                "asset_codes": ",".join(str(code) for code in item["asset_codes"]),
-                "count": item["count"],
-                "reason": item["reason"],
-            }
-        )
-    return rows
+    return _report_rows(
+        report,
+        "suggestions",
+        "report must come from transfer_suggestions",
+        "category_code from_depot to_depot asset_codes count reason",
+        "category_code from_depot to_depot asset_codes count reason",
+        join=("asset_codes",),
+        join_str=True,
+        required_list="asset_codes",
+    )

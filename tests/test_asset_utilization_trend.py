@@ -20,35 +20,17 @@ from conftest import (
     insert_category,
     insert_customer,
     insert_depot,
-    insert_reservation,
+    raises_code,
+    trend_world,
 )
 from kitward import asset_utilization_trend as trend
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
+from trend_seeders import book_asset_span as _book
 
 UTC = timezone.utc
 AS_OF = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
 WEEK = 604_800
-
-
-def _book(
-    store: Store,
-    customer: int,
-    asset: int,
-    starts_at: str,
-    ends_at: str,
-    *,
-    status: str = "confirmed",
-) -> None:
-    insert_reservation(
-        store,
-        customer,
-        [(asset, 10_000)],
-        starts_at=starts_at,
-        ends_at=ends_at,
-        status=status,
-        quoted_cents=10_000,
-    )
 
 
 def _seed(store: Store) -> None:
@@ -85,12 +67,7 @@ def _seed(store: Store) -> None:
         # POWER week 4: only unheld statuses.
         for status in ("draft", "cancelled", "expired"):
             _book(
-                store,
-                customer,
-                gen1,
-                "2026-02-23T00:00:00Z",
-                "2026-03-02T00:00:00Z",
-                status=status,
+                store, customer, gen1, "2026-02-23T00:00:00Z", "2026-03-02T00:00:00Z", status=status
             )
         # LIFT-2 straddles the window start: one clipped day inside.
         # A hire ending exactly at the window start touches, not counts.
@@ -98,13 +75,15 @@ def _seed(store: Store) -> None:
         _book(store, customer, lift2, "2026-01-26T00:00:00Z", "2026-02-02T00:00:00Z")
 
 
+world = trend_world(_seed)
+
+
 def _category(report: dict, code: str) -> dict:
     return next(row for row in report["categories"] if row["category_code"] == code)
 
 
-def test_weekly_trend_is_exact(store: Store) -> None:
-    _seed(store)
-    report = trend.utilization_trend(store, as_of=AS_OF, weeks=4)
+def test_weekly_trend_is_exact(world: Store) -> None:
+    report = trend.utilization_trend(world, as_of=AS_OF, weeks=4)
     assert report["window_start"] == "2026-02-02T00:00:00Z"
     assert report["window_end"] == "2026-03-02T00:00:00Z"
     assert report["weeks"] == 4
@@ -112,19 +91,9 @@ def test_weekly_trend_is_exact(store: Store) -> None:
     power = _category(report, "POWER")
     assert power["fleet_size"] == 2
     assert power["excluded_assets"] == 1
-    assert [week["booked_seconds"] for week in power["weeks"]] == [
-        WEEK,
-        2 * WEEK,
-        WEEK // 2,
-        0,
-    ]
+    assert [week["booked_seconds"] for week in power["weeks"]] == [WEEK, 2 * WEEK, WEEK // 2, 0]
     assert [week["capacity_seconds"] for week in power["weeks"]] == [2 * WEEK] * 4
-    assert [week["utilization_percent"] for week in power["weeks"]] == [
-        50.0,
-        100.0,
-        25.0,
-        0.0,
-    ]
+    assert [week["utilization_percent"] for week in power["weeks"]] == [50.0, 100.0, 25.0, 0.0]
     assert [week["delta_percentage_points"] for week in power["weeks"]] == [
         None,
         50.0,
@@ -171,9 +140,8 @@ def test_weekly_trend_is_exact(store: Store) -> None:
     }
 
 
-def test_idle_assets_and_threshold(store: Store) -> None:
-    _seed(store)
-    report = trend.utilization_trend(store, as_of=AS_OF, weeks=4)
+def test_idle_assets_and_threshold(world: Store) -> None:
+    report = trend.utilization_trend(world, as_of=AS_OF, weeks=4)
     assert report["idle_assets"] == [
         {
             "asset_code": "LIFT-1",
@@ -189,7 +157,7 @@ def test_idle_assets_and_threshold(store: Store) -> None:
     ]
     # At a 10 percent threshold LIFT-2 (86,400 of 2,419,200 = 3.57%)
     # joins the list; GEN-2 at 25% does not.
-    widened = trend.utilization_trend(store, as_of=AS_OF, weeks=4, idle_threshold_percent=10)
+    widened = trend.utilization_trend(world, as_of=AS_OF, weeks=4, idle_threshold_percent=10)
     assert [row["asset_code"] for row in widened["idle_assets"]] == ["LIFT-1", "LIFT-2"]
     lift2 = widened["idle_assets"][1]
     assert lift2["booked_seconds"] == 86_400
@@ -198,9 +166,8 @@ def test_idle_assets_and_threshold(store: Store) -> None:
     assert widened["totals"]["idle_asset_count"] == 2
 
 
-def test_category_filter_and_single_week(store: Store) -> None:
-    _seed(store)
-    report = trend.utilization_trend(store, as_of=AS_OF, weeks=1, category_code="POWER")
+def test_category_filter_and_single_week(world: Store) -> None:
+    report = trend.utilization_trend(world, as_of=AS_OF, weeks=1, category_code="POWER")
     assert [row["category_code"] for row in report["categories"]] == ["POWER"]
     power = report["categories"][0]
     assert power["weeks"][0]["week_start"] == "2026-02-23T00:00:00Z"
@@ -209,25 +176,22 @@ def test_category_filter_and_single_week(store: Store) -> None:
     assert power["direction"] == "flat"
     assert power["slope_percentage_points_per_week"] == 0.0
     assert {row["asset_code"] for row in report["idle_assets"]} == {"GEN-1", "GEN-2"}
-    with pytest.raises(NotFoundError) as caught:
-        trend.utilization_trend(store, as_of=AS_OF, category_code="NOPE")
-    assert caught.value.code == "category_not_found"
+    with raises_code(NotFoundError, "category_not_found"):
+        trend.utilization_trend(world, as_of=AS_OF, category_code="NOPE")
 
 
-def test_offset_anchor_and_read_only(store: Store) -> None:
-    _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    by_offset = trend.utilization_trend(store, as_of="2026-03-04T14:00:00+02:00", weeks=4)
-    by_utc = trend.utilization_trend(store, as_of=AS_OF, weeks=4)
+def test_offset_anchor_and_read_only(world: Store) -> None:
+    before = world.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
+    by_offset = trend.utilization_trend(world, as_of="2026-03-04T14:00:00+02:00", weeks=4)
+    by_utc = trend.utilization_trend(world, as_of=AS_OF, weeks=4)
     assert by_offset == by_utc
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
+    after = world.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
     assert before is not None and after is not None
     assert before["n"] == after["n"]
 
 
-def test_rows_flatten_and_foreign_refusal(store: Store) -> None:
-    _seed(store)
-    report = trend.utilization_trend(store, as_of=AS_OF, weeks=4, category_code="POWER")
+def test_rows_flatten_and_foreign_refusal(world: Store) -> None:
+    report = trend.utilization_trend(world, as_of=AS_OF, weeks=4, category_code="POWER")
     rows = trend.utilization_trend_rows(report)
     assert len(rows) == 4
     assert rows[1] == {
@@ -243,9 +207,8 @@ def test_rows_flatten_and_foreign_refusal(store: Store) -> None:
         "reservation_lines": 2,
     }
     for foreign in ({}, {"categories": "no"}, {"categories": [{"category_code": "X"}]}):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_report"):
             trend.utilization_trend_rows(foreign)
-        assert caught.value.code == "bad_report"
 
 
 def test_empty_store(store: Store) -> None:

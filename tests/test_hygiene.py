@@ -5,14 +5,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FORBIDDEN_NAMES = {
-    "STATE.md",
-    "TODO.md",
-    "PLAN.md",
-    "NOTES.md",
-    "SCRATCH.md",
-    ".env",
-}
+FORBIDDEN_NAMES = {"STATE.md", "TODO.md", "PLAN.md", "NOTES.md", "SCRATCH.md", ".env"}
 FORBIDDEN_SUFFIXES = (".db", ".log", ".pyc")
 
 
@@ -21,10 +14,7 @@ def tracked_files() -> list[str]:
     if git is None:
         return []
     result = subprocess.run(
-        [git, "-C", str(ROOT), "ls-files"],
-        capture_output=True,
-        text=True,
-        check=False,
+        [git, "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=False
     )
     if result.returncode != 0:
         return []

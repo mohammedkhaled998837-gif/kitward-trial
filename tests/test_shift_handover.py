@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from conftest import CREATED, seed_fleet
+from conftest import (
+    CREATED,
+    UTC,
+    assert_validation_refusals,
+    audit_count,
+    raises_code,
+    seed_fleet,
+    unchanged,
+)
 from kitward import shift_handover
 from kitward.errors import ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 2, 4, 12, 0, tzinfo=UTC)
 
 
@@ -116,65 +123,58 @@ def seed(store: Store) -> None:
         )
 
 
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
-
-
 def test_handover_report_exact_sections(store: Store) -> None:
     seed(store)
-    before = audit_count(store)
-    report = shift_handover.handover_report(store, AS_OF)
+    with unchanged(store, audit_count):
+        report = shift_handover.handover_report(store, AS_OF)
 
-    assert report["as_of"] == "2026-02-04T12:00:00Z"
-    assert report["day_ends_at"] == "2026-02-05T00:00:00Z"
-    # Out rentals oldest due first; the returned rental never appears.
-    assert report["out_rentals"]["count"] == 4
-    assert report["out_rentals"]["ids"] == [1, 3, 2, 4]
-    # Due exactly at as_of is due today, not overdue; due exactly at
-    # day end belongs to tomorrow.
-    assert report["overdue_rentals"]["ids"] == [1]
-    assert report["due_today"]["ids"] == [3, 2]
-    first = report["out_rentals"]["items"][0]
-    assert first == {
-        "id": 1,
-        "reservation_id": 1,
-        "customer_code": "CUST-1",
-        "customer_name": "Alpha Builders",
-        "checked_out_at": "2026-02-01T09:00:00Z",
-        "due_at": "2026-02-03T09:00:00Z",
-        "asset_codes": ["DRILL-1", "GEN-1"],
-        "deposit_held_cents": 50000,
-    }
-    # In-progress maintenance only, earliest finish first.
-    assert report["maintenance_in_progress"]["ids"] == [4, 1]
-    assert report["maintenance_in_progress"]["items"][1]["asset_code"] == "GEN-1"
-    assert report["maintenance_in_progress"]["items"][1]["cost_cents"] == 12000
-    # Pending deliveries in scheduled order; exactly-now is not late.
-    assert report["pending_deliveries"]["ids"] == [1, 5, 2]
-    assert [item["overdue"] for item in report["pending_deliveries"]["items"]] == [
-        True,
-        False,
-        False,
-    ]
-    assert report["unread_notifications"]["ids"] == [1, 3]
-    assert report["open_claims"]["ids"] == [1, 2, 3]
-    assert report["open_claims"]["items"][0]["assessed_cents"] is None
-    assert report["summary"] == {
-        "out_rentals": 4,
-        "overdue_rentals": 1,
-        "due_today": 2,
-        "maintenance_in_progress": 2,
-        "pending_deliveries": 3,
-        "overdue_deliveries": 1,
-        "unread_notifications": 2,
-        "open_claims": 3,
-        "deposits_held_cents": 135000,
-        "open_claims_claimed_cents": 35000,
-        "open_claims_assessed_cents": 19000,
-    }
-    assert audit_count(store) == before
+        assert report["as_of"] == "2026-02-04T12:00:00Z"
+        assert report["day_ends_at"] == "2026-02-05T00:00:00Z"
+        # Out rentals oldest due first; the returned rental never appears.
+        assert report["out_rentals"]["count"] == 4
+        assert report["out_rentals"]["ids"] == [1, 3, 2, 4]
+        # Due exactly at as_of is due today, not overdue; due exactly at
+        # day end belongs to tomorrow.
+        assert report["overdue_rentals"]["ids"] == [1]
+        assert report["due_today"]["ids"] == [3, 2]
+        first = report["out_rentals"]["items"][0]
+        assert first == {
+            "id": 1,
+            "reservation_id": 1,
+            "customer_code": "CUST-1",
+            "customer_name": "Alpha Builders",
+            "checked_out_at": "2026-02-01T09:00:00Z",
+            "due_at": "2026-02-03T09:00:00Z",
+            "asset_codes": ["DRILL-1", "GEN-1"],
+            "deposit_held_cents": 50000,
+        }
+        # In-progress maintenance only, earliest finish first.
+        assert report["maintenance_in_progress"]["ids"] == [4, 1]
+        assert report["maintenance_in_progress"]["items"][1]["asset_code"] == "GEN-1"
+        assert report["maintenance_in_progress"]["items"][1]["cost_cents"] == 12000
+        # Pending deliveries in scheduled order; exactly-now is not late.
+        assert report["pending_deliveries"]["ids"] == [1, 5, 2]
+        assert [item["overdue"] for item in report["pending_deliveries"]["items"]] == [
+            True,
+            False,
+            False,
+        ]
+        assert report["unread_notifications"]["ids"] == [1, 3]
+        assert report["open_claims"]["ids"] == [1, 2, 3]
+        assert report["open_claims"]["items"][0]["assessed_cents"] is None
+        assert report["summary"] == {
+            "out_rentals": 4,
+            "overdue_rentals": 1,
+            "due_today": 2,
+            "maintenance_in_progress": 2,
+            "pending_deliveries": 3,
+            "overdue_deliveries": 1,
+            "unread_notifications": 2,
+            "open_claims": 3,
+            "deposits_held_cents": 135000,
+            "open_claims_claimed_cents": 35000,
+            "open_claims_assessed_cents": 19000,
+        }
 
 
 def test_handover_report_empty_database(store: Store) -> None:
@@ -211,10 +211,8 @@ def test_handover_as_of_offset_text_matches_utc(store: Store) -> None:
     ],
 )
 def test_handover_refuses_bad_as_of(store: Store, bad: Any) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time", exit_status=2):
         shift_handover.handover_report(store, bad)
-    assert raised.value.code == "bad_time"
-    assert raised.value.exit_status == 2
 
 
 def test_record_handover_audits_exact_snapshot(store: Store) -> None:
@@ -245,11 +243,8 @@ def test_record_handover_empty_and_refusals_write_nothing(store: Store) -> None:
         "due_today 0 (none), maintenance 0 (none), deliveries 0 (none), "
         "unread 0 (none), claims 0 (none)"
     )
-    before = audit_count(store)
-    with pytest.raises(ValidationError) as raised:
-        shift_handover.record_handover(store, "  ", AS_OF)
-    assert raised.value.code == "blank"
-    with pytest.raises(ValidationError) as raised:
-        shift_handover.record_handover(store, "ada", "not-a-time")
-    assert raised.value.code == "bad_time"
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        assert_validation_refusals(
+            ("blank", lambda: shift_handover.record_handover(store, "  ", AS_OF)),
+            ("bad_time", lambda: shift_handover.record_handover(store, "ada", "not-a-time")),
+        )

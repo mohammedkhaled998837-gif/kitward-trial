@@ -15,12 +15,12 @@ from fractions import Fraction
 from itertools import pairwise
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.asset_report_support import RENTABLE as WORKING
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 
-DAY_SECONDS = 86_400
-WORKING = ("available", "maintenance")
 # Worst first; the rank drives plan and asset ordering.
 STATES = ("overdue", "due_within_grace", "due_covered", "compliant", "not_applicable")
 STATE_RANK = {state: rank for rank, state in enumerate(STATES)}

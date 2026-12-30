@@ -13,9 +13,9 @@ from fractions import Fraction
 
 from kitward import markers
 from kitward.errors import ValidationError
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import floor_percent, slope_values
 from kitward.trend_support import two_decimals as two_decimals
-
-Instant = datetime | str
 
 UTC = timezone.utc
 SECOND = timedelta(seconds=1)
@@ -32,9 +32,8 @@ def moment(value: Instant | None) -> datetime:
 
 
 def change_percent(change: int, base: int) -> float | None:
-    if base == 0:
-        return None
-    return two_decimals(Fraction(change * 100, abs(base)))
+    """Change over the absolute base, half-up; ``None`` from zero."""
+    return floor_percent(change, abs(base))
 
 
 def periods(as_of: datetime, months: int) -> list[tuple[datetime, datetime, bool]]:
@@ -63,17 +62,9 @@ def periods(as_of: datetime, months: int) -> list[tuple[datetime, datetime, bool
 
 def slope(values: list[int]) -> Fraction | None:
     """Least-squares slope per step, exact; ``None`` under two points."""
-    count = len(values)
-    if count < 2:
+    if len(values) < 2:
         return None
-    mean_x = Fraction(count - 1, 2)
-    mean_y = Fraction(sum(values), count)
-    numerator = sum(
-        ((Fraction(index) - mean_x) * (value - mean_y) for index, value in enumerate(values)),
-        Fraction(0),
-    )
-    denominator = sum(((Fraction(index) - mean_x) ** 2 for index in range(count)), Fraction(0))
-    return numerator / denominator
+    return slope_values([Fraction(value) for value in values])
 
 
 def streaks(changes: list[int]) -> tuple[int, int]:

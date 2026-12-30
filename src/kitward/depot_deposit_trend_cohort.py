@@ -19,6 +19,7 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 SUM_KEYS = ("taken_cents", "refunded_cents", "net_movement_cents", "deposit_count", "refund_count")
 # Ledger deposit-refund marker, matched case-insensitively as there.
@@ -34,45 +35,15 @@ def add_flow(month: dict[str, Any], flow: str, share: int) -> None:
     month["deposit_count" if flow == "taken" else "refund_count"] += 1
 
 
-def aggregates(
-    store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
-    category: str | None,
-) -> dict[str, Any]:
-    """Per-depot monthly custody shares in scope, plus reconciliation:
-    three set-based queries (lines, deposits taken, deposit refunds);
-    out-of-category and line-less shares are totalled beside."""
-    blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
-    seen: dict[tuple[int, str], dict[str, set[int]]] = {}
-    depot_rentals: dict[int, set[int]] = {}
-    depot_assets: dict[int, set[int]] = {}
-    unattributed = blank_month_cells(blank, blank_month)
-    stray: dict[str, dict[str, set[int]]] = {m: {"rental": set(), "customer": set()} for m in blank}
-    outside, window = dict.fromkeys(SUM_KEYS, 0), dict.fromkeys(SUM_KEYS, 0)
-    lines_by_rental: dict[int, list[tuple[int, int, str]]] = {}
-    for row in store.fetch_all(
-        """
-        SELECT rt.id AS rental_id, rl.asset_id, a.depot_id,
-               c.code AS category_code
-        FROM rentals rt
-        JOIN reservation_lines rl ON rl.reservation_id = rt.reservation_id
-        JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
-        JOIN categories c ON c.id = a.category_id
-        WHERE (rt.checked_out_at >= ? AND rt.checked_out_at < ?
-               AND rt.deposit_held_cents > 0)
-           OR rt.id IN (SELECT p.rental_id FROM payments p
-               WHERE p.kind = 'refund' AND lower(p.note) LIKE ?
-                 AND p.created_at >= ? AND p.created_at < ?)
-        ORDER BY rt.id, d.code, a.code
-        """,
-        (start_text, end_text, REFUND_MARKER, start_text, end_text),
-    ):
-        lines_by_rental.setdefault(int(row["rental_id"]), []).append(
-            (int(row["asset_id"]), int(row["depot_id"]), str(row["category_code"]))
-        )
-    flows = [
+def deposit_flows(
+    store: Store, start_text: str, end_text: str
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Window custody flows: deposits taken at checkout, then refunds.
+
+    Taken rows carry the rental, its customer and the held amount;
+    refunded rows the marker refunds recorded in the window.
+    """
+    return [
         (
             "taken",
             store.fetch_all(
@@ -102,6 +73,46 @@ def aggregates(
             ),
         ),
     ]
+
+
+def aggregates(
+    store: Store,
+    cohort: _CohortWindow,
+    category: str | None,
+) -> dict[str, Any]:
+    """Per-depot monthly custody shares in scope, plus reconciliation:
+    three set-based queries (lines, deposits taken, deposit refunds);
+    out-of-category and line-less shares are totalled beside."""
+    start_text, end_text, segments = cohort
+    blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
+    seen: dict[tuple[int, str], dict[str, set[int]]] = {}
+    depot_rentals: dict[int, set[int]] = {}
+    depot_assets: dict[int, set[int]] = {}
+    unattributed = blank_month_cells(blank, blank_month)
+    stray: dict[str, dict[str, set[int]]] = {m: {"rental": set(), "customer": set()} for m in blank}
+    outside, window = dict.fromkeys(SUM_KEYS, 0), dict.fromkeys(SUM_KEYS, 0)
+    lines_by_rental: dict[int, list[tuple[int, int, str]]] = {}
+    for row in store.fetch_all(
+        """
+        SELECT rt.id AS rental_id, rl.asset_id, a.depot_id,
+               c.code AS category_code
+        FROM rentals rt
+        JOIN reservation_lines rl ON rl.reservation_id = rt.reservation_id
+        JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
+        JOIN categories c ON c.id = a.category_id
+        WHERE (rt.checked_out_at >= ? AND rt.checked_out_at < ?
+               AND rt.deposit_held_cents > 0)
+           OR rt.id IN (SELECT p.rental_id FROM payments p
+               WHERE p.kind = 'refund' AND lower(p.note) LIKE ?
+                 AND p.created_at >= ? AND p.created_at < ?)
+        ORDER BY rt.id, d.code, a.code
+        """,
+        (start_text, end_text, REFUND_MARKER, start_text, end_text),
+    ):
+        lines_by_rental.setdefault(int(row["rental_id"]), []).append(
+            (int(row["asset_id"]), int(row["depot_id"]), str(row["category_code"]))
+        )
+    flows = deposit_flows(store, start_text, end_text)
     window_rows = {"taken": 0, "refunded": 0}
     for flow, rows in flows:
         for row in rows:

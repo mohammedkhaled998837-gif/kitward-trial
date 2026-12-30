@@ -77,9 +77,7 @@ def test_health_degrades_when_journal_mode_is_not_wal(store: Store) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
-def test_health_degrades_when_database_file_is_group_or_world_accessible(
-    store: Store,
-) -> None:
+def test_health_degrades_when_database_file_is_group_or_world_accessible(store: Store) -> None:
     # The database file is the security boundary; loosening it after
     # open must show up in health, not stay silently ok.
     store.path.chmod(0o644)
@@ -90,9 +88,7 @@ def test_health_degrades_when_database_file_is_group_or_world_accessible(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
-def test_health_degrades_when_wal_sidecar_is_group_or_world_accessible(
-    store: Store,
-) -> None:
+def test_health_degrades_when_wal_sidecar_is_group_or_world_accessible(store: Store) -> None:
     store.connection.execute(
         "INSERT INTO depots (code, name, active, created_at) "
         "VALUES ('NORTH', 'North', 1, '2026-01-01T00:00:00Z')"
@@ -139,9 +135,7 @@ def test_prometheus_exposes_operational_gauges(store: Store) -> None:
             assert line.split("{")[0].split()[0] in declared
 
 
-def test_prometheus_health_check_status_encodes_warning_and_degraded(
-    store: Store,
-) -> None:
+def test_prometheus_health_check_status_encodes_warning_and_degraded(store: Store) -> None:
     store.connection.execute("PRAGMA foreign_keys = OFF")
     text = metrics_prometheus(store)
     assert "kitward_up 0\n" in text
@@ -164,9 +158,7 @@ def test_prometheus_still_answers_up_zero_when_health_check_raises(
     assert "kitward_charges_cents 0\n" in text
 
 
-def test_prometheus_still_answers_up_zero_on_malformed_migrations(
-    store: Store,
-) -> None:
+def test_prometheus_still_answers_up_zero_on_malformed_migrations(store: Store) -> None:
     _hand_made_migrations(store, "abc")
     text = metrics_prometheus(store)
     assert "kitward_up 0\n" in text
@@ -183,3 +175,24 @@ def test_health_memory_store_has_no_file_checks_to_fail() -> None:
         "status": "ok",
         "detail": "in-memory database",
     }
+
+
+def test_prometheus_unreadable_wal_is_not_zero(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # review-0926 V5: a WAL that cannot be inspected must not read as
+    # 0 bytes; the gauge is absent and kitward_up drops so it alerts.
+    real_stat = Path.stat
+
+    def guarded_stat(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+        if str(self).endswith("-wal"):
+            raise PermissionError("wal unreadable")
+        return real_stat(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "stat", guarded_stat)
+    text = metrics_prometheus(store)
+    assert "kitward_database_wal_size_bytes" not in text
+    assert "kitward_up 0\n" in text
+    report = health_check(store)
+    assert report["status"] == "degraded"
+    assert any("could not be inspected" in reason for reason in report["reasons"])

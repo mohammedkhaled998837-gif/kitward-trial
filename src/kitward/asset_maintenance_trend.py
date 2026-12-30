@@ -30,7 +30,7 @@ only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Mapping
 from typing import Any
 
 from kitward.asset_cancellation_trend import _total
@@ -41,13 +41,11 @@ from kitward.asset_maintenance_trend_reading import DIRECTIONS
 from kitward.asset_maintenance_trend_reading import EXPENSIVE_CENTS as _EXPENSIVE_CENTS
 from kitward.asset_maintenance_trend_reading import reasons as _reasons
 from kitward.asset_maintenance_trend_reading import trend as _trend
-from kitward.category_demand_trend import (
-    _moment,
-    _month_segments,
-    _percent,
-)
-from kitward.store import Store
+from kitward.category_demand_trend import _month_segments, _percent
 from kitward.timeparse import require_window
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import complete_month_count as _complete_months
 from kitward.trend_support import direction_counts as _direction_counts
 from kitward.trend_support import drop_exact as _drop_exact
@@ -63,8 +61,6 @@ from kitward.trend_support import rate_month_head as _month_head
 from kitward.trend_support import rate_scaffold_fn as _scaffold_fn
 from kitward.trend_support import seconds_days as _seconds_days
 from kitward.trend_support import slope_extreme as _slope_extreme
-
-Instant = datetime | str
 
 __all__ = [
     "DIRECTIONS",
@@ -90,16 +86,11 @@ _scaffold = _scaffold_fn(
 )
 
 
-def asset_maintenance_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_maintenance_trend_report(call: TrendCall) -> dict[str, Any]:
     """Maintenance trend per asset; read-only, zero-filled, ranked by cost."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     scope, assets, cohort, fleet_months, fleet_trend, open_orders = _scaffold(
         store, starts_at, ends_at, depot_code, category_code, limit
     )
@@ -107,7 +98,7 @@ def asset_maintenance_trend_report(
     fleet_cost = int(fleet_trend["done_cost_cents"])
     total_exposure = sum(exposure)
 
-    def build(asset: dict[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
+    def build(asset: Mapping[str, Any], code: str, months: list[dict[str, Any]]) -> dict[str, Any]:
         for month in months:
             month.pop("intervals", None)
         trend = _trend(months, labels)
@@ -154,7 +145,7 @@ def asset_maintenance_trend_report(
     entries = _rate_entries(
         assets,
         cohort,
-        segments,
+        [{} for _ in segments],  # rate_entries reads only the count
         _blank_month,
         build,
         _reasons,

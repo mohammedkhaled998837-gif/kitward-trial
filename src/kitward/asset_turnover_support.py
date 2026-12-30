@@ -8,19 +8,17 @@ The report module owns loading and assembly.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.errors import ValidationError
+from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import fraction_percent as percent
 
-Instant = datetime | str
-
-DAY_SECONDS = 86_400
 YEAR_SECONDS = 365 * DAY_SECONDS
-MAX_LIMIT = 1000
-RENTABLE = ("available", "maintenance")
 BANDS = ("fast", "steady", "slow", "sluggish", "no_revenue", "negative", "unrated")
 
 

@@ -18,22 +18,23 @@ from typing import Any
 import pytest
 
 from conftest import (
+    UTC,
     OffsetlessTz,
     audit_count,
     insert_category,
     insert_depot,
     raises_code,
     run_cli_json,
+    unchanged,
 )
+from conftest import stamp_utc as stamp
 from kitward import reports
 from kitward.errors import ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
 
 def moment(text: str) -> datetime: return datetime.fromisoformat(text.replace("Z", "+00:00"))
-def stamp(when: datetime) -> str: return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def percent(booked: int, window: int) -> float:
     return float((Decimal(booked * 100) / Decimal(window)).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP))
@@ -44,8 +45,7 @@ class World:
         self.store = store; self.run = store.connection.execute  # noqa: E702
         self.assets: list[dict[str, Any]] = []; self.reservations: list[dict[str, Any]] = []  # noqa: E702
         self.depots: dict[str, int] = {}; self.category = insert_category(store, "POWER")  # noqa: E702
-        self.customer = int(self.run(
-            "INSERT INTO customers(code, name, blocked, created_at) "
+        self.customer = int(self.run("INSERT INTO customers(code, name, blocked, created_at) "
             "VALUES ('CUST-1', 'Customer', 1, '2025-01-01T00:00:00Z')").lastrowid or 0)
     def depot(self, code: str, active: int = 1) -> int:
         if code not in self.depots:
@@ -122,31 +122,31 @@ def build_world(store: Store) -> World:
     return world
 
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world = build_world(store); rng = random.Random(20261227); before = audit_count(store)  # noqa: E702
-    counters = {"idle": 0, "partial": 0, "full": 0, "over": 0, "clipped": 0, "excluded": 0}
-    for _ in range(160):
-        start = BASE + timedelta(seconds=rng.randrange(-20 * 86400, 80 * 86400))
-        end = start + timedelta(seconds=rng.choice(
-            [1, 59, 3600, 86400, 7 * 86400, 31 * 86400, rng.randrange(1, 90 * 86400)]))
-        expected = model(world, start, end)
-        assert reports.utilization(store, start, end) == expected
-        assert reports.utilization(store, stamp(start), stamp(end)) == expected
-        window = int((end - start).total_seconds())
-        counters["idle"] += any(row["booked_seconds"] == 0 for row in expected)
-        counters["partial"] += any(0 < row["booked_seconds"] < window for row in expected)
-        counters["full"] += any(row["booked_seconds"] >= window for row in expected)
-        counters["over"] += any(row["booked_seconds"] > window for row in expected)
-        counters["clipped"] += any(
-            booking["status"] in {"confirmed", "fulfilled"} and booking["codes"]
-            and booking["starts"] < end and booking["ends"] > start
-            and (booking["starts"] < start or booking["ends"] > end)
-            for booking in world.reservations)
-        counters["excluded"] += any(
-            booking["status"] not in {"confirmed", "fulfilled"}
-            and booking["starts"] < end and booking["ends"] > start
-            for booking in world.reservations)
-    assert all(count >= 5 for count in counters.values()), counters
-    assert audit_count(store) == before  # reads write nothing
+    world = build_world(store)
+    rng = random.Random(20261227)
+    with unchanged(store, audit_count):  # reads write nothing
+        counters = {"idle": 0, "partial": 0, "full": 0, "over": 0, "clipped": 0, "excluded": 0}
+        for _ in range(160):
+            start = BASE + timedelta(seconds=rng.randrange(-20 * 86400, 80 * 86400))
+            end = start + timedelta(seconds=rng.choice(
+                [1, 59, 3600, 86400, 7 * 86400, 31 * 86400, rng.randrange(1, 90 * 86400)]))
+            expected = model(world, start, end)
+            assert reports.utilization(store, start, end) == expected
+            assert reports.utilization(store, stamp(start), stamp(end)) == expected
+            window = int((end - start).total_seconds())
+            counters["idle"] += any(row["booked_seconds"] == 0 for row in expected)
+            counters["partial"] += any(0 < row["booked_seconds"] < window for row in expected)
+            counters["full"] += any(row["booked_seconds"] >= window for row in expected)
+            counters["over"] += any(row["booked_seconds"] > window for row in expected)
+            counters["clipped"] += any(
+                booking["status"] in {"confirmed", "fulfilled"} and booking["codes"]
+                and booking["starts"] < end and booking["ends"] > start
+                and (booking["starts"] < start or booking["ends"] > end)
+                for booking in world.reservations)
+            counters["excluded"] += any(booking["status"] not in {"confirmed", "fulfilled"}
+                and booking["starts"] < end and booking["ends"] > start
+                for booking in world.reservations)
+        assert all(count >= 5 for count in counters.values()), counters
 
 def test_boundaries_rounding_and_ordering(store: Store) -> None:
     assert reports.utilization(store, BASE, BASE + timedelta(seconds=1)) == []
@@ -197,12 +197,10 @@ def test_validation_precedence_and_spellings(store: Store) -> None:
            ("not-a-time", stamp(end), "bad_time"), (None, end, "bad_time"),
            (20260101, end, "bad_time"), (start, b"2026-01-11", "bad_time"),
            ("garbage", "also-garbage", "bad_time"), (end, "garbage", "bad_time")]
-    before = audit_count(store)
-    for starts, ends, code in bad:
-        with raises_code(ValidationError, code) as caught:
-            reports.utilization(store, starts, ends)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for starts, ends, code in bad:
+            with raises_code(ValidationError, code, short=True):
+                reports.utilization(store, starts, ends)  # type: ignore[arg-type]
 
 def test_current_register_and_status_flips(store: Store) -> None:
     world = build_world(store); start, end = BASE, BASE + timedelta(days=60)  # noqa: E702

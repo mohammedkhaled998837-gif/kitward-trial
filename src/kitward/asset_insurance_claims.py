@@ -133,10 +133,7 @@ def file_claim(
 
 
 def list_claims(
-    store: Store,
-    asset_code: str | None = None,
-    *,
-    status: str | None = None,
+    store: Store, asset_code: str | None = None, *, status: str | None = None
 ) -> dict[str, Any]:
     """Claims oldest first, optionally for one asset or status.
 
@@ -145,8 +142,7 @@ def list_claims(
     """
     if status is not None and status not in CLAIM_STATUSES:
         raise ValidationError(
-            f"status must be one of {', '.join(CLAIM_STATUSES)}, got {status!r}",
-            code="bad_choice",
+            f"status must be one of {', '.join(CLAIM_STATUSES)}, got {status!r}", code="bad_choice"
         )
     asset_id = _asset_id(store, asset_code) if asset_code is not None else None
     claims, unreadable, _ = _claims(store, asset_id=asset_id)

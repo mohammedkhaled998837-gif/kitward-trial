@@ -2,19 +2,18 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
+from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+    UTC, stamp,
+    profitability_rollup as rollup,
+    ymd_h as D,
+    unchanged, round_half_away as rnd, percent_2dp as pct, fraction_2dp as two,
+)
 from kitward import rental_profitability as rp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
+KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 MONEY = ("gross_revenue_cents", "credits_cents", "net_revenue_cents", "cash_payments_cents", "ordinary_refunds_cents", "writeoff_cents", "outstanding_cents", "deposit_held_cents", "deposit_refunded_cents", "deposit_outstanding_cents", "inspection_damage_cents", "unrecovered_damage_cents", "depreciation_cents", "direct_costs_cents", "profit_cents")
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rnd(fr):
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-def pct(part, total): return None if total <= 0 else rnd(Fraction(part * 10000, total)) / 100
-def two(fr): return rnd(fr * 100) / 100
 # code -> depot, category, replacement
 ASSETS = {"GEN-1": ("NORTH", "POWER", 900001), "GEN-2": ("SOUTH", "POWER", 600000), "DRILL-1": ("NORTH", "HAND", 120001), "SAW-1": ("SOUTH", "HAND", 0), "PUMP-1": ("EAST", "POWER", 333333)}
 # customer, lines, out, due, returned, status, held, charges, payments(kind, amt, note), inspections(asset, damage)
@@ -74,14 +73,6 @@ def entry(rid, life):
         "profit_per_hire_day_cents": None if hire <= 0 else two(Fraction(profit * 86400, hire)),
         "band": "profitable" if profit > 0 else "break_even" if profit == 0 else "loss_making", "flags": flags}
     result.update({f"{k}_cents": sum(a for kind, a in charges if kind == k) for k in KINDS}); return result
-def rollup(entries, key):
-    groups = {}
-    for e in entries: groups.setdefault(e[key], []).append(e)
-    rows = [{key: name, "rental_count": len(m), "loss_making_count": sum(x["band"] == "loss_making" for x in m),
-        "net_revenue_cents": sum(x["net_revenue_cents"] for x in m), "direct_costs_cents": sum(x["direct_costs_cents"] for x in m),
-        "profit_cents": sum(x["profit_cents"] for x in m), "margin_percent": pct(sum(x["profit_cents"] for x in m), sum(x["net_revenue_cents"] for x in m)),
-        "outstanding_cents": sum(x["outstanding_cents"] for x in m)} for name, m in groups.items()]
-    return sorted(rows, key=lambda r: (-r["profit_cents"], str(r[key])))
 def model(start, end, life=10, customer=None, depot=None, status=None, limit=None):
     entries = [entry(rid, life) for rid, r in enumerate(RENTALS, 1) if start <= r[2] < end]
     if customer is not None: entries = [e for e in entries if e["customer_code"] == customer]
@@ -105,23 +96,25 @@ def model(start, end, life=10, customer=None, depot=None, status=None, limit=Non
         "rental_count": len(selected), "truncated": limit is not None and len(ranked) > limit, "totals": totals,
         "by_customer": rollup(entries, "customer_code"), "by_depot": rollup(entries, "depot_code")}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys(("profitable", "loss_making", "break_even", "truncated", "filtered", "provisional", "unrecovered", "over_refunded", "negative_hire", "outstanding", "empty", "lineless"), 0)
-    fixed = [(D(2026, 2, 1, 0), D(2026, 4, 1, 0)), (D(2026, 2, 2), D(2026, 2, 3)), (D(2025, 12, 1, 0), D(2026, 5, 1, 0)), (D(2024, 1, 1, 0), D(2024, 4, 1, 0)), (D(2026, 3, 1, 0), D(2026, 4, 1, 0))]
-    cases = [(s, e, life, cust, depot, status, lim) for s, e in fixed for life, cust, depot, status, lim in ((10, None, None, None, None), (1, "CUST-1", None, "returned", 1), (100, None, "SOUTH", None, 1000), (5, None, None, "out", 2))]
-    for _ in range(160):
-        start = D(2025, 11, 1, 0) + timedelta(days=rng.randrange(0, 180), hours=rng.randrange(0, 24))
-        cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365))), rng.choice((1, 5, 10, 100)),
-            rng.choice((None, None, "CUST-2", "cust-3")), rng.choice((None, None, "NORTH", "EAST")), rng.choice((None, None, "out", "returned")), rng.choice((None, 1, 3, 1000))))
-    for start, end, life, cust, depot, status, limit in cases:
-        got = rp.rental_profitability_report(store, stamp(start), stamp(end), life_years=life, customer_code=cust, depot_code=depot, status=status, limit=limit)
-        assert got == model(start, end, life, cust, depot, status, limit); full = model(start, end, life, cust, depot, status)
-        for e in full["rentals"]:
-            seen[e["band"]] += 1; seen["provisional"] += e["provisional"]; seen["unrecovered"] += "unrecovered_damage" in e["flags"]
-            seen["over_refunded"] += "deposit_over_refunded" in e["flags"]; seen["negative_hire"] += "negative_hire_duration" in e["flags"]
-            seen["outstanding"] += "outstanding" in e["flags"]; seen["lineless"] += e["depot_code"] is None
-        seen["truncated"] += got["truncated"]; seen["filtered"] += any(v is not None for v in (cust, depot, status)); seen["empty"] += not full["rentals"]
-    assert audit_count(store) == before; assert all(seen[k] >= 3 for k in seen), seen
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys(("profitable", "loss_making", "break_even", "truncated", "filtered", "provisional", "unrecovered", "over_refunded", "negative_hire", "outstanding", "empty", "lineless"), 0)
+        fixed = [(D(2026, 2, 1, 0), D(2026, 4, 1, 0)), (D(2026, 2, 2), D(2026, 2, 3)), (D(2025, 12, 1, 0), D(2026, 5, 1, 0)), (D(2024, 1, 1, 0), D(2024, 4, 1, 0)), (D(2026, 3, 1, 0), D(2026, 4, 1, 0))]
+        cases = [(s, e, life, cust, depot, status, lim) for s, e in fixed for life, cust, depot, status, lim in ((10, None, None, None, None), (1, "CUST-1", None, "returned", 1), (100, None, "SOUTH", None, 1000), (5, None, None, "out", 2))]
+        for _ in range(160):
+            start = D(2025, 11, 1, 0) + timedelta(days=rng.randrange(0, 180), hours=rng.randrange(0, 24))
+            cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365))), rng.choice((1, 5, 10, 100)),
+                rng.choice((None, None, "CUST-2", "cust-3")), rng.choice((None, None, "NORTH", "EAST")), rng.choice((None, None, "out", "returned")), rng.choice((None, 1, 3, 1000))))
+        for start, end, life, cust, depot, status, limit in cases:
+            got = rp.rental_profitability_report(store, stamp(start), stamp(end), life_years=life, customer_code=cust, depot_code=depot, status=status, limit=limit)
+            assert got == model(start, end, life, cust, depot, status, limit); full = model(start, end, life, cust, depot, status)
+            for e in full["rentals"]:
+                seen[e["band"]] += 1; seen["provisional"] += e["provisional"]; seen["unrecovered"] += "unrecovered_damage" in e["flags"]
+                seen["over_refunded"] += "deposit_over_refunded" in e["flags"]; seen["negative_hire"] += "negative_hire_duration" in e["flags"]
+                seen["outstanding"] += "outstanding" in e["flags"]; seen["lineless"] += e["depot_code"] is None
+            seen["truncated"] += got["truncated"]; seen["filtered"] += any(v is not None for v in (cust, depot, status)); seen["empty"] += not full["rentals"]
+    assert all(seen[k] >= 3 for k in seen), seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
     empty = rp.rental_profitability_report(store, "2026-02-01T00:00:00Z", "2026-04-01T00:00:00Z")
     assert empty["rentals"] == [] and empty["rental_count"] == 0 and empty["truncated"] is False
@@ -156,10 +149,9 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     with raises_code(ValidationError, "bad_window"): rp.rental_profitability_report(store, stamp(start), stamp(start + timedelta(days=3660, seconds=1)))
     for bad in ("2026-02-01T00:00:00.500Z", "2026-02-01T00:00:00", "2026-02-01", "", "x" * 5000, 20260201, datetime(2026, 2, 1), datetime(2026, 2, 1, tzinfo=OffsetlessTz()), datetime(2026, 2, 1, 0, 0, 0, 500000, tzinfo=UTC)):
         for args in ((bad, stamp(end)), (stamp(start), bad)):
-            with raises_code(ValidationError, "bad_time") as caught: rp.rental_profitability_report(store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys); store = Store.open(db)
+            with raises_code(ValidationError, "bad_time", short=True): rp.rental_profitability_report(store, *args)  # type: ignore[arg-type]
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys); store = Store.open(db)
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', 'fulfilled', '2026-02-01T09:00:00Z')", (cust,))
     store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (1, ?, 2500, 10000)", (asset,))

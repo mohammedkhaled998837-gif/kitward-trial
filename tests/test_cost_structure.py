@@ -7,16 +7,22 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
+    audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_payment,
     insert_purchase_order,
     insert_returned_rental,
     insert_vendor,
+    order_row,
     raises_code,
+    unchanged,
 )
 from kitward import cost_structure
 from kitward.errors import NotFoundError, ValidationError
@@ -30,20 +36,13 @@ MAR = "2026-03-01T00:00:00Z"
 def _maintenance(
     store: Store, asset_id: int, kind: str, starts: str, status: str, cost: int
 ) -> None:
-
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (asset_id, kind, starts, "2026-02-28T00:00:00Z", status, cost, FEB),
-    )
+    order_row(store, asset_id, kind, starts, "2026-02-28T00:00:00Z", status, cost, created_at=FEB)
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     insert_depot(store, "EAST", active=0)
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     insert_category(store, "EMPTY")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, tool)
@@ -103,10 +102,8 @@ def _seed(store: Store) -> None:
 
 def test_cost_structure_exact(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log", ())
-    report = cost_structure.cost_structure_report(store, FEB, MAR)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log", ())
-    assert before == after  # read-only
+    with unchanged(store, audit_count):
+        report = cost_structure.cost_structure_report(store, FEB, MAR)
 
     assert report["band"] == "moderate"
     assert report["flags"] == [
@@ -205,10 +202,10 @@ def test_limit_single_and_rows(store: Store) -> None:
     rows = cost_structure.cost_structure_rows(limited)
     assert [row["component"] for row in rows] == ["maintenance", "writeoffs", "credits"]
     assert sum(int(row["amount_cents"]) for row in rows) == 48000
-    with raises_code(ValidationError, "bad_report"):
-        cost_structure.cost_structure_rows({"components": [{"nope": 1}]})
-    with raises_code(ValidationError, "bad_report"):
-        cost_structure.cost_structure_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: cost_structure.cost_structure_rows({"components": [{"nope": 1}]})),
+        ("bad_report", lambda: cost_structure.cost_structure_rows({})),
+    )
 
 
 def test_empty_and_offset_equivalence(store: Store) -> None:
@@ -227,22 +224,24 @@ def test_empty_and_offset_equivalence(store: Store) -> None:
     )
     assert offset == plain
     aware = cost_structure.cost_structure_report(
-        store,
-        datetime(2026, 2, 1, tzinfo=UTC),
-        datetime(2026, 3, 1, tzinfo=UTC),
+        store, datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
     )
     assert aware == plain
 
 
 def test_validation(store: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        cost_structure.cost_structure_report(store, MAR, FEB)
-    with raises_code(ValidationError, "bad_window"):
-        cost_structure.cost_structure_report(store, FEB, FEB)
-    with raises_code(ValidationError, "bad_time"):
-        cost_structure.cost_structure_report(store, "2026-02-01T00:00:00.5Z", MAR)
-    with raises_code(ValidationError, "bad_time"):
-        cost_structure.cost_structure_report(store, datetime(2026, 2, 1), MAR)
+    assert_validation_refusals(
+        ("bad_window", lambda: cost_structure.cost_structure_report(store, MAR, FEB)),
+        ("bad_window", lambda: cost_structure.cost_structure_report(store, FEB, FEB)),
+        (
+            "bad_time",
+            lambda: cost_structure.cost_structure_report(store, "2026-02-01T00:00:00.5Z", MAR),
+        ),
+        (
+            "bad_time",
+            lambda: cost_structure.cost_structure_report(store, datetime(2026, 2, 1), MAR),
+        ),
+    )
 
     class OffsetLess(datetime):
         def utcoffset(self) -> timedelta | None:

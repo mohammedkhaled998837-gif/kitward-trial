@@ -39,12 +39,11 @@ from kitward.customer_service_quality_scoring import points as _points
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import MAX_WINDOW_DAYS
+from kitward.trend_support import MAX_WINDOW_DAYS, TrendCall, trend_report
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as _checked_limit
 from kitward.trend_support import moment as _moment
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 __all__ = [
     "Instant",
@@ -106,21 +105,17 @@ def _public(entry: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in entry.items() if not key.startswith("_")}
 
 
-def service_quality_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("limit")
+def service_quality_report(call: TrendCall) -> dict[str, Any]:
     """Service quality per customer for rentals returned in window.
 
     Read-only. Every registered customer appears, worst score first
     with unrated last; ``limit`` caps that list only, totals and the
     watchlist cover everyone.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     starts, ends = _window(starts_at, ends_at)
-    cap = _checked_limit(limit)
+    cap = _checked_limit(call.limit)
     entries, cohort = _entries(store, starts, ends)
     rated = [entry for entry in entries if entry["_exact_score"] is not None]
     exact_scores = [entry["_exact_score"] for entry in rated]

@@ -8,15 +8,18 @@ from typing import Any
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_returned_rental,
+    insert_depots,
     raises_code,
 )
+from conftest import margin_rental_row as _rental
 from kitward import reports, revenue_concentration
 from kitward.errors import ValidationError
 from kitward.store import Store
@@ -25,24 +28,10 @@ START = datetime(2026, 2, 1, tzinfo=timezone.utc)
 END = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
 
-def _rental(store: Store, rental_id: int, customer_id: int, asset_ids: list[int]) -> None:
-    insert_returned_rental(
-        store,
-        rental_id,
-        customer_id,
-        asset_ids,
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-09T09:00:00Z",
-        deposit_held_cents=0,
-    )
-
-
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     insert_category(store, "EMPTY")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
@@ -315,10 +304,10 @@ def test_rows_flatten_and_foreign_refusal(world: Store) -> None:
     assert rows[0]["code"] == "ALPHA"
     assert rows[4]["dimension"] == "category"
     assert rows[8]["dimension"] == "depot"
-    with raises_code(ValidationError, "bad_report"):
-        revenue_concentration.concentration_rows({"dimensions": {}})
-    with raises_code(ValidationError, "bad_report"):
-        revenue_concentration.concentration_rows({})
+    assert_validation_refusals(
+        ("bad_report", lambda: revenue_concentration.concentration_rows({"dimensions": {}})),
+        ("bad_report", lambda: revenue_concentration.concentration_rows({})),
+    )
 
 
 def test_offset_text_equivalence_and_read_only(world: Store) -> None:
@@ -332,20 +321,26 @@ def test_offset_text_equivalence_and_read_only(world: Store) -> None:
 
 
 def test_validation_matrix(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        revenue_concentration.concentration_report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        revenue_concentration.concentration_report(world, START, START)
-    with raises_code(ValidationError, "bad_time"):
-        revenue_concentration.concentration_report(world, START + timedelta(microseconds=1), END)
-    with raises_code(ValidationError, "bad_time"):
-        revenue_concentration.concentration_report(world, "2026-02-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        revenue_concentration.concentration_report(
-            world,
-            datetime(2026, 2, 1),
-            END,  # naive
-        )
+    assert_validation_refusals(
+        ("bad_window", lambda: revenue_concentration.concentration_report(world, END, START)),
+        ("bad_window", lambda: revenue_concentration.concentration_report(world, START, START)),
+        (
+            "bad_time",
+            lambda: revenue_concentration.concentration_report(
+                world, START + timedelta(microseconds=1), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: revenue_concentration.concentration_report(
+                world, "2026-02-01T00:00:00.500Z", END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: revenue_concentration.concentration_report(world, datetime(2026, 2, 1), END),
+        ),  # naive
+    )
     for bad_limit in (0, -1, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             revenue_concentration.concentration_report(

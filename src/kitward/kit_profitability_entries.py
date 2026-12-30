@@ -5,19 +5,13 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as two_decimals
+from kitward.trend_support import rounded_cents as round_half_up
 from kitward.trend_support import split_share as split
 
-CHARGE_KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 UNRENTABLE = ("retired", "lost")
-
-
-def round_half_up(value: Fraction) -> int:
-    """An exact fraction as whole cents, halves away from zero."""
-    if value < 0:
-        return -round_half_up(-value)
-    return (value.numerator * 2 + value.denominator) // (2 * value.denominator)
 
 
 class KitAccumulator:
@@ -72,7 +66,7 @@ def kit_entry(
             replacement_cents=asset_replacement, net_revenue_cents=net,
             maintenance_cents=cost, maintenance_orders=orders,
             writeoff_cents=writeoff, depreciation_cents=depreciation,
-            profit_cents=net - cost - writeoff - depreciation,
+            profit_cents=net - cost - writeoff - depreciation
         ))  # fmt: skip
     net_revenue = acc.gross_cents - acc.credits_cents
     depreciation_cents = round_half_up(
@@ -116,7 +110,7 @@ def kit_entry(
         ),
         band=("empty" if not count else "profitable" if profit > 0
               else "break_even" if profit == 0 else "loss_making"),
-        flags=flags, components=component_rows,
+        flags=flags, components=component_rows
     )  # fmt: skip
     for kind in CHARGE_KINDS:
         entry[f"{kind}_cents"] = acc.by_kind[kind]
@@ -128,16 +122,15 @@ def totals(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "replacement_value_cents", "gross_revenue_cents", "credits_cents",
         "net_revenue_cents", "whole_kit_net_cents", "partial_net_cents",
         "maintenance_cents", "depreciation_cents", "writeoff_cents",
-        "direct_costs_cents", "profit_cents",
+        "direct_costs_cents", "profit_cents"
     )  # fmt: skip
     result: dict[str, Any] = dict(
-        kit_count=len(entries),
-        empty_kit_count=sum(1 for e in entries if e["empty"]),
+        kit_count=len(entries), empty_kit_count=sum(1 for e in entries if e["empty"]),
         component_slots=sum(int(e["component_count"]) for e in entries),
         profitable_count=sum(1 for e in entries if e["band"] == "profitable"),
         break_even_count=sum(1 for e in entries if e["band"] == "break_even"),
         loss_making_count=sum(1 for e in entries if e["band"] == "loss_making"),
-        maintenance_orders=sum(int(e["maintenance_orders"]) for e in entries),
+        maintenance_orders=sum(int(e["maintenance_orders"]) for e in entries)
     )  # fmt: skip
     for field in money_fields:
         result[field] = sum(int(entry[field]) for entry in entries)

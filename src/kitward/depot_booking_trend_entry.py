@@ -15,7 +15,48 @@ from typing import Any
 from kitward.depot_booking_trend_cohort import blank_month
 from kitward.depot_booking_trend_reading import reasons, trend
 from kitward.depot_demand_trend import _percent, _rounded
+from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
 from kitward.scoped_trend_support import rank_entries as _rank_entries
+
+
+def fleet_shapes(depots: list[dict[str, Any]], *, unattributed: bool) -> list[dict[str, Any]]:
+    """Register shapes for a depot rate report, plus the unattributed row."""
+    shapes: list[dict[str, Any]] = [
+        dict(
+            **_depot_entry_head(depot),
+            fleet_assets=int(depot["fleet_assets"]),
+            rentable_assets=int(depot["rentable_assets"]),
+        )
+        for depot in depots
+    ]
+    if unattributed:
+        shapes.append(
+            dict(
+                depot_code="unattributed",
+                name="Unattributed",
+                active=True,
+                fleet_assets=0,
+                rentable_assets=0,
+            )
+        )
+    return shapes
+
+
+def registered_entry(
+    depot: dict[str, Any],
+    months: list[dict[str, Any]],
+    data: dict[str, Any],
+    depot_id: Any,
+    asset_key: str,
+) -> dict[str, Any]:
+    """Opening fields of a depot money-trend entry, in report order."""
+    return dict(
+        **_depot_entry_head(depot),
+        registered_asset_count=int(depot["asset_count"]),
+        months=months,
+        rental_count=len(data["depot_rentals"].get(depot_id, set())),
+        **{asset_key: len(data["depot_assets"].get(depot_id, set()))},
+    )
 
 
 def depot_entries(

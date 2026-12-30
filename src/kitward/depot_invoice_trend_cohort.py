@@ -7,35 +7,36 @@ and whole-window reconciliation figures beside them; see
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from kitward.asset_invoice_trend import _SUM_KEYS, _blank_month, _invoice_figures
+from kitward.asset_invoice_trend import _SUM_KEYS, _blank_month
+from kitward.asset_invoice_trend_cohort import (
+    add_invoice,
+    invoice_entries,
+    invoice_shares,
+)
 from kitward.scoped_trend_support import (
     aggregate_setup,
     blank_month_cells,
     finish_seen_counts,
+    invoice_reservation_lines,
     month_seen_sets,
-    returned_rentals,
-    returned_reservation_lines,
-    split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     category: str | None,
     tax_percent: int,
 ) -> dict[str, Any]:
     """Per-depot monthly invoice shares in scope, plus reconciliation."""
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, _window_rentals = aggregate_setup(segments)
-    rentals = returned_rentals(store, start_text, end_text)
-    figures = _invoice_figures(store, start_text, end_text, tax_percent)
-    lines_by_reservation: dict[int, list[tuple[int, int, str]]] = returned_reservation_lines(
+    rentals = invoice_entries(store, start_text, end_text, tax_percent)
+    lines_by_reservation: dict[int, list[tuple[int, int, str]]] = invoice_reservation_lines(
         store, start_text, end_text, ("asset_id", "depot_id", "category_code")
     )
     rentals_seen: dict[tuple[int, str], set[int]] = {}
@@ -48,17 +49,11 @@ def aggregates(
     stray_customers = month_seen_sets(blank)
     outside, window = dict.fromkeys(_SUM_KEYS, 0), dict.fromkeys(_SUM_KEYS, 0)
 
-    def add(target: dict[str, Any], values: Mapping[str, int]) -> None:
-        for key in _SUM_KEYS:
-            target[key] += values[key]
+    add = add_invoice
 
     for rental in rentals:
         rental_id, month = int(rental["id"]), str(rental["month"])
-        held = int(rental["deposit_held_cents"])
-        whole = dict(figures.get(rental_id, dict.fromkeys(_SUM_KEYS, 0)))
-        whole["deposit_held_cents"] = held
-        whole["deposit_remaining_cents"] = held - whole["deposit_refunded_cents"]
-        whole["invoice_count"] = 1
+        whole = rental["whole"]
         add(window, whole)
         lines = lines_by_reservation.get(int(rental["reservation_id"]), [])
         if not lines:
@@ -66,24 +61,7 @@ def aggregates(
             stray_rentals[month].add(rental_id)
             stray_customers[month].add(int(rental["customer_id"]))
             continue
-        shares: list[dict[str, int]] = []
-        for key in _SUM_KEYS:
-            for index, (part, _line) in enumerate(split_parts(whole[key], lines)):
-                if len(shares) == index:
-                    shares.append(dict.fromkeys(_SUM_KEYS, 0))
-                shares[index][key] = part
-        # Counts are incidences, not split money: each line saw the
-        # whole invoice and all its charges.
-        for share in shares:
-            share["invoice_count"] = 1
-            share["charge_count"] = whole["charge_count"]
-            # Derived figures follow their parts per line, so every
-            # depot's invoice identity holds to the cent.
-            share["total_cents"] = share["subtotal_cents"] + share["tax_cents"]
-            share["balance_due_cents"] = share["total_cents"] - share["payments_applied_cents"]
-            share["deposit_remaining_cents"] = (
-                share["deposit_held_cents"] - share["deposit_refunded_cents"]
-            )
+        shares = invoice_shares(whole, len(lines))
         for (asset_id, depot_id, line_category), share in zip(lines, shares, strict=True):
             if category is not None and line_category != category:
                 add(outside, share)
@@ -121,6 +99,6 @@ def aggregates(
         unattributed=unattributed,
         outside=outside,
         window=window,
-        window_invoice_count=len(rentals),
+        window_invoice_count=sum(int(r["whole"]["invoice_count"]) for r in rentals),
         still_out_rental_count=int(still_out["n"]) if still_out else 0,
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import raises_code
 from kitward.errors import ValidationError
 from kitward.ledger import MAX_AMOUNT_CENTS, require_storable_cents
 from kitward.money import format_money, parse_money, percent_of, require_cents, split_evenly
@@ -51,10 +52,17 @@ def test_parse_money_accepts_plain_decimals(text: str, cents: int) -> None:
     ],
 )
 def test_parse_money_refuses_non_plain_amounts(text: str) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_money", exit_status=2):
         parse_money(text)
-    assert caught.value.code == "bad_money"
-    assert caught.value.exit_status == 2
+
+
+def _assert_named_correction(text: str, *named: str) -> None:
+    with raises_code(ValidationError, "bad_money") as caught:
+        parse_money(text)
+    message = str(caught.value)
+    for word in named:
+        assert word in message
+    assert "must be a plain decimal amount" not in message
 
 
 @pytest.mark.parametrize(
@@ -95,13 +103,7 @@ def test_parse_money_refuses_non_plain_amounts(text: str) -> None:
 def test_grouped_amounts_are_named_with_the_correction(
     text: str, named: str, corrected: str
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
-        parse_money(text)
-    assert caught.value.code == "bad_money"
-    message = str(caught.value)
-    assert named in message
-    assert corrected in message
-    assert "must be a plain decimal amount" not in message
+    _assert_named_correction(text, named, corrected)
 
 
 @pytest.mark.parametrize(
@@ -119,14 +121,7 @@ def test_grouped_amounts_are_named_with_the_correction(
 def test_single_separator_before_three_digits_names_both_readings(
     text: str, grouped: str, decimal: str
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
-        parse_money(text)
-    assert caught.value.code == "bad_money"
-    message = str(caught.value)
-    assert "thousands" in message
-    assert grouped in message
-    assert decimal in message
-    assert "must be a plain decimal amount" not in message
+    _assert_named_correction(text, "thousands", grouped, decimal)
 
 
 @pytest.mark.parametrize(
@@ -139,19 +134,11 @@ def test_single_separator_before_three_digits_names_both_readings(
             "mathematical bold digit",
             "6000.85",
         ),
-        (
-            "\u2465\u24ea\u24ea\u24ea.\u2467\u2464",
-            "circled digit",
-            "6000.85",
-        ),
+        ("\u2465\u24ea\u24ea\u24ea.\u2467\u2464", "circled digit", "6000.85"),
         ("\u2460\u2461", "circled digit", "12"),
         ("\u096c\u0966\u0966\u0966.\u096e\u096b", "devanagari digit", "6000.85"),
         # Other-script digits over Indian grouping name both causes.
-        (
-            "\u09ec,\u09e6\u09e6,\u09e6\u09e6\u09e6.\u09ee\u09eb",
-            "Indian",
-            "600000.85",
-        ),
+        ("\u09ec,\u09e6\u09e6,\u09e6\u09e6\u09e6.\u09ee\u09eb", "Indian", "600000.85"),
     ],
     ids=[
         "bengali-digits",
@@ -166,13 +153,7 @@ def test_single_separator_before_three_digits_names_both_readings(
 def test_other_script_digits_are_named_with_the_correction(
     text: str, named: str, corrected: str
 ) -> None:
-    with pytest.raises(ValidationError) as caught:
-        parse_money(text)
-    assert caught.value.code == "bad_money"
-    message = str(caught.value)
-    assert named in message
-    assert corrected in message
-    assert "must be a plain decimal amount" not in message
+    _assert_named_correction(text, named, corrected)
 
 
 def test_bengali_point_thousands_names_digits_and_both_readings() -> None:
@@ -214,9 +195,8 @@ def test_percent_of_rounds_half_away_from_zero(cents: int, percent: int, expecte
 
 
 def test_percent_of_refuses_negative_percent() -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_percent"):
         percent_of(1000, -1)
-    assert caught.value.code == "bad_percent"
 
 
 def test_split_evenly_always_sums_back() -> None:
@@ -238,26 +218,22 @@ def test_split_evenly_remainder_goes_to_earliest_shares() -> None:
 
 @pytest.mark.parametrize("parts", [0, -1, -100])
 def test_split_evenly_refuses_non_positive_parts(parts: int) -> None:
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_split"):
         split_evenly(100, parts)
-    assert caught.value.code == "bad_split"
 
 
 def test_storable_cap_boundary_is_inclusive() -> None:
     assert require_storable_cents(MAX_AMOUNT_CENTS) == MAX_AMOUNT_CENTS
     assert require_storable_cents(-MAX_AMOUNT_CENTS) == -MAX_AMOUNT_CENTS
     for amount in (MAX_AMOUNT_CENTS + 1, -MAX_AMOUNT_CENTS - 1, 10**30):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_money", exit_status=2):
             require_storable_cents(amount)
-        assert caught.value.code == "bad_money"
-        assert caught.value.exit_status == 2
 
 
 def test_require_cents_refuses_bools_floats_and_below_minimum() -> None:
     assert require_cents(250, field="amount", minimum=0) == 250
     for value in (True, 2.5, "250", None):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_money"):
             require_cents(value, field="amount")  # type: ignore[arg-type]
-        assert caught.value.code == "bad_money"
     with pytest.raises(ValidationError):
         require_cents(-1, field="amount", minimum=0)

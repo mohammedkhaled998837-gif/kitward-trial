@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from kitward.booking_lead_time_support import DAY as _DAY
+from kitward.asset_report_support import DAY_SECONDS as _DAY
 from kitward.booking_lead_time_support import bucket_name as _bucket_name
 from kitward.booking_lead_time_support import rounded as _rounded
 from kitward.store import Store

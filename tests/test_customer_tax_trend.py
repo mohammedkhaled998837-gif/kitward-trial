@@ -2,56 +2,52 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from conftest import (
-    BrokenTz,
-    WideTz,
+    assert_direction_counts,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     by_code,
+    hire_span,
     insert_asset,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
-    insert_returned_rental,
     month_field,
+    offset_trend_report,
+    partial_trend_report,
     raises_code,
+    read_only,
+    seed_discount_registry,
 )
 from kitward.customer_tax_trend import (
     customer_tax_trend,
     customer_tax_trend_report,
     customer_tax_trend_rows,
 )
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
+from trend_seeders import assert_trend_limited, assert_trend_single
 
 
 def _hire(store: Store, rental_id: int, customer: int, asset_ids: list[int], month: int) -> None:
-    insert_returned_rental(
+    hire_span(
         store,
         rental_id,
         customer,
         asset_ids,
-        checked_out_at=f"2026-{month:02d}-02T09:00:00Z",
-        due_at=f"2026-{month:02d}-10T09:00:00Z",
-        deposit_held_cents=0,
+        f"2026-{month:02d}-02T09:00:00Z",
+        f"2026-{month:02d}-10T09:00:00Z",
     )
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south, power, tool = seed_discount_registry(store)
     alpha = insert_customer(store, "ALPHA", credit_limit_cents=50000)
     beta = insert_customer(store, "BETA")
     gamma = insert_customer(store, "GAMMA", blocked=1)
@@ -93,16 +89,10 @@ def world(store: Store) -> Store:
 
 
 def test_exact_months_trend_and_ranking(world: Store) -> None:
-    before = audit_count(world)
-    report = customer_tax_trend_report(world, START, END, tax_percent=10)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = customer_tax_trend_report(world, START, END, tax_percent=10)
     assert report["tax_percent"] == 10
-    assert month_field(report["customers"], "customer_code") == [
-        "ALPHA",
-        "BETA",
-        "EMPTY",
-        "GAMMA",
-    ]
+    assert month_field(report["customers"], "customer_code") == ["ALPHA", "BETA", "EMPTY", "GAMMA"]
     customers = by_code(report["customers"], "customer_code")
 
     alpha = customers["ALPHA"]
@@ -145,11 +135,7 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert alpha["effective_tax_rate_percent"] == 10.0
     assert alpha["taxable_share_percent"] == 99.5
     assert alpha["average_tax_per_taxable_charge_cents"] == 1666.67
-    assert alpha["reasons"] == [
-        "tax_growing",
-        "taxable_adjustments_present",
-        "non_taxable_present",
-    ]
+    assert alpha["reasons"] == ["tax_growing", "taxable_adjustments_present", "non_taxable_present"]
     kinds = by_code(alpha["by_kind"], "kind")
     assert kinds["rental"]["total_cents"] == 100000
     assert kinds["rental"]["taxable"] is True
@@ -214,12 +200,7 @@ def test_fleet_months_and_reconciliation(world: Store) -> None:
     assert totals["window_charge_count"] == 14
     assert totals["out_of_scope_tax_cents"] == 0
     assert totals["window_tax_cents"] == 20000
-    assert totals["direction_counts"] == {
-        "growing": 1,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 2,
-    }
+    assert_direction_counts(totals, growing=1, stable=0, declining=1, insufficient_data=2)
     kinds = by_code(totals["by_kind"], "kind")
     assert kinds["rental"]["total_cents"] == 202000
     assert kinds["other"]["total_cents"] == 8277
@@ -244,14 +225,30 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert only["customers"][0]["rank"] == 2  # fleet rank kept
     assert only["totals"]["tax_cents"] == 20000
 
-    limited = customer_tax_trend_report(world, START, END, tax_percent=10, limit=2)
-    assert month_field(limited["customers"], "customer_code") == ["ALPHA", "BETA"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["tax_cents"] == 20000  # totals cover all
+    assert_trend_limited(
+        customer_tax_trend_report,
+        world,
+        START,
+        END,
+        "customers",
+        "customer_code",
+        ["ALPHA", "BETA"],
+        tax_percent=10,
+        limit=2,
+        totals={"tax_cents": 20000},
+    )
 
-    single = customer_tax_trend(world, "BETA", START, END, tax_percent=10)
-    assert single["customer"]["customer_code"] == "BETA"
-    assert single["customer"]["rank"] == 2
+    single = assert_trend_single(
+        customer_tax_trend,
+        world,
+        "BETA",
+        START,
+        END,
+        "customer",
+        "customer_code",
+        2,
+        tax_percent=10,
+    )
     assert single["tax_percent"] == 10
     with raises_code(NotFoundError, "customer_not_found"):
         customer_tax_trend(world, "NOPE", START, END)
@@ -263,23 +260,15 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert rows[0]["tax_cents"] == 1000
     assert sum(r["tax_cents"] for r in rows) == 20000
     assert sum(r["taxable_base_cents"] for r in rows) == 200000
-    with raises_code(ValidationError, "bad_report"):
-        customer_tax_trend_rows({"customers": [{"customer_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        customer_tax_trend_rows({})
+    assert_trend_rows_refuse_foreign(customer_tax_trend_rows, "customers", "customer_code", "X")
 
 
 def test_partial_months_offset_and_empty(tmp_path: Path, world: Store) -> None:
-    partial = customer_tax_trend_report(
-        world, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z", tax_percent=10
-    )
-    assert month_field(partial["months"], "complete") == [False, False]
+    partial = partial_trend_report(customer_tax_trend_report, world, tax_percent=10)
     # January charges on the 5th fall before the window; February's count.
     assert partial["totals"]["window_tax_cents"] == 5000
     assert partial["totals"]["window_charge_count"] == 8
-    offset = customer_tax_trend_report(
-        world, "2026-01-01T02:00:00+02:00", "2026-05-01T02:00:00+02:00", tax_percent=10
-    )
+    offset = offset_trend_report(customer_tax_trend_report, world, tax_percent=10)
     assert offset["totals"]["window_tax_cents"] == 20000
 
     fresh = Store.open(tmp_path / "empty.db")
@@ -294,17 +283,11 @@ def test_partial_months_offset_and_empty(tmp_path: Path, world: Store) -> None:
 
 def test_validation(world: Store) -> None:
     assert_trend_validation(
-        customer_tax_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
+        customer_tax_trend_report,
+        world,
+        "2026-01-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+        filters={"customer_code": "NOPE", "depot_code": "EAST", "category_code": "HEAVY"},
+        option=("tax_percent", (-1, 101, True, 1.5, "10", 10**5000)),
+        broken_tz=True,
     )
-    for bad_tax in (-1, 101, True, 1.5, "10", 10**5000):
-        with raises_code(ValidationError, "bad_int"):
-            customer_tax_trend_report(world, START, END, tax_percent=bad_tax)  # type: ignore[arg-type]
-    for bad in (BrokenTz(), WideTz()):
-        with raises_code(ValidationError, "bad_time"):
-            customer_tax_trend_report(world, datetime(2026, 1, 1, tzinfo=bad), END)
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_tax_trend_report(world, START, END, customer_code="NOPE")
-    with raises_code(NotFoundError, "depot_not_found"):
-        customer_tax_trend_report(world, START, END, depot_code="EAST")
-    with raises_code(NotFoundError, "category_not_found"):
-        customer_tax_trend_report(world, START, END, category_code="HEAVY")

@@ -44,35 +44,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from kitward.asset_charge_trend import _checked_moment
-from kitward.asset_revenue_trend import (
-    _percent,
-    _require_filter,
-)
+from kitward.depot_booking_trend_entry import registered_entry as _registered_entry
 from kitward.depot_deposit_trend_cohort import REFUND_MARKER as _REFUND_MARKER
 from kitward.depot_deposit_trend_cohort import SUM_KEYS as _SUM_KEYS
 from kitward.depot_deposit_trend_cohort import add_flow as _add_flow
 from kitward.depot_deposit_trend_cohort import aggregates as _aggregates
 from kitward.depot_deposit_trend_cohort import blank_month as _blank_month
 from kitward.depot_deposit_trend_reading import decorate as _decorate
-from kitward.depot_deposit_trend_reading import reasons as _reasons
 from kitward.depot_deposit_trend_reading import trend as _trend
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
-from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
-from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
+from kitward.depot_trend_report import depot_trend_report_fn
 from kitward.scoped_trend_support import month_sums as _month_sums
-from kitward.scoped_trend_support import per_unit as _per_unit
-from kitward.scoped_trend_support import rank_entries as _rank_entries
-from kitward.scoped_trend_support import report_window as _report_window
-from kitward.scoped_trend_support import require_known_code as _require_known_code
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
-from kitward.scoped_trend_support import totals_head as _totals_head
-from kitward.scoped_trend_support import totals_sums as _totals_sums
-from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_engine import DepositSpec, finish_movement
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 Instant = datetime | str
 
@@ -89,101 +72,44 @@ __all__ = [
     "depot_deposit_trend_rows",
 ]
 
-
-_fleet_months = _scoped_fleet_months_fn(
-    _blank_month, _SUM_KEYS, "depot", ("deposit_count", "refund_count")
+# The report definition: metric, scope, explicit attribution rule.
+SPEC = DepositSpec(
+    scope="depot",
+    attribution="even_split_over_rental_lines_remainder_first_line",
+    shape="movement",
 )
 
 
-def depot_deposit_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
+def _entry(
+    depot: Any, depot_id: Any, months: list[dict[str, Any]], data: dict[str, Any], _extra: Any
 ) -> dict[str, Any]:
-    """Monthly deposit custody movement per depot; read-only. Bad instants,
-    reversed/empty or >10-year windows and unknown filters refused."""
-    win = _report_window(
-        starts_at, ends_at, limit, depot_code, field="depot_code", moment_fn=_checked_moment
-    )
-    _start, _end, _checked_limit, wanted, start_text, end_text, segments = win
-    category = _require_filter(store, category_code, field="category")
-    depots = _depot_register(store, "asset_count")
-    _require_known_code(
-        depots, wanted, message=f"depot {wanted!r} does not exist", code="depot_not_found"
-    )
-    data = _aggregates(store, start_text, end_text, segments, category)
-    entries: list[dict[str, Any]] = []
-    for depot, depot_id, months in _entity_month_rows(depots, data, segments, _blank_month):
-        entries.append(
-            dict(
-                **_depot_entry_head(depot),
-                registered_asset_count=int(depot["asset_count"]),
-                months=months,
-                rental_count=len(data["depot_rentals"].get(depot_id, set())),
-                deposit_asset_count=len(data["depot_assets"].get(depot_id, set())),
-                **_month_sums(months, _SUM_KEYS),
-            )
-        )
-
-    # Distinct rentals moving custody in scope, not line incidences.
-    fleet_months = _fleet_months(entries, data, segments)
-    scope_taken = [int(fleet["taken_cents"]) for fleet in fleet_months]
-    total_taken = sum(scope_taken)
-    for entry in entries:
-        _decorate(entry["months"], scope_taken)
-        entry.update(_trend(entry["months"]))
-        taken, refunded = int(entry["taken_cents"]), int(entry["refunded_cents"])
-        net, rentals = int(entry["net_movement_cents"]), int(entry["rental_count"])
-        entry["share_of_scope_taken_percent"] = _percent(taken, total_taken)
-        entry["refund_rate_percent"] = _percent(refunded, taken)
-        entry["taken_per_rental_cents"] = _per_unit(taken, rentals)
-        entry["net_per_rental_cents"] = _per_unit(net, rentals)
-        deposits = int(entry["deposit_count"])
-        entry["refunds_per_deposit"] = _per_unit(entry["refund_count"], deposits)
-        entry["reasons"] = _reasons(entry)
-    _decorate(fleet_months, None)
-    ranked = _rank_entries(
-        entries,
-        key=lambda e: (-int(e["taken_cents"]), -int(e["net_movement_cents"]), e["depot_code"]),
-    )
-    outside, window = data["outside"], data["window"]
-    totals = dict(
-        **_totals_head(
-            "depot",
-            entries,
-            segments,
-            "deposit_count",
-            "refund_count",
-            ranked=ranked,
-            top_key="taken_cents",
-        ),
-        **_totals_sums(
-            fleet_months, _SUM_KEYS, prefixes=("unattributed",), outside=outside, window=window
-        ),
-        window_rental_count=data["window_rental_count"],
-        window_deposit_rental_count=data["window_deposit_rental_count"],
-        window_refund_payment_count=data["window_refund_payment_count"],
-        ordinary_refund_count=data["ordinary_refund_count"],
-        ordinary_refund_cents=data["ordinary_refund_cents"],
-        direction_counts=_money_direction_counts(entries),
-    )
-    return _trend_report(
-        ranked,
-        "depot",
-        win,
-        fleet_months,
-        totals,
-        head=dict(depot_code=wanted, category_code=category),
+    return dict(
+        **_registered_entry(depot, months, data, depot_id, "deposit_asset_count"),
+        **_month_sums(months, _SUM_KEYS),
     )
 
 
-depot_deposit_trend = _scoped_single_fn(depot_deposit_trend_report, "depot", "depot_code")
+def _finish(
+    entries: list[dict[str, Any]],
+    fleet_months: list[dict[str, Any]],
+    data: dict[str, Any],
+    segments: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    return finish_movement(SPEC, entries, fleet_months, data, segments)
 
 
-depot_deposit_trend_rows = _scoped_money_rows_fn(
-    "depot", "net_movement_cents", "depot_deposit_trend_report"
+depot_deposit_trend_report, depot_deposit_trend, depot_deposit_trend_rows = depot_trend_report_fn(
+    name="depot_deposit_trend_report",
+    doc="Monthly deposit custody movement per depot; read-only. Bad instants, "
+    "reversed/empty or >10-year windows and unknown filters refused.",
+    blank_month=_blank_month,
+    sum_keys=_SUM_KEYS,
+    count_keys=("deposit_count", "refund_count"),
+    load=lambda store, win, category: (
+        _aggregates(store, _CohortWindow(win[4], win[5], win[6]), category),
+        None,
+    ),
+    entry=_entry,
+    finish=_finish,
+    rows_key="net_movement_cents",
 )

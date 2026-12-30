@@ -15,8 +15,8 @@ from kitward.asset_balance_trend import (
     _SUM_KEYS,
     _add,
     _blank_month,
-    _settlement_column,
 )
+from kitward.asset_balance_trend_cohort import feed_balance_events
 from kitward.scoped_trend_support import (
     aggregate_setup,
     blank_month_cells,
@@ -26,13 +26,12 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     category: str | None,
 ) -> dict[str, Any]:
     """Per-depot monthly balance shares in scope, plus reconciliation.
@@ -41,6 +40,7 @@ def aggregates(
     set-based queries: lines (depot then asset code), charges, and
     payment rows; custody rows in the window total beside.
     """
+    start_text, end_text, segments = cohort
     blank, monthly, scope_rentals_by_month, window_rentals = aggregate_setup(segments)
     opening: dict[int, int] = {}
     seen: dict[tuple[int, str], dict[str, set[int]]] = {}
@@ -51,7 +51,6 @@ def aggregates(
     stray_customers = month_seen_sets(blank)
     outside, window = dict.fromkeys(_SUM_KEYS, 0), dict.fromkeys(_SUM_KEYS, 0)
     outside_opening = unattributed_opening = window_opening = 0
-    excluded = {"deposit_cents": 0, "deposit_refund_cents": 0, "custody_count": 0}
     lines_by_reservation: dict[int, list[tuple[int, int, str]]] = {}
     for row in store.fetch_all(
         "SELECT rl.reservation_id, rl.asset_id, a.depot_id, "
@@ -123,50 +122,7 @@ def aggregates(
             cell_seen["asset"].add(asset_id)
             depot_assets.setdefault(depot_id, set()).add(asset_id)
 
-    for row in store.fetch_all(
-        "SELECT ch.rental_id, rt.reservation_id, rv.customer_id, ch.amount_cents, "
-        "ch.created_at, substr(ch.created_at, 1, 7) AS month FROM charges ch "
-        "JOIN rentals rt ON rt.id = ch.rental_id "
-        "JOIN reservations rv ON rv.id = rt.reservation_id "
-        "WHERE ch.created_at < ? ORDER BY ch.id",
-        (end_text,),
-    ):
-        created = str(row["created_at"])
-        record(
-            month=str(row["month"]) if created >= start_text else None,
-            column="charges_cents",
-            amount=int(row["amount_cents"]),
-            rental_id=int(row["rental_id"]),
-            customer_id=int(row["customer_id"]),
-            lines=lines_by_reservation.get(int(row["reservation_id"]), []),
-        )
-    for row in store.fetch_all(
-        "SELECT p.customer_id, p.rental_id, rt.reservation_id, p.kind, p.amount_cents, "
-        "p.note, p.created_at, substr(p.created_at, 1, 7) AS month FROM payments p "
-        "LEFT JOIN rentals rt ON rt.id = p.rental_id WHERE p.created_at < ? ORDER BY p.id",
-        (end_text,),
-    ):
-        created = str(row["created_at"])
-        column = _settlement_column(str(row["kind"]), str(row["note"]))
-        if column is None:
-            if created >= start_text:
-                key = "deposit_cents" if row["kind"] == "deposit" else "deposit_refund_cents"
-                excluded[key] += int(row["amount_cents"])
-                excluded["custody_count"] += 1
-            continue
-        rental_id = row["rental_id"]
-        record(
-            month=str(row["month"]) if created >= start_text else None,
-            column=column,
-            amount=int(row["amount_cents"]),
-            rental_id=None if rental_id is None else int(rental_id),
-            customer_id=int(row["customer_id"]),
-            lines=(
-                lines_by_reservation.get(int(row["reservation_id"]), [])
-                if rental_id is not None
-                else []
-            ),
-        )
+    excluded = feed_balance_events(store, start_text, end_text, lines_by_reservation, record)
     finish_nested_seen_counts(monthly, seen, ("rental", "customer", "asset"))
     finish_seen_counts(
         unattributed, {"rental_count": stray_rentals, "customer_count": stray_customers}

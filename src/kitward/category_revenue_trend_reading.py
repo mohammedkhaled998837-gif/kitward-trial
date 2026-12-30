@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
@@ -11,9 +10,8 @@ from kitward.category_revenue_trend_cohort import UNATTRIBUTED as _UNATTRIBUTED
 from kitward.category_revenue_trend_support import change_percent as _change_percent
 from kitward.category_revenue_trend_support import percent as _percent
 from kitward.category_revenue_trend_support import rounded as _rounded
-from kitward.scoped_trend_support import peak_trough_months
-
-DIRECTIONS = ("improving", "stable", "declining", "insufficient_data")
+from kitward.scoped_trend_support import peak_trough_months, revenue_reasons_fn
+from kitward.trend_support import UTILIZATION_DIRECTIONS as DIRECTIONS
 
 __all__ = ["DIRECTIONS", "decorate", "reasons", "trend"]
 
@@ -68,22 +66,10 @@ def trend(months: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def reasons(entry: Mapping[str, Any]) -> list[str]:
-    """Deterministic flags beside the figures, never instead of them."""
-    gross, net = int(entry["gross_revenue_cents"]), int(entry["net_cents"])
-    share_change = entry["share_change_points"]
-    coefficient = entry["coefficient_of_variation_percent"]
-    checks = (
-        ("declining", entry["direction"] == "declining"),
-        ("negative_net", net < 0),
-        ("no_revenue", not entry["charge_count"]),
-        ("credits_high", gross > 0 and int(entry["credits_cents"]) * 10 > gross),
-        ("friction_high", net > 0 and int(entry["friction_cents"]) * 4 > net),
-        ("share_falling", share_change is not None and share_change < -5),
-        ("volatile", coefficient is not None and coefficient > 50),
-        ("empty_category", not entry["asset_count"] and entry["category_code"] != _UNATTRIBUTED),
-    )
-    return [name for name, flagged in checks if flagged]
+reasons = revenue_reasons_fn(
+    "empty_category",
+    lambda e: not e["asset_count"] and e["category_code"] != _UNATTRIBUTED,
+)
 
 
 def decorate(

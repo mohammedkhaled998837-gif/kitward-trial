@@ -9,9 +9,8 @@ entry point, shared helpers, and infrastructure commands.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -69,12 +68,12 @@ from kitward.cli_commands import (
     dispatch_waitlist,
     dispatch_warranty_claim,
 )
+from kitward.cli_dispatch_report_support import json_file
 from kitward.cli_parser import build_parser
 from kitward.errors import KitwardError, ValidationError
 from kitward.render import render_csv, render_json, render_table, render_text
+from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store
-
-UTC = timezone.utc
 
 
 def _now() -> datetime:
@@ -127,15 +126,8 @@ def _read_import_file(source: Path, kind: str) -> str:
 
 
 def _json_list_file(path: str) -> list[Any]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ValidationError(f"cannot read {path}: {exc}", code="bad_file") from exc
-    except json.JSONDecodeError as exc:
-        raise ValidationError(f"{path} is not valid JSON: {exc}", code="bad_file") from exc
-    if not isinstance(data, list):
-        raise ValidationError(f"{path} must contain a JSON list", code="bad_file")
-    return data
+    result: list[Any] = json_file(path, list)
+    return result
 
 
 _WEEKDAY_NUMBERS = {
@@ -352,10 +344,7 @@ def _dispatch(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     if command == "backup":
         return backup.backup_database(store, args.destination, overwrite=args.overwrite), 0
     if command == "restore":
-        return (
-            backup.restore_database(args.source, args.destination, overwrite=args.overwrite),
-            0,
-        )
+        return (backup.restore_database(args.source, args.destination, overwrite=args.overwrite), 0)
     if command == "audit":
         if args.limit <= 0:
             raise ValidationError("--limit must be positive", code="bad_limit")

@@ -61,11 +61,10 @@ revenue and maintenance between depots.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from kitward import revenue_by_category
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import UNATTRIBUTED as _UNATTRIBUTED
 from kitward.profit_waterfall_data import charge_counts as _charge_counts
 from kitward.profit_waterfall_data import maintenance as _maintenance
 from kitward.profit_waterfall_data import memo as _memo
@@ -74,18 +73,10 @@ from kitward.profit_waterfall_support import figures as _figures
 from kitward.profit_waterfall_support import percent as _percent
 from kitward.profit_waterfall_support import steps as _steps
 from kitward.store import Store
-from kitward.validation import require_code
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import depot_single_fn, report_rows
 
-__all__ = [
-    "Instant",
-    "depot_waterfall",
-    "profit_waterfall",
-    "waterfall_rows",
-]
-
-Instant = datetime | str
-
-_UNATTRIBUTED = "unattributed"
+__all__ = ["Instant", "depot_waterfall", "profit_waterfall", "waterfall_rows"]
 
 
 def profit_waterfall(store: Store, starts_at: Instant, ends_at: Instant) -> dict[str, Any]:
@@ -167,8 +158,7 @@ def profit_waterfall(store: Store, starts_at: Instant, ends_at: Instant) -> dict
         )
     depot_rows.sort(key=lambda row: (row["depot_code"] == _UNATTRIBUTED, str(row["depot_code"])))
     ranked = sorted(
-        depot_rows,
-        key=lambda row: (-int(row["operating_profit_cents"]), str(row["depot_code"])),
+        depot_rows, key=lambda row: (-int(row["operating_profit_cents"]), str(row["depot_code"]))
     )
     for position, row in enumerate(ranked, start=1):
         row["rank"] = position
@@ -253,18 +243,17 @@ def depot_waterfall(
     profit is its gross profit; the fleet write-off total travels
     beside the row rather than inside it.
     """
-    code = require_code(depot_code, field="depot_code")
-    report = profit_waterfall(store, starts_at, ends_at)
-    for row in report["by_depot"]:
-        if row["depot_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "fleet_writeoff_cents": report["totals"]["writeoff_cents"],
-                "fleet_operating_profit_cents": report["totals"]["operating_profit_cents"],
-                **row,
-            }
-    raise NotFoundError(f"no depot with code {code!r}", code="depot_not_found")
+    return depot_single_fn(
+        profit_waterfall,
+        "by_depot",
+        lambda report, row: {
+            "starts_at": report["starts_at"],
+            "ends_at": report["ends_at"],
+            "fleet_writeoff_cents": report["totals"]["writeoff_cents"],
+            "fleet_operating_profit_cents": report["totals"]["operating_profit_cents"],
+            **row,
+        },
+    )(store, depot_code, starts_at, ends_at)
 
 
 def waterfall_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -273,9 +262,6 @@ def waterfall_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     Refuses mappings that did not come from :func:`profit_waterfall`,
     so a hand-built dict cannot be rendered as if it were measured.
     """
-    steps = report.get("steps") if isinstance(report, Mapping) else None
-    if not isinstance(steps, list) or not all(
-        isinstance(row, Mapping) and "step" in row and "amount_cents" in row for row in steps
-    ):
-        raise ValidationError("report did not come from profit_waterfall", code="bad_report")
-    return [dict(row) for row in steps]
+    return report_rows(
+        report, "steps", "report did not come from profit_waterfall", ("step", "amount_cents")
+    )

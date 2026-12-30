@@ -30,26 +30,17 @@ only. Every registered customer appears, blocked flagged."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
-from kitward.customer_charge_trend_cohort import (
-    KINDS as _KINDS,
-)
-from kitward.customer_charge_trend_cohort import (
-    SUM_KEYS as _SUM_KEYS,
-)
-from kitward.customer_charge_trend_cohort import (
-    aggregates as _aggregates,
-)
-from kitward.customer_charge_trend_cohort import (
-    blank_month as _blank_month,
-)
+from kitward import markers
+from kitward.asset_report_support import CHARGE_KINDS as _KINDS
+from kitward.customer_charge_trend_cohort import SUM_KEYS as _SUM_KEYS
+from kitward.customer_charge_trend_cohort import aggregates as _aggregates
+from kitward.customer_charge_trend_cohort import blank_month as _blank_month
 from kitward.customer_charge_trend_reading import decorate as _decorate
 from kitward.customer_charge_trend_reading import reasons as _reasons
 from kitward.customer_charge_trend_reading import trend as _trend
-from kitward.errors import ValidationError
-from kitward.markers import stored_moment
 from kitward.scoped_trend_support import customer_entry_head as _customer_entry_head
 from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
@@ -64,11 +55,11 @@ from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.scoped_trend_support import trend_report as _trend_report
-from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import percent as _percent
 from kitward.trend_support import require_filter as _require_filter
-
-Instant = datetime | str
 
 __all__ = [
     "Instant",
@@ -83,38 +74,25 @@ _fleet_months = _scoped_fleet_months_fn(_blank_month, _SUM_KEYS, "customer", ("c
 
 def _moment(value: Instant, *, field: str) -> datetime:
     """One whole-second aware instant; hostile tzinfo refused typed."""
-    if isinstance(value, str) and "." in value:  # parser truncates fractions; refuse first
-        raise ValidationError(f"{field} must not carry fractional seconds", code="bad_time")
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        try:
-            offset = value.utcoffset()
-        except Exception:
-            raise ValidationError(f"{field} must carry a real offset", code="bad_time") from None
-        if (
-            offset is None
-            or not isinstance(offset, timedelta)
-            or abs(offset) >= timedelta(hours=24)
-        ):
-            raise ValidationError(f"{field} must carry a real offset", code="bad_time")
-    try:
-        return stored_moment(value, field=field)
-    except OverflowError:
-        raise ValidationError(f"{field} is out of range", code="bad_time") from None
+    return markers.checked_moment(
+        value,
+        field=field,
+        dot="must not carry fractional seconds",
+        offsetless="must carry a real offset",
+        offset_range=True,
+        broken="refuse_none",
+        stored_overflow="is out of range",
+    )
 
 
-def customer_charge_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    customer_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("customer_code", "depot_code", "category_code", "limit")
+def customer_charge_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly billed-charge trend per customer; read-only. Bad
     instants, reversed/empty or >10-year windows and unknown filters
     refused; ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    customer_code, depot_code = call.customer_code, call.depot_code
+    category_code, limit = call.category_code, call.limit
     win = _report_window(
         starts_at, ends_at, limit, customer_code, field="customer_code", moment_fn=_moment
     )
@@ -125,12 +103,9 @@ def customer_charge_trend_report(
         "SELECT id, code, name, blocked, credit_limit_cents FROM customers ORDER BY code"
     )
     _require_known_code(
-        customers,
-        wanted,
-        message=f"customer {wanted!r} does not exist",
-        code="customer_not_found",
+        customers, wanted, message=f"customer {wanted!r} does not exist", code="customer_not_found"
     )
-    data = _aggregates(store, start_text, end_text, segments, depot, category)
+    data = _aggregates(store, _CohortWindow(start_text, end_text, segments), depot, category)
     kind_keys = [f"{kind}_cents" for kind in _KINDS] + [f"{kind}_charge_count" for kind in _KINDS]
     entries: list[dict[str, Any]] = []
     for customer, customer_id, months in _entity_month_rows(

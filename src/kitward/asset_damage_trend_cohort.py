@@ -35,10 +35,7 @@ DAMAGE_SUMS = (
 
 
 def cohort(
-    store: Store,
-    starts: datetime,
-    ends: datetime,
-    month_index: dict[tuple[int, int], int],
+    store: Store, starts: datetime, ends: datetime, month_index: dict[tuple[int, int], int]
 ) -> dict[str, list[dict[str, Any]]]:
     """Returned-rental damage figures per asset-month, by return month."""
     rows = store.fetch_all(

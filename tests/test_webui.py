@@ -115,11 +115,7 @@ class Screen:
         self.app = WebApp(str(db_path))
 
     def request(
-        self,
-        method: str,
-        path: str,
-        body: bytes = b"",
-        headers: dict[str, str] | None = None,
+        self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None
     ) -> Reply:
         sent = {"host": HOST, **(headers or {})}
         return Reply(self.app.handle(method, path, sent, body))
@@ -159,11 +155,7 @@ class Screen:
         else:
             body = urlencode(fields).encode()
             content_type = "application/x-www-form-urlencoded"
-        headers = {
-            "content-type": content_type,
-            "content-length": str(len(body)),
-            "origin": origin,
-        }
+        headers = {"content-type": content_type, "content-length": str(len(body)), "origin": origin}
         return self.request("POST", action, body, headers)
 
     def post(
@@ -212,6 +204,27 @@ def assert_ok(reply: Reply) -> Reply:
 def assert_refused(reply: Reply) -> Reply:
     assert reply.status >= 400, reply
     return reply
+
+
+def assert_unreadable_customers(
+    screen: Screen, column: str, *, exact_status: bool = True, empty_shop_phrase: bool = True
+) -> None:
+    """A broken customers table is a read error, never an empty shop."""
+    connection = sqlite3.connect(screen.db_path)
+    try:
+        connection.execute(f"ALTER TABLE customers RENAME COLUMN {column} TO {column}_x")
+        connection.commit()
+    finally:
+        connection.close()
+    reply = screen.request("GET", "/")
+    if exact_status:
+        assert reply.status == 500, reply
+    else:
+        assert reply.status >= 400, reply
+    assert "could not be read" in reply.text
+    if empty_shop_phrase:
+        assert "not an empty shop" in reply.text
+    assert "No customers yet" not in reply.text
 
 
 def rows(db_path: Path, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
@@ -303,10 +316,9 @@ def test_full_day_on_screen(tmp_path: Path) -> None:
     home = screen.get()
     assert "MAIN" in home.text
     assert "TOOLS" in home.text
-    assert rows(
-        screen.db_path,
-        "SELECT code, daily_rate_cents, deposit_cents FROM assets",
-    ) == [("DRILL-1", 2500, 10000)]
+    assert rows(screen.db_path, "SELECT code, daily_rate_cents, deposit_cents FROM assets") == [
+        ("DRILL-1", 2500, 10000)
+    ]
 
     # The faulty customers file: preview names the duplicate row and
     # the row with no name, and imports nothing until applied.
@@ -334,8 +346,7 @@ def test_full_day_on_screen(tmp_path: Path) -> None:
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     booked = rows(
-        screen.db_path,
-        "SELECT id, status, quoted_cents, deposit_cents FROM reservations",
+        screen.db_path, "SELECT id, status, quoted_cents, deposit_cents FROM reservations"
     )
     assert len(booked) == 1
     reservation_id, status, quoted, deposit = booked[0]
@@ -350,17 +361,11 @@ def test_full_day_on_screen(tmp_path: Path) -> None:
 
     # Checkout holds the 100.00 deposit; the return on the 29th is on
     # time, so the invoice is the hand arithmetic: 2 days at 25.00.
-    assert_ok(
-        screen.post(
-            f"{base}/checkout",
-            {"deposit_held": "100.00", "at": "2027-12-27T09:00"},
-        )
-    )
+    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-27T09:00"}))
     assert rows(screen.db_path, "SELECT deposit_held_cents FROM rentals") == [(10000,)]
     assert_ok(
         screen.post(
-            f"{base}/return",
-            {"at": "2027-12-29T09:00", "damage": "0.00", "cleaning": "0.00"},
+            f"{base}/return", {"at": "2026-12-29T09:00", "damage": "0.00", "cleaning": "0.00"}
         )
     )
     assert rows(screen.db_path, "SELECT SUM(amount_cents) FROM charges") == [(5000,)]
@@ -374,8 +379,7 @@ def test_full_day_on_screen(tmp_path: Path) -> None:
     assert_ok(screen.post(f"{base}/pay", {"amount": "50.00", "method": "cash"}))
     assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "100.00", "method": "cash"}))
     payments = rows(
-        screen.db_path,
-        "SELECT kind, SUM(amount_cents) FROM payments GROUP BY kind ORDER BY kind",
+        screen.db_path, "SELECT kind, SUM(amount_cents) FROM payments GROUP BY kind ORDER BY kind"
     )
     assert ("payment", 5000) in payments
     assert sum(amount for _kind, amount in payments) >= 15000
@@ -390,8 +394,7 @@ def test_full_day_on_screen(tmp_path: Path) -> None:
     restored = tmp_path / "kitward-restored.db"
     assert_ok(
         screen.post(
-            "/restore",
-            {"source": str(backup), "destination": str(restored), "overwrite": "true"},
+            "/restore", {"source": str(backup), "destination": str(restored), "overwrite": "true"}
         )
     )
     assert restored.exists() and restored.stat().st_size > 0
@@ -559,8 +562,10 @@ def test_utf16_upload_preview_names_the_encoding(tmp_path: Path) -> None:
     assert count(screen.db_path, "customers") == 0
 
 
-def test_cross_site_fetch_metadata_and_foreign_referer_are_403(tmp_path: Path) -> None:
-    screen = make_screen(tmp_path)
+def _foreign_setup_posts_refused(
+    screen: Any, signals: tuple[dict[str, str], ...], own_headers: dict[str, str]
+) -> None:
+    """Foreign setup POSTs are 403 and move nothing; the screen's own saves."""
     fields = form_fields(screen.get().text, "/setup")
     fields.update(
         {
@@ -573,26 +578,12 @@ def test_cross_site_fetch_metadata_and_foreign_referer_are_403(tmp_path: Path) -
     )
     body = urlencode(fields).encode()
     base = {"content-type": "application/x-www-form-urlencoded", "content-length": str(len(body))}
-    # No Origin at all: the explicit cross-site signals alone refuse,
-    # and the saved setup does not move.
-    for signal in (
-        {"sec-fetch-site": "cross-site"},
-        {"sec-fetch-site": "same-site"},
-        {"referer": "https://example.com/attack.html"},
-        {"referer": "http://example.com/attack.html"},
-    ):
+    for signal in signals:
         reply = screen.request("POST", "/setup", body, {**base, **signal})
         assert reply.status == 403, (signal, reply)
         assert rows(screen.db_path, "SELECT name, currency, tax_percent FROM shop_settings") == [
             ("Harbor Hire", "EGP", 0)
         ]
-    # A cross-site GET is an ordinary link click, not a mutation.
-    landing = screen.request(
-        "GET", "/", b"", {"sec-fetch-site": "cross-site", "referer": "https://example.com/"}
-    )
-    assert landing.status == 200, landing
-    # The screen's own form habits still save: same-origin fetch
-    # metadata with a local Referer, no Origin needed.
     fields["name"] = "Harbor Hire Renamed"
     own_body = urlencode(fields).encode()
     own = screen.request(
@@ -602,12 +593,33 @@ def test_cross_site_fetch_metadata_and_foreign_referer_are_403(tmp_path: Path) -
         {
             "content-type": "application/x-www-form-urlencoded",
             "content-length": str(len(own_body)),
-            "sec-fetch-site": "same-origin",
-            "referer": f"{ORIGIN}/",
+            **own_headers,
         },
     )
     assert_ok(own)
     assert rows(screen.db_path, "SELECT name FROM shop_settings") == [("Harbor Hire Renamed",)]
+
+
+def test_cross_site_fetch_metadata_and_foreign_referer_are_403(tmp_path: Path) -> None:
+    screen = make_screen(tmp_path)
+    # No Origin at all: the explicit cross-site signals alone refuse,
+    # and the saved setup does not move. The screen's own form habits
+    # still save: same-origin fetch metadata with a local Referer.
+    _foreign_setup_posts_refused(
+        screen,
+        (
+            {"sec-fetch-site": "cross-site"},
+            {"sec-fetch-site": "same-site"},
+            {"referer": "https://example.com/attack.html"},
+            {"referer": "http://example.com/attack.html"},
+        ),
+        {"sec-fetch-site": "same-origin", "referer": f"{ORIGIN}/"},
+    )
+    # A cross-site GET is an ordinary link click, not a mutation.
+    landing = screen.request(
+        "GET", "/", b"", {"sec-fetch-site": "cross-site", "referer": "https://example.com/"}
+    )
+    assert landing.status == 200, landing
 
 
 def test_utf32_upload_preview_names_the_encoding(tmp_path: Path) -> None:
@@ -624,49 +636,20 @@ def test_utf32_upload_preview_names_the_encoding(tmp_path: Path) -> None:
 
 def test_other_local_port_and_fetch_none_are_403(tmp_path: Path) -> None:
     screen = make_screen(tmp_path)
-    fields = form_fields(screen.get().text, "/setup")
-    fields.update(
-        {
-            "name": "Evil Hire",
-            "timezone": "Africa/Cairo",
-            "currency": "USD",
-            "tax_percent": "99",
-            "terms_days": "1",
-        }
-    )
-    body = urlencode(fields).encode()
-    base = {"content-type": "application/x-www-form-urlencoded", "content-length": str(len(body))}
     # Another program on this same computer, on another port, is not
     # this screen: its Origin, its Referer, and a fetch the browser
     # labels "none" (typed or bookmarked, never this form) all refuse.
-    for signal in (
-        {"origin": "http://127.0.0.1:9999"},
-        {"origin": "http://localhost:9999"},
-        {"referer": "http://127.0.0.1:9999/attack.html"},
-        {"sec-fetch-site": "none"},
-    ):
-        reply = screen.request("POST", "/setup", body, {**base, **signal})
-        assert reply.status == 403, (signal, reply)
-        assert rows(screen.db_path, "SELECT name, currency, tax_percent FROM shop_settings") == [
-            ("Harbor Hire", "EGP", 0)
-        ]
     # The screen's own origin, port included, still saves.
-    fields["name"] = "Harbor Hire Renamed"
-    own_body = urlencode(fields).encode()
-    own = screen.request(
-        "POST",
-        "/setup",
-        own_body,
-        {
-            "content-type": "application/x-www-form-urlencoded",
-            "content-length": str(len(own_body)),
-            "origin": ORIGIN,
-            "sec-fetch-site": "same-origin",
-            "referer": f"{ORIGIN}/",
-        },
+    _foreign_setup_posts_refused(
+        screen,
+        (
+            {"origin": "http://127.0.0.1:9999"},
+            {"origin": "http://localhost:9999"},
+            {"referer": "http://127.0.0.1:9999/attack.html"},
+            {"sec-fetch-site": "none"},
+        ),
+        {"origin": ORIGIN, "sec-fetch-site": "same-origin", "referer": f"{ORIGIN}/"},
     )
-    assert_ok(own)
-    assert rows(screen.db_path, "SELECT name FROM shop_settings") == [("Harbor Hire Renamed",)]
 
 
 def _asset_form(code: str, name: str, serial: str) -> dict[str, str]:
@@ -992,10 +975,17 @@ def test_currency_change_refused_once_rentals_exist(tmp_path: Path) -> None:
     # invoice at the same numbers, with no warning.
     screen, base = taxed_rental(tmp_path)
     assert_ok(screen.post(f"{base}/pay", {"amount": "55.00", "method": "cash"}))
-    reply = assert_refused(screen.post("/setup", {"currency": "USD", "timezone": "UTC"}))
+    # Currency alone: the currency lock names itself. (Changing the
+    # timezone in the same save now trips the timezone lock first, so
+    # the two locks are exercised one at a time.)
+    reply = assert_refused(screen.post("/setup", {"currency": "USD"}))
     assert reply.status == 409
     assert "currency cannot change from EGP to USD" in reply.text
-    assert "invoices were issued in EGP" in reply.text
+    assert "quotes and invoices were issued in EGP" in reply.text
+    assert "Nothing was saved" in reply.text
+    reply = assert_refused(screen.post("/setup", {"timezone": "UTC"}))
+    assert reply.status == 409
+    assert "timezone cannot change from Africa/Cairo to UTC" in reply.text
     assert "Nothing was saved" in reply.text
     # Setup, invoice and balances still read EGP at the same amounts.
     assert rows(screen.db_path, "SELECT currency, timezone FROM shop_settings") == [

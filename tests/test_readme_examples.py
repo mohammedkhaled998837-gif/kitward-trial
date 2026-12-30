@@ -51,9 +51,7 @@ def block_containing(needle: str) -> list[list[str]]:
 
 
 def run_block(
-    commands: list[list[str]],
-    capsys: pytest.CaptureFixture[str],
-    substitutions: dict[str, str],
+    commands: list[list[str]], capsys: pytest.CaptureFixture[str], substitutions: dict[str, str]
 ) -> list[str]:
     outputs: list[str] = []
     for command in commands:

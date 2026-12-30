@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import BOOKING_STATUSES as STATUSES
 from kitward.category_demand_trend import _percent, _rounded, _slope
 from kitward.category_demand_trend import _trend as _demand_trend
-from kitward.customer_booking_trend_cohort import STATUSES
 from kitward.customer_booking_trend_cohort import blank as _blank
 from kitward.scoped_trend_support import series_reason_flags
 

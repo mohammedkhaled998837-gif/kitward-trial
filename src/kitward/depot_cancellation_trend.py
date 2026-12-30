@@ -34,35 +34,16 @@ caps the ranked list only. Read-only.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_cancellation_trend import _LOST, DIRECTIONS, _total, _trend
-from kitward.category_demand_trend import (
-    _checked_limit,
-    _percent,
-)
+from kitward.category_demand_trend import _percent
 from kitward.depot_cancellation_trend_cohort import blank as _blank
 from kitward.depot_cancellation_trend_cohort import cohort as _cohort
 from kitward.depot_cancellation_trend_entry import depot_entries as _depot_entries
-from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
-from kitward.scoped_trend_support import complete_flags as _complete_flags
-from kitward.scoped_trend_support import depot_entry_head as _depot_entry_head
-from kitward.scoped_trend_support import depot_register as _depot_register
-from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import finish_exact as _finish_exact
-from kitward.scoped_trend_support import month_head as _month_head
+from kitward.depot_trend_report import depot_rate_report_fn, rate_totals_tail
 from kitward.scoped_trend_support import month_ints as _month_ints
-from kitward.scoped_trend_support import rate_window as _rate_window
-from kitward.scoped_trend_support import require_category_code as _require_category_code
-from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
-from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
-from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.store import Store
-from kitward.timeparse import format_instant
-from kitward.validation import require_code
-
-Instant = datetime | str
+from kitward.trend_support import Instant as Instant
 
 __all__ = [
     "Instant",
@@ -72,120 +53,91 @@ __all__ = [
 ]
 
 
-def depot_cancellation_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
-    """Cancellation trend per depot; read-only, zero-filled, ranked by lost."""
-    starts, ends, segments, month_index, exposure, labels = _rate_window(starts_at, ends_at)
-    category = require_code(category_code, field="category_code") if category_code else None
-    _require_category_code(store, category)
-    cap = _checked_limit(limit)
-    cohort = _cohort(store, starts, ends, category, month_index)
-    fleet_months = _cohort_fleet_months(
-        _blank, cohort.values(), segments, union_keys=("customers", "assets")
+def _entries(
+    depots: Any,
+    shapes: Any,
+    cohort: Any,
+    extra: Any,
+    labels: Any,
+    fleet_trend: Any,
+    fleet_months: Any,
+    segments: Any,
+) -> list[dict[str, Any]]:
+    return _depot_entries(shapes, cohort, labels, int(fleet_trend["lost"]))
+
+
+def _month(_pos: int, fleet: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        bookings=int(fleet["bookings"]),
+        lost=sum(int(fleet[s]) for s in _LOST),
+        cancellation_rate_percent=_percent(
+            sum(int(fleet[s]) for s in _LOST), int(fleet["bookings"])
+        ),
+        **_month_ints(fleet, ("released_seconds", "quoted_lost_cents")),
     )
-    fleet_trend = _trend(fleet_months, labels)
-    depots = _depot_register(store, "fleet")
-    shapes: list[dict[str, Any]] = [
-        dict(
-            **_depot_entry_head(depot),
-            fleet_assets=int(depot["fleet_assets"]),
-            rentable_assets=int(depot["rentable_assets"]),
-        )
-        for depot in depots
-    ]
-    if "unattributed" in cohort:
-        shapes.append(
-            dict(
-                depot_code="unattributed",
-                name="Unattributed",
-                active=True,
-                fleet_assets=0,
-                rentable_assets=0,
-            )
-        )
-    entries = _depot_entries(shapes, cohort, labels, int(fleet_trend["lost"]))
-    fastest, worst = _finish_exact(
-        entries,
-        slope_key="_exact_slope",
-        rate_key="_exact_rate",
-        event_key="lost",
-        eligible=lambda e: e["depot_code"] != "unattributed",
-    )
-    direction_counts = _direction_counts(entries, DIRECTIONS)
-    complete = _complete_flags(segments)
+
+
+def _totals(ctx: dict[str, Any]) -> dict[str, Any]:
+    entries, cohort, fleet_trend = ctx["entries"], ctx["cohort"], ctx["fleet_trend"]
+    worst = ctx["worst"]
     return {
-        "starts_at": format_instant(starts),
-        "ends_at": format_instant(ends),
-        "category_code": category,
-        "months": [
-            {
-                **_month_head(year, month, labels, exposure, pos, complete[pos]),
-                "bookings": int(fleet_months[pos]["bookings"]),
-                "lost": sum(int(fleet_months[pos][s]) for s in _LOST),
-                "cancellation_rate_percent": _percent(
-                    sum(int(fleet_months[pos][s]) for s in _LOST),
-                    int(fleet_months[pos]["bookings"]),
-                ),
-                **_month_ints(fleet_months[pos], ("released_seconds", "quoted_lost_cents")),
-            }
-            for pos, (year, month, _) in enumerate(segments)
-        ],
-        "depots": _select_entries(entries, code_key="depot_code", wanted=None, limit=cap)[0],
-        "totals": {
-            "bookings": fleet_trend["bookings"],
-            "lost": fleet_trend["lost"],
-            "cancelled": _total(entries, "cancelled"),
-            "expired": _total(entries, "expired"),
-            "cancellation_rate_percent": fleet_trend["cancellation_rate_percent"],
-            "released_seconds": _total(entries, "released_seconds"),
-            "quoted_lost_cents": _total(entries, "quoted_lost_cents"),
-            "unknown_notice": _total(entries, "unknown_notice"),
-            "months_touched": len(segments),
-            "complete_months": sum(complete),
-            "depots": len(depots),
-            "active_depots": sum(1 for shape in shapes if shape["active"]),
-            "depots_with_cancellations": sum(
+        "bookings": fleet_trend["bookings"],
+        "lost": fleet_trend["lost"],
+        "cancelled": _total(entries, "cancelled"),
+        "expired": _total(entries, "expired"),
+        "cancellation_rate_percent": fleet_trend["cancellation_rate_percent"],
+        "released_seconds": _total(entries, "released_seconds"),
+        "quoted_lost_cents": _total(entries, "quoted_lost_cents"),
+        "unknown_notice": _total(entries, "unknown_notice"),
+        **rate_totals_tail(
+            ctx,
+            with_key="depots_with_cancellations",
+            with_count=sum(
                 1 for e in entries if int(e["lost"]) > 0 and e["depot_code"] != "unattributed"
             ),
-            "unattributed_bookings": (
+            unattributed_key="unattributed_bookings",
+            unattributed_value=(
                 _total(cohort["unattributed"], "bookings") if "unattributed" in cohort else 0
             ),
-            "fleet_direction": fleet_trend["direction"],
-            "fleet_slope_points_per_month": fleet_trend["slope_points_per_month"],
-            "direction_counts": direction_counts,
-            "fastest_worsening_depot": str(fastest["depot_code"]) if fastest else None,
-            "highest_rate_depot": str(worst["depot_code"]) if worst else None,
-        },
+            slope_name="fleet_slope_points_per_month",
+            highest_name="highest_rate_depot",
+            highest_value=str(worst["depot_code"]) if worst else None,
+            active_from_shapes=True,
+        ),
     }
 
 
-depot_cancellation_trend = _rate_single_fn(
-    depot_cancellation_trend_report, {"fleet_lost": "lost"}, head=("category_code",), pick=True
-)
-
-
-depot_cancellation_trend_rows = _scoped_rows_fn(
-    "depot",
-    "report is not a depot cancellation trend report",
-    (
-        "label",
-        "bookings",
-        "cancelled",
-        "expired",
-        "lost",
-        "cancellation_rate_percent",
-        "released_days",
-        "quoted_lost_cents",
-        "short_notice",
-        "unknown_notice",
-        "customers",
-        "assets",
-        "lines",
-    ),
+depot_cancellation_trend_report, depot_cancellation_trend, depot_cancellation_trend_rows = (
+    depot_rate_report_fn(
+        name="depot_cancellation_trend_report",
+        doc="Cancellation trend per depot; read-only, zero-filled, ranked by lost.",
+        blank=_blank,
+        cohort_fn=_cohort,
+        extra_fn=None,
+        fleet_kwargs=dict(union_keys=("customers", "assets")),
+        trend_fn=_trend,
+        entries_fn=_entries,
+        event_key="lost",
+        directions=DIRECTIONS,
+        head_extra={},
+        month_fn=_month,
+        totals_fn=_totals,
+        single_map={"fleet_lost": "lost"},
+        rows_message="report is not a depot cancellation trend report",
+        rows_keys=(
+            "label",
+            "bookings",
+            "cancelled",
+            "expired",
+            "lost",
+            "cancellation_rate_percent",
+            "released_days",
+            "quoted_lost_cents",
+            "short_notice",
+            "unknown_notice",
+            "customers",
+            "assets",
+            "lines",
+        ),
+    )
 )

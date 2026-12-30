@@ -44,12 +44,10 @@ from kitward.category_utilization_trend_reading import BANDS as _BANDS
 from kitward.category_utilization_trend_reading import DIRECTIONS as _DIRECTIONS
 from kitward.category_utilization_trend_reading import SPLIT_KEYS as _SPLIT_KEYS
 from kitward.category_utilization_trend_reading import Instant
-from kitward.category_utilization_trend_reading import band as _band
 from kitward.category_utilization_trend_reading import checked_limit as _checked_limit
 from kitward.category_utilization_trend_reading import moment as _moment
 from kitward.category_utilization_trend_reading import months as _months
 from kitward.category_utilization_trend_reading import shown as _shown
-from kitward.category_utilization_trend_reading import slope as _slope
 from kitward.depot_utilization_trend_cohort import load as _load
 from kitward.errors import ValidationError
 from kitward.scoped_trend_support import direction_counts as _direction_counts
@@ -62,7 +60,10 @@ from kitward.scoped_trend_support import single_entry as _single_entry
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import exact_percent as _percent
+from kitward.trend_support import utilization_entries as _utilization_entries
+from kitward.trend_support import utilization_month_rows as _month_rows
 from kitward.validation import require_code
 
 __all__ = ["Instant"]
@@ -97,108 +98,21 @@ def _build(
     excluded_future = cohort.excluded_future
     scoped_assets = cohort.scoped_assets
 
-    def month_rows(buckets_for: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        previous: Fraction | None = None
-        for index, (label, segment_start, segment_end, complete) in enumerate(months):
-            bucket = buckets_for[index]
-            percent = _percent(bucket["booked_seconds"], bucket["exposure_seconds"])
-            delta = percent - previous if percent is not None and previous is not None else None
-            if percent is not None:
-                previous = percent
-            rows.append(
-                {
-                    "month": label,
-                    "segment_start": format_instant(segment_start),
-                    "segment_end": format_instant(segment_end),
-                    "complete": complete,
-                    **bucket,
-                    "utilization_percent": _shown(percent),
-                    "delta_percentage_points": _shown(delta),
-                    "share_of_fleet_booked_percent": _shown(
-                        _percent(bucket["booked_seconds"], fleet_buckets[index]["booked_seconds"])
-                    ),
-                }
-            )
-        return rows
-
-    fleet_months = month_rows(fleet_buckets)
-    entries: list[dict[str, Any]] = []
-    exact: dict[str, Fraction | None] = {}
-    for row in depots:
-        code = str(row["code"])
-        rows = month_rows(buckets[code])
-        totals = {f"{k}_seconds": sum(i[f"{k}_seconds"] for i in rows) for k in _SPLIT_KEYS}
-        overall = _percent(totals["booked_seconds"], totals["exposure_seconds"])
-        exact[code] = overall
-        percents = [
-            (index, percent)
-            for index, item in enumerate(rows)
-            if (percent := _percent(item["booked_seconds"], item["exposure_seconds"])) is not None
-        ]
-        slope = _slope(percents)
-        direction = (
-            "insufficient_data"
-            if slope is None
-            else "stable"
-            if abs(slope) <= Fraction(1, 2)
-            else "improving"
-            if slope > 0
-            else "declining"
-        )
-        half = len(months) // 2
-
-        def _util(part: list[dict[str, Any]]) -> Fraction | None:
-            return _percent(
-                sum(i["booked_seconds"] for i in part), sum(i["exposure_seconds"] for i in part)
-            )
-
-        first, second = (_util(rows[:half]), _util(rows[half:])) if half else (None, None)
-        momentum = second - first if first is not None and second is not None else None
-        idle_months = sum(1 for i in rows if i["exposure_seconds"] > 0 and not i["booked_seconds"])
-        streak = longest = 0
-        for item in rows:
-            streak = (
-                streak + 1 if item["exposure_seconds"] > 0 and not item["booked_seconds"] else 0
-            )
-            longest = max(longest, streak)
-        checks = (
-            ("declining", direction == "declining"),
-            ("never_booked", totals["exposure_seconds"] > 0 and not totals["booked_seconds"]),
-            ("mostly_idle", bool(idle_months) and idle_months * 2 >= len(percents)),
-            ("maintenance_heavy", totals["maintenance_seconds"] > totals["booked_seconds"]),
-            ("inactive_depot", not row["active"]),
-            ("no_rentable_assets", asset_counts[code] == 0),
-        )
-        peak = max(percents, key=lambda item: item[1]) if percents else None
-        trough = min(percents, key=lambda item: item[1]) if percents else None
-        entries.append(
-            {
-                "depot_code": code,
-                "name": row["name"],
-                "active": bool(row["active"]),
-                "asset_count": asset_counts[code],
-                **totals,
-                "utilization_percent": _shown(overall),
-                "first_month_percent": _shown(percents[0][1]) if percents else None,
-                "last_month_percent": _shown(percents[-1][1]) if percents else None,
-                "change_percentage_points": (
-                    _shown(percents[-1][1] - percents[0][1]) if len(percents) > 1 else None
-                ),
-                "slope_percentage_points_per_month": _shown(slope),
-                "momentum_percentage_points": _shown(momentum),
-                "direction": direction,
-                "band": _band(overall, totals["booked_seconds"]),
-                "peak_month": months[peak[0]][0] if peak else None,
-                "trough_month": months[trough[0]][0] if trough else None,
-                "active_months": sum(1 for i in rows if i["booked_seconds"] > 0),
-                "idle_months": idle_months,
-                "longest_idle_streak_months": longest,
-                "reasons": [name for name, flagged in checks if flagged],
-                "months": rows,
-            }
-        )
-
+    fleet_months = _month_rows(months, fleet_buckets, fleet_buckets)
+    entries, exact = _utilization_entries(
+        depots,
+        months,
+        fleet_buckets,
+        buckets,
+        asset_counts,
+        head=lambda row, code: {
+            "depot_code": code,
+            "name": row["name"],
+            "active": bool(row["active"]),
+            "asset_count": asset_counts[code],
+        },
+        extra_checks=lambda row, code: (("inactive_depot", not row["active"]),),
+    )
     ranked = _rank_entries(
         entries,
         lambda e: (
@@ -243,21 +157,21 @@ def _build(
     return report, ranked
 
 
-def depot_utilization_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def depot_utilization_trend_report(call: TrendCall) -> dict[str, Any]:
     """Ranked monthly booked utilisation per depot; read-only.
 
     ``limit`` caps the ranked list only. See the module docstring.
     """
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     report, _ = _build(
-        store, starts_at, ends_at, depot_code=depot_code, category_code=category_code, limit=limit
+        store,
+        starts_at,
+        ends_at,
+        depot_code=depot_code,
+        category_code=category_code,
+        limit=limit,
     )
     return report
 

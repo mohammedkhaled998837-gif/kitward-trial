@@ -26,17 +26,12 @@ from kitward.turnaround import open_queue_row
 
 def _conflict(asset_code: str, reason: str) -> ConflictError:
     return ConflictError(
-        f"asset {asset_code!r} cannot be booked: {reason}",
-        code="booking_conflict",
+        f"asset {asset_code!r} cannot be booked: {reason}", code="booking_conflict"
     )
 
 
 def _check_asset_free(
-    store: Store,
-    reservation_id: int,
-    asset: dict[str, Any],
-    starts_text: str,
-    ends_text: str,
+    store: Store, reservation_id: int, asset: dict[str, Any], starts_text: str, ends_text: str
 ) -> str | None:
     """Raise ConflictError naming the asset if anything blocks the window.
 
@@ -60,8 +55,7 @@ def _check_asset_free(
     if queued is not None:
         if starts_text <= format_instant(utc_now()):
             raise _conflict(
-                code,
-                f"it is in turnaround since {queued['queued_at']} and not ready for rent",
+                code, f"it is in turnaround since {queued['queued_at']} and not ready for rent"
             )
         note = f"{code} still in turnaround since {queued['queued_at']}"
 
@@ -115,8 +109,7 @@ def _check_asset_free(
     )
     if transfer is not None:
         raise _conflict(
-            code,
-            f"transfer {transfer['id']} ({transfer['status']}) moves it during the window",
+            code, f"transfer {transfer['id']} ({transfer['status']}) moves it during the window"
         )
 
     return note

@@ -36,16 +36,16 @@ from kitward.capacity_planning_support import WEEK as _WEEK
 from kitward.capacity_planning_support import WEEK_SECONDS as _WEEK_SECONDS
 from kitward.capacity_planning_support import Instant
 from kitward.capacity_planning_support import capital as _capital
-from kitward.capacity_planning_support import ceiling as _ceil
 from kitward.capacity_planning_support import checked as _checked
 from kitward.capacity_planning_support import moment as _moment
 from kitward.capacity_planning_support import orders as _orders
-from kitward.capacity_planning_support import peak as _peak
 from kitward.capacity_planning_support import percent as _percent
 from kitward.capacity_planning_support import rounded as _rounded
 from kitward.errors import ValidationError
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import ceil_fraction as _ceil
+from kitward.trend_support import peak_concurrent as _peak
 
 __all__ = ["Instant", "capacity_planning_report", "capacity_rows", "cell_capacity"]
 
@@ -114,8 +114,7 @@ def capacity_planning_report(
                 demand = booked_seconds + waiting_seconds
                 peak = _peak(booked + waiting)
                 required = max(
-                    peak,
-                    _ceil(Fraction(demand * 100, _WEEK_SECONDS * target)) if demand else 0,
+                    peak, _ceil(Fraction(demand * 100, _WEEK_SECONDS * target)) if demand else 0
                 )
                 equivalent = Fraction(net, _WEEK_SECONDS)
                 shortfall = max(0, _ceil(Fraction(required) - equivalent))

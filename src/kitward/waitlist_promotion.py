@@ -138,10 +138,7 @@ def _promote_entry(
             band.minimum_hours if band else None,
         ),
     )
-    conn.execute(
-        "UPDATE waitlist_entries SET status = 'promoted' WHERE id = ?",
-        (entry["id"],),
-    )
+    conn.execute("UPDATE waitlist_entries SET status = 'promoted' WHERE id = ?", (entry["id"],))
     notify(
         conn,
         int(entry["customer_id"]),
@@ -179,10 +176,7 @@ def _expire_entry(
     The notification kind and message say which, so a customer is not
     told their window passed when it has not.
     """
-    conn.execute(
-        "UPDATE waitlist_entries SET status = 'expired' WHERE id = ?",
-        (entry["id"],),
-    )
+    conn.execute("UPDATE waitlist_entries SET status = 'expired' WHERE id = ?", (entry["id"],))
     if retired:
         kind = "waitlist_unavailable"
         message = (

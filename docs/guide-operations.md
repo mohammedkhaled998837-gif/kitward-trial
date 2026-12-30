@@ -678,7 +678,7 @@ through a proposal someone else approves:
 kitward --db kitward.db --actor sam asset status OLD-1 retired
 kitward --db kitward.db --actor sam disposal propose OLD-1 \
     --reason "End of life, replaced by GEN-1 and GEN-2" \
-    --expected-proceeds 150.00
+    --expected-proceeds 150.00 --life-years 5 --salvage-percent 10
 kitward --db kitward.db --actor manager disposal approve OLD-1
 kitward --db kitward.db --actor sam disposal sell OLD-1 \
     --proceeds 150.00 --buyer "Scrap yard"

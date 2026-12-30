@@ -372,8 +372,10 @@ ordinary files in `examples/workday/`. The files have ordinary mistakes
 in them on purpose: a duplicated row, a customer with no name, and a
 booking for equipment the shop does not own. The dates are written
 day/month/year, the way the clerk's spreadsheet writes them. Example
-dates are in December 2027 so the import accepts them whenever you try
-this; a real file carries real arrival dates. The `examples/workday/`
+dates are in December 2026, a day that has already happened: a
+booking may start in the future, but checkout and return money
+cannot be recorded before it happens, so the example day is in the
+past whenever you try this; a real file carries real arrival dates. The `examples/workday/`
 paths assume you are standing in a checkout of this repository; if you
 installed Kitward on its own, copy your own CSV files beside the
 database and point each import at the copy.
@@ -463,8 +465,8 @@ kitward --db kitward.db category add --code TOOLS --name "Power tools"
 kitward --db kitward.db asset add --code DRILL-1 --name "Rotary drill" --category TOOLS --depot MAIN --daily-rate 25.00 --deposit 100.00 --replacement 450.00
 kitward --db kitward.db import customers examples/workday/customers.csv
 kitward --db kitward.db bookings import --file examples/workday/bookings.csv --date-format %d/%m/%Y
-kitward --db kitward.db rental checkout 1 --at 2027-12-27T09:00:00Z --deposit-held 100.00
-kitward --db kitward.db rental return 1 --at 2027-12-29T09:00:00Z
+kitward --db kitward.db rental checkout 1 --at 2026-12-27T09:00:00Z --deposit-held 100.00
+kitward --db kitward.db rental return 1 --at 2026-12-29T09:00:00Z
 kitward --db kitward.db invoice show 1
 kitward --db kitward.db rental pay --customer CUST-1 --amount 50.00 --rental 1
 kitward --db kitward.db rental refund-deposit 1 --amount 100.00
@@ -523,7 +525,9 @@ while you work; stop it with Ctrl-C when the day is done.
    to show. For the day above, tax `0` and terms `14` reproduce the
    command-line totals. The currency cannot change once rentals exist,
    so an invoice already issued is never relabelled in another
-   currency at the same amounts.
+   currency at the same amounts. The timezone cannot change once
+   live bookings or recorded payments exist, so recorded money
+   never moves across a month boundary.
 2. **Depot, category and asset.** Add depot `MAIN`, category `TOOLS`,
    then the asset `DRILL-1` at a daily rate of 25.00 with a 100.00
    deposit (the asset form appears once a depot and a category exist).
@@ -718,7 +722,7 @@ day-to-day operation in more detail.
 ## Architecture
 
 Kitward is layered so each rule has exactly one home. The CLI
-(`cli`, `cli_parser`, `cli_commands`, `render`) only parses arguments,
+(`cli`, `cli_parser`, `cli_commands`, `render`, `csv_rows`) only parses arguments,
 calls one domain function and formats the result; it contains no
 business rules. The CLI layer also includes `cli_dispatch_registry`,
 `cli_dispatch_ops`, `cli_dispatch_backoffice`, `cli_dispatch_report_core`
@@ -936,13 +940,15 @@ use), `asset_utilization_trend_support`,
 `customer_lifetime_trend_support`,
 `depot_revenue_trend`,
 `depot_revenue_trend_cohort`, `depot_revenue_trend_support`,
-`depot_revenue_trend_reading`,
+`depot_revenue_trend_reading`, `depot_trend_report`,
 `kit_utilization_trend`, `kit_utilization_trend_entry`,
 `kit_utilization_trend_support`,
 `category_demand_trend`,
 `category_demand_trend_reading`, `category_demand_trend_cohort`,
 `cli_dispatch_report_analytics3`, `asset_revenue_trend`,
 `asset_revenue_trend_cohort`, `trend_support`,
+`trend_engine` (one engine for the trend reports: each report is a
+small definition naming its metric, scope and attribution rule),
 `category_trend_support` (shared scaffolding for the per-category
 monthly trend reports), `scoped_trend_support` (the same for the
 customer, depot and kit trend reports),
@@ -1051,7 +1057,7 @@ customer, depot and kit trend reports),
 `kit_deposit_trend_cohort`, `asset_balance_trend`, `asset_balance_trend_cohort`,
 `asset_balance_trend_reading`,
 `depot_balance_trend`, `depot_balance_trend_cohort`, `kit_balance_trend`,
-`kit_balance_trend_cohort`,
+`kit_balance_trend_cohort`, `kit_trend_report`,
 `category_balance_trend`, `category_balance_trend_cohort`,
 `asset_invoice_trend`,
 `asset_invoice_trend_cohort`, `asset_invoice_trend_reading`,
@@ -1149,6 +1155,25 @@ a clean environment, and smoke-tests the installed `kitward` command
 (`--version`, `init`, `health`). CI publishes and deploys nothing:
 Kitward is a local tool, and the image and package are built by
 whoever operates it (see Install and Docker above).
+
+The duplication ceiling is 28.0% filtered duplicate lines over `src`
+and `tests` (`tools/duplication.py --max-filtered-percent 28.0`), and
+it is not met yet: measured on 2026-12-30 the release tree stands at
+31.9988% (64,282 of 200,889 filtered lines), so that CI gate fails
+honestly. The ceiling is not raised, no files are excluded, and lines
+are never packed or formatting suppressed to move the counter; the
+number sent is the real number after `ruff format`. It is stuck
+because most of what remains is the trend report families — 91
+reports behind 182 commands built from the same shapes. Unifying the
+shared data loaders and row builders yields roughly 1,500 lines of
+the roughly 7,600 that reaching 28.0% needs. A separate branch merges
+those reports into one `trend` command with metric and scope choices
+and every existing number preserved; rounds of real unification on
+that branch reached about 29.99% and then stalled (one round lowered
+the figure by 0.0045 points, the next raised it), so those rounds
+have stopped. Closing the rest of the gap means removing commands,
+which removes capability, and that is an owner decision that has not
+been taken; nothing has been removed to make the number smaller.
 
 See `CONTRIBUTING.md` for the rules of the codebase (integer cents, aware
 UTC times, one transaction and audit row per mutation, typed errors).
@@ -1804,7 +1829,7 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 </details>
 
 <details>
-<summary><code>kit</code> — 54 modules</summary>
+<summary><code>kit</code> — 55 modules</summary>
 
 - `kit_availability`
 - `kit_balance_trend`
@@ -1852,6 +1877,7 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `kit_revenue_trend_reading`
 - `kit_tax_trend`
 - `kit_tax_trend_cohort`
+- `kit_trend_report`
 - `kit_utilization`
 - `kit_utilization_entry`
 - `kit_utilization_support`

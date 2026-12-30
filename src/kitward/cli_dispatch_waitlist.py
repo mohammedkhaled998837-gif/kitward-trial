@@ -8,16 +8,12 @@ live here.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from datetime import datetime
-from typing import Any
 
 from kitward import notification_digest, waitlist
 from kitward.cli_dispatch_report_support import Command, dispatch_commands
+from kitward.cli_dispatch_report_support import Now as Now
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.store import Store
-
-Now = Callable[[], datetime]
-Result = tuple[Any, int]
 
 _NOTIFICATIONS: dict[str, Command] = {
     "list": (waitlist.list_notifications, "@customer unread_only=unread"),
@@ -39,10 +35,7 @@ def dispatch_waitlist(store: Store, actor: str, args: argparse.Namespace, *, now
             return digest, status
         return dispatch_commands(store, actor, args, _NOTIFICATIONS)
     commands: dict[str, Command] = {
-        "join": (
-            waitlist.join_waitlist,
-            "* @customer @asset @starts_at @ends_at note",
-        ),
+        "join": (waitlist.join_waitlist, "* @customer @asset @starts_at @ends_at note"),
         "leave": (waitlist.leave_waitlist, "* @id"),
         "list": (waitlist.list_waitlist, "asset_code=asset status"),
         "*": (

@@ -2,29 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
 import pytest
 
 from conftest import (
-    BrokenTz,
-    WideTz,
+    BALANCE_TREND_MONEY_KEYS,
+    assert_balance_partial_offset,
+    assert_balance_validation_hostile,
+    assert_direction_counts,
+    assert_empty_trend,
+    assert_fields,
+    assert_month_fields,
     assert_payment_totals_reconcile,
-    assert_trend_validation,
-    audit_count,
+    assert_rows_sum,
     by_code,
-    insert_asset,
-    insert_category,
+    entry_codes,
     insert_charge,
-    insert_customer,
-    insert_depot,
     insert_payment,
     insert_rental_less_payment,
-    insert_returned_rental,
     month_field,
     raises_code,
+    read_only,
+    seed_asset_trend_registry,
     seed_monthly_deposit_hires,
 )
+from conftest import TREND_MAY_END as END
+from conftest import TREND_START as START
 from kitward.asset_balance_trend import (
     asset_balance_trend,
     asset_balance_trend_report,
@@ -32,38 +34,13 @@ from kitward.asset_balance_trend import (
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)
-END = datetime(2026, 5, 1, tzinfo=timezone.utc)
-RECONCILE_KEYS = ("charges_cents", "payments_cents", "net_change_cents", "event_count")
-
-
-def _hire(store: Store, rental_id: int, customer: int, assets: list[int], month: int) -> None:
-    """One returned hire checked out on the 2nd of a 2026 month (0 = Dec 2025)."""
-    year, mon = (2025, 12) if month == 0 else (2026, month)
-    insert_returned_rental(
-        store,
-        rental_id,
-        customer,
-        assets,
-        checked_out_at=f"{year}-{mon:02d}-02T09:00:00Z",
-        due_at=f"{year}-{mon:02d}-09T09:00:00Z",
-        deposit_held_cents=0,
-    )
+from trend_seeders import assert_trend_limited
+from trend_seeders import balance_trend_hire as _hire
 
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", north, power)
-    gen2 = insert_asset(store, "GEN-2", north, power)
-    saw = insert_asset(store, "SAW-1", south, tool)
-    old = insert_asset(store, "OLD-1", north, power, status="retired")
-    insert_asset(store, "IDLE-1", south, tool)
+    customer, gen1, gen2, saw, old, _idle = seed_asset_trend_registry(store)
 
     # GEN-1: opening 4,000 (6,000 charged, 2,000 paid in December), then
     # charges grow 10k..40k against part payments, a refund and a write-off.
@@ -105,9 +82,8 @@ def world(store: Store) -> Store:
 
 
 def test_balances_opening_carry_and_trend_are_exact(world: Store) -> None:
-    before = audit_count(world)
-    report = asset_balance_trend_report(world, START, END)
-    assert audit_count(world) == before  # read-only
+    with read_only(world):
+        report = asset_balance_trend_report(world, START, END)
     assets = by_code(report["assets"], "asset_code")
 
     gen = assets["GEN-1"]
@@ -146,23 +122,12 @@ def test_balances_opening_carry_and_trend_are_exact(world: Store) -> None:
     assert saw["reasons"] == ["balance_declining", "settled_in_full"]
 
     # The shared hire's odd cents land on GEN-2, first line by depot/code.
-    assert month_field(assets["GEN-2"]["months"], "closing_balance_cents") == [
-        5001,
-        3000,
-        3000,
-        3000,
-    ]
-    assert month_field(assets["OLD-1"]["months"], "closing_balance_cents") == [
-        5000,
-        3000,
-        3000,
-        3000,
-    ]
-    assert assets["OLD-1"]["reasons"] == [
-        "balance_declining",
-        "outstanding_balance",
-        "balance_after_retirement",
-    ]
+    assert_month_fields(assets["GEN-2"]["months"], closing_balance_cents=[5001, 3000, 3000, 3000])
+    assert_month_fields(assets["OLD-1"]["months"], closing_balance_cents=[5000, 3000, 3000, 3000])
+    assert_fields(
+        assets["OLD-1"],
+        reasons=["balance_declining", "outstanding_balance", "balance_after_retirement"],
+    )
 
     idle = assets["IDLE-1"]
     assert idle["closing_balance_cents"] == 0
@@ -196,19 +161,14 @@ def test_fleet_totals_and_reconciliation_are_exact(world: Store) -> None:
     assert totals["window_excluded_deposit_refund_cents"] == 8888
     assert totals["window_excluded_custody_count"] == 2
     assert_payment_totals_reconcile(
-        totals, "", "unattributed_", "out_of_scope_", keys=RECONCILE_KEYS
+        totals, "", "unattributed_", "out_of_scope_", keys=BALANCE_TREND_MONEY_KEYS
     )
-    assert totals["direction_counts"] == {
-        "growing": 1,
-        "stable": 0,
-        "declining": 3,
-        "insufficient_data": 1,
-    }
+    assert_direction_counts(totals, growing=1, stable=0, declining=3, insufficient_data=1)
 
 
 def test_filters_limit_single_and_rows(world: Store) -> None:
     north = asset_balance_trend_report(world, START, END, depot_code="NORTH")
-    assert [e["asset_code"] for e in north["assets"]] == ["GEN-1", "GEN-2", "OLD-1"]
+    assert entry_codes(north, "assets", "asset_code") == ["GEN-1", "GEN-2", "OLD-1"]
     totals = north["totals"]
     assert totals["opening_balance_cents"] == 4000
     assert totals["closing_balance_cents"] == 89000
@@ -218,17 +178,24 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert totals["out_of_scope_opening_balance_cents"] == 40000
     assert totals["out_of_scope_closing_balance_cents"] == 0
     assert_payment_totals_reconcile(
-        totals, "", "unattributed_", "out_of_scope_", keys=RECONCILE_KEYS[:3]
+        totals, "", "unattributed_", "out_of_scope_", keys=BALANCE_TREND_MONEY_KEYS[:3]
     )
 
     tool = asset_balance_trend_report(world, START, END, category_code="TOOL")
-    assert {e["asset_code"] for e in tool["assets"]} == {"SAW-1", "IDLE-1"}
+    assert set(entry_codes(tool, "assets", "asset_code")) == {"SAW-1", "IDLE-1"}
     assert tool["totals"]["closing_balance_cents"] == 0
 
-    limited = asset_balance_trend_report(world, START, END, limit=2)
-    assert [e["asset_code"] for e in limited["assets"]] == ["GEN-1", "GEN-2"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["closing_balance_cents"] == 89000  # totals cover all
+    assert_trend_limited(
+        asset_balance_trend_report,
+        world,
+        START,
+        END,
+        "assets",
+        "asset_code",
+        ["GEN-1", "GEN-2"],
+        limit=2,
+        totals={"closing_balance_cents": 89000},
+    )
 
     single = asset_balance_trend(world, "SAW-1", START, END)
     assert single["asset"]["rank"] == 4
@@ -238,7 +205,7 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
 
     rows = asset_balance_trend_rows(asset_balance_trend_report(world, START, END))
     assert len(rows) == 20
-    assert sum(int(r["net_change_cents"]) for r in rows) == 45000
+    assert_rows_sum(rows, "net_change_cents", 45000)
     with raises_code(ValidationError, "bad_report"):
         asset_balance_trend_rows(
             {"assets": [{"asset_code": "X", "months": [{"month": "2026-01"}]}]}
@@ -246,40 +213,19 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
 
 
 def test_partial_months_and_offsets(world: Store) -> None:
-    partial = asset_balance_trend_report(world, "2026-01-15T00:00:00Z", END)
-    assert partial["fleet_months"][0]["complete"] is False
-    # Everything before 15 January folds into the opening balance.
-    assert partial["totals"]["opening_balance_cents"] == 54001
-    assert partial["totals"]["closing_balance_cents"] == 89000
-    assert partial["totals"]["unattributed_opening_balance_cents"] == 7777
-
-    offset = asset_balance_trend_report(
-        world, "2026-01-01T05:30:00+05:30", "2026-05-01T05:30:00+05:30"
+    assert_balance_partial_offset(
+        asset_balance_trend_report, world, START, END, opening=54001, closing=89000
     )
-    plain = asset_balance_trend_report(world, START, END)
-    assert offset["totals"] == plain["totals"]
-    assert offset["starts_at"] == plain["starts_at"]
 
 
 def test_empty_store(store: Store) -> None:
-    empty = asset_balance_trend_report(store, START, END)
-    assert empty["assets"] == []
-    assert empty["totals"]["closing_balance_cents"] == 0
+    empty = assert_empty_trend(
+        asset_balance_trend_report, store, START, END, "assets", closing_balance_cents=0
+    )
     assert month_field(empty["fleet_months"], "closing_balance_cents") == [0, 0, 0, 0]
 
 
 def test_validation_and_hostile_inputs(world: Store) -> None:
-    assert_trend_validation(
-        asset_balance_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
+    assert_balance_validation_hostile(
+        asset_balance_trend_report, world, START, END, ("depot", "category")
     )
-    for tz in (BrokenTz(), WideTz()):
-        with raises_code(ValidationError, "bad_time"):
-            asset_balance_trend_report(world, datetime(2026, 1, 1, tzinfo=tz), END)
-    with raises_code(ValidationError, "bad_time"):
-        asset_balance_trend_report(
-            world, START, datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-14)))
-        )
-    with raises_code(NotFoundError, "depot_not_found"):
-        asset_balance_trend_report(world, START, END, depot_code="NOWHERE")
-    with raises_code(NotFoundError, "category_not_found"):
-        asset_balance_trend_report(world, START, END, category_code="NOWHERE")

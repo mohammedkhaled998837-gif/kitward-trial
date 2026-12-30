@@ -11,12 +11,13 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.customer_churn_entry import customer_head
 from kitward.customer_churn_entry import median_gap_seconds as median_gap_seconds
 from kitward.trend_support import rounded as two_decimals
 from kitward.trend_support import threshold_band
 
 BANDS = ("critical", "high", "elevated", "watch", "low", "unrated")
-SECONDS_PER_DAY = 86_400
 
 
 def decline_points(recent: int, prior: int, maximum: int) -> Fraction:
@@ -32,10 +33,7 @@ def band(score: Fraction) -> str:
 
 
 def row(
-    history: dict[str, Any],
-    returns: list[datetime],
-    moment: datetime,
-    window_days: int,
+    history: dict[str, Any], returns: list[datetime], moment: datetime, window_days: int
 ) -> dict[str, Any]:
     completed = int(history["completed_rentals"])
     rentals_out = int(history["rentals_out"])
@@ -68,11 +66,7 @@ def row(
     if completed == 0:
         reasons.append("never_rented")
         return {
-            "customer_code": str(history["customer_code"]),
-            "name": str(history["name"]),
-            "contact": str(history["contact"]),
-            "blocked": bool(history["blocked"]),
-            "registered_at": history["registered_at"],
+            **customer_head(history),
             "band": "unrated",
             "risk_score": None,
             "components": None,
@@ -143,11 +137,7 @@ def row(
         value_at_risk = int(exact + Fraction(1, 2))  # half-up, non-negative
 
     return {
-        "customer_code": str(history["customer_code"]),
-        "name": str(history["name"]),
-        "contact": str(history["contact"]),
-        "blocked": bool(history["blocked"]),
-        "registered_at": history["registered_at"],
+        **customer_head(history),
         "band": band(score),
         "risk_score": two_decimals(score),
         "components": {name: two_decimals(points) for name, points in components.items()},

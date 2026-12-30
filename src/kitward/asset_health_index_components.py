@@ -11,11 +11,11 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.asset_report_support import score_band
 from kitward.asset_report_support import two_decimals as present
 from kitward.timeparse import parse_instant
 
-DAY_SECONDS = 86_400
 YEAR_SECONDS = 365 * DAY_SECONDS
 
 

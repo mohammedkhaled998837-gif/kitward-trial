@@ -8,15 +8,9 @@ from typing import Any
 
 from kitward.timeparse import parse_instant
 from kitward.trend_support import percent as percent
+from kitward.trend_support import rounded_cents as rounded_cents
 
 YEAR_SECONDS = 365 * 86_400
-
-
-def rounded_cents(value: Fraction) -> int:
-    """An exact fraction of cents rounded to whole cents, half away."""
-    sign = -1 if value < 0 else 1
-    magnitude = abs(value)
-    return sign * ((2 * magnitude.numerator + magnitude.denominator) // (2 * magnitude.denominator))
 
 
 def growth_percent(trailing: int, prior: int) -> float | None:

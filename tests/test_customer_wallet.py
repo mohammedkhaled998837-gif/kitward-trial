@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import OffsetlessTz as _NoOffset
+from conftest import (
+    assert_validation_refusals,
+    audit_count,
+    insert_customer,
+    instant_charge_row,
+    payment_row,
+    raises_code,
+)
+from conftest import bare_rental_row as _rental
 from kitward.customer_wallet import customer_wallet, wallet_report, wallet_rows
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -14,43 +24,11 @@ from kitward.store import Store
 AS_OF = "2026-07-01T00:00:00Z"
 
 
-def _rental(store: Store, customer_id: int, at: str) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-        (customer_id, at, "2027-01-01T09:00:00Z", at),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-        (reservation_id, at, at, at, at),
-    )
-    return int(cursor.lastrowid or 0)
-
-
 def _charge(store: Store, rental_id: int, cents: int, at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, 'rental', ?, '', ?)",
-        (rental_id, cents, at),
-    )
+    instant_charge_row(store, rental_id, "rental", cents, at)
 
 
-def _pay(
-    store: Store,
-    customer_id: int,
-    rental_id: int | None,
-    kind: str,
-    cents: int,
-    at: str,
-    note: str = "",
-) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, note, "
-        "created_at) VALUES (?, ?, ?, ?, 'card', ?, ?)",
-        (customer_id, rental_id, kind, cents, note, at),
-    )
+_pay = partial(payment_row, method="card")
 
 
 @pytest.fixture
@@ -194,19 +172,14 @@ def test_wallet_empty_and_validation(store: Store) -> None:
     assert report["totals"]["balance_cents"] == 0
     assert report["totals"]["watchlist"] == []
 
-    class _NoOffset(tzinfo):
-        def utcoffset(self, dt: datetime | None) -> timedelta | None:
-            return None
-
     for bad in (0, 3651, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             wallet_report(store, as_of=AS_OF, window_days=bad)  # type: ignore[arg-type]
     for bad_limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             wallet_report(store, as_of=AS_OF, limit=bad_limit)
-    with raises_code(ValidationError, "bad_time"):
-        wallet_report(store, as_of="2026-07-01T00:00:00.5Z")
-    with raises_code(ValidationError, "bad_time"):
-        wallet_report(store, as_of=datetime(2026, 7, 1))
-    with raises_code(ValidationError, "bad_time"):
-        wallet_report(store, as_of=datetime(2026, 7, 1, tzinfo=_NoOffset()))
+    assert_validation_refusals(
+        ("bad_time", lambda: wallet_report(store, as_of="2026-07-01T00:00:00.5Z")),
+        ("bad_time", lambda: wallet_report(store, as_of=datetime(2026, 7, 1))),
+        ("bad_time", lambda: wallet_report(store, as_of=datetime(2026, 7, 1, tzinfo=_NoOffset()))),
+    )

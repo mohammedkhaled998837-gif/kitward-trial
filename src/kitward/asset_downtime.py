@@ -39,17 +39,16 @@ from kitward.asset_downtime_attribution import cause_rows as _cause_rows
 from kitward.asset_downtime_attribution import kind_rows as _kind_rows
 from kitward.asset_downtime_attribution import percent as _percent
 from kitward.asset_report_support import checked_report_assets as _checked_assets
-from kitward.asset_report_support import report_asset_entry as _report_asset_entry
+from kitward.asset_report_support import single_window_asset as _single_window_asset
+from kitward.asset_report_support import window_asset_entries as _window_asset_entries
+from kitward.asset_report_support import window_report_envelope as _window_report_envelope
 from kitward.downtime_data import _assets, _events
 from kitward.errors import ValidationError
 from kitward.markers import stored_moment
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant, require_window
-from kitward.validation import require_code
-
-Instant = datetime | str
-
-_EXCLUDED_STATUSES = ("retired", "lost")
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 
 __all__ = [
     "CAUSES",
@@ -154,25 +153,18 @@ def _report(
     require_window(start, end)
     rows = _assets(store, asset_code, depot_code, category_code)
     events_by_asset, planned_by_asset = _events(store, format_instant(start), format_instant(end))
-    entries: list[dict[str, Any]] = []
-    excluded_assets = 0
-    excluded_not_in_service = 0
-    for row in rows:
-        if parse_instant(str(row["created_at"]), field="created_at") >= end:
-            excluded_not_in_service += 1
-            continue
-        if not include_excluded_statuses and row["status"] in _EXCLUDED_STATUSES:
-            excluded_assets += 1
-            continue
-        entries.append(
-            _asset_entry(
-                row,
-                events_by_asset.get(int(row["id"]), []),
-                planned_by_asset.get(int(row["id"]), {}),
-                start,
-                end,
-            )
-        )
+    entries, excluded_assets, excluded_not_in_service = _window_asset_entries(
+        rows,
+        end,
+        include_excluded_statuses,
+        lambda row: _asset_entry(
+            row,
+            events_by_asset.get(int(row["id"]), []),
+            planned_by_asset.get(int(row["id"]), {}),
+            start,
+            end,
+        ),
+    )
     entries.sort(key=lambda entry: (-int(entry["downtime_seconds"]), str(entry["asset_code"])))
     fleet_seconds = _sum(entries, "window_seconds")
     downtime_seconds = _sum(entries, "downtime_seconds")
@@ -199,12 +191,11 @@ def _report(
         kind["share_of_downtime_percent"] = _percent(
             int(kind["attributed_seconds"]), downtime_seconds
         )
-    return {
-        "starts_at": format_instant(start),
-        "ends_at": format_instant(end),
-        "window_seconds": int((end - start).total_seconds()),
-        "assets": entries,
-        "totals": {
+    return _window_report_envelope(
+        start,
+        end,
+        entries,
+        {
             "asset_count": len(entries),
             "excluded_assets": excluded_assets,
             "excluded_not_in_service": excluded_not_in_service,
@@ -223,26 +214,20 @@ def _report(
             "causes": _cause_totals(entries, fleet_seconds),
             "maintenance_kinds": maintenance_kinds,
         },
-    }
+    )
 
 
-def downtime_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    asset_code: str | None = None,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-) -> dict[str, Any]:
+@trend_report("asset_code", "depot_code", "category_code")
+def downtime_report(call: TrendCall) -> dict[str, Any]:
     """Fleet downtime by cause over the window, worst asset first."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
     return _report(
         store,
         starts_at,
         ends_at,
-        asset_code=asset_code,
-        depot_code=depot_code,
-        category_code=category_code,
+        asset_code=call.asset_code,
+        depot_code=call.depot_code,
+        category_code=call.category_code,
         include_excluded_statuses=False,
     )
 
@@ -251,23 +236,18 @@ def asset_downtime(
     store: Store, asset_code: str, starts_at: Instant, ends_at: Instant
 ) -> dict[str, Any]:
     """One asset's entry; retired/lost still answer, unborn refuse."""
-    code = require_code(asset_code, field="asset_code")
-    report = _report(
+    return _single_window_asset(
         store,
-        starts_at,
-        ends_at,
-        asset_code=code,
-        depot_code=None,
-        category_code=None,
-        include_excluded_statuses=True,
-    )
-    return _report_asset_entry(
-        store,
-        report,
-        code,
-        ("starts_at", "ends_at"),
-        missing_message=f"asset {code!r} entered service at or after {report['ends_at']}",
-        check_registered=False,
+        asset_code,
+        lambda code: _report(
+            store,
+            starts_at,
+            ends_at,
+            asset_code=code,
+            depot_code=None,
+            category_code=None,
+            include_excluded_statuses=True,
+        ),
     )
 
 

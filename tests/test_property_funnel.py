@@ -2,20 +2,20 @@
 
 # ruff: noqa: S311, I001, E701, E702, E704, SIM905, S608, B905, RUF005 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal; from typing import Any; import pytest
+import random; from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal; import pytest
 from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset, insert_category,
-    insert_customer, insert_depot, raises_code, run_cli_json, seed_cli)
+    insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+    UTC, md_h as M, stamp_or_none as stamp,
+)
 from kitward import booking_funnel as funnel
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc; BASE = datetime(2026, 1, 1, tzinfo=UTC)
+BASE = datetime(2026, 1, 1, tzinfo=UTC)
 STAGES = "created confirmed checked_out returned".split(); OUTCOMES = (
     "returned out cancelled expired confirmed_pending draft_pending".split())
 STAGE_KEYS = ("stage count conversion_from_previous_percent "
               "conversion_from_created_percent drop_off_count drop_off_percent "
               "quoted_cents quoted_share_of_created_percent").split()
-def M(m, d, h=9): return datetime(2026, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ") if t else None
 def pct(part, total): return None if total <= 0 else float((Decimal(part * 100)
     / Decimal(total)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 def world(store):
@@ -226,13 +226,12 @@ def test_boundaries_validation_and_single(store: Store) -> None:
                 *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
                 datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC)):
         for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time") as caught: funnel.funnel_report(
+            with raises_code(ValidationError, "bad_time", short=True): funnel.funnel_report(
                 store, *args)  # type: ignore[arg-type]
-            assert len(str(caught.value)) < 300
     with raises_code(NotFoundError, "customer_not_found"):
         funnel.customer_funnel(store, "NOPE", start, end)
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys, category=("POWER", "Power"),
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys, category=("POWER", "Power"),
         assets=(("GEN-1", "Generator", "100.00", "500.00", "1000.00"),))
     window = "--from 2026-02-01T00:00:00Z --to 2026-03-01T00:00:00Z".split()
     code, payload = run_cli_json(db, capsys, "report", "booking-funnel", *window)

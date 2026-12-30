@@ -11,14 +11,14 @@ then exact status bands, clipping, validation, register and CLI law.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from fractions import Fraction
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
@@ -27,19 +27,21 @@ from conftest import (
     insert_category,
     insert_customer,
     insert_depot,
+    raises_code,
     run_cli_json,
+    unchanged,
 )
+from conftest import merged_seconds as merged
+from conftest import stamp_utc as stamp
 from kitward import occupancy_forecast as occ
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 DAY, WEEK = timedelta(days=1), timedelta(days=7)
 BASE = datetime(2026, 3, 2, tzinfo=UTC)  # a Monday
 WEEK_SECONDS = 7 * 24 * 60 * 60
 RANK = {"ok": 0, "tight": 1, "full": 2, "overbooked": 3}
 World = dict[str, Any]  # depots/categories/assets/lines/orders, see build_world
-def stamp(when: datetime) -> str: return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 def rounded(value: Fraction, places: int) -> float:
     scaled = value * 10 ** places  # half-up, ties away from zero
     whole = (scaled + Fraction(1, 2)).__floor__() if scaled >= 0 else \
@@ -49,16 +51,6 @@ def days(seconds: int) -> float:
     return rounded(Fraction(seconds, 86400), 4)
 def percent(part: int, whole: int) -> float | None:
     return None if whole <= 0 else rounded(Fraction(part * 100, whole), 2)
-def merged(intervals: list[tuple[datetime, datetime]]) -> int:
-    total, start, end = 0, None, None
-    for lo, hi in sorted(intervals):
-        if start is None or end is None or lo > end:
-            if start is not None and end is not None:
-                total += int((end - start).total_seconds())
-            start, end = lo, hi
-        elif hi > end:
-            end = hi
-    return total + (int((end - start).total_seconds()) if start and end else 0)
 def peak(intervals: list[tuple[datetime, datetime]]) -> int:
     events = sorted([(lo, 1) for lo, _ in intervals] + [(hi, -1) for _, hi in intervals],
                     key=lambda event: (event[0], event[1]))  # ends before starts
@@ -80,8 +72,7 @@ def model_report(world: World, as_of: datetime, horizon: int, depot_code: str | 
     categories = [c for c in sorted(world["categories"])
                   if category_code is None or c[0] == category_code]
     depot_codes, category_codes = {d[0] for d in depots}, {c[0] for c in categories}
-    assets = {a[0]: a for a in world["assets"]
-              if a[1] in depot_codes and a[2] in category_codes}
+    assets = {a[0]: a for a in world["assets"] if a[1] in depot_codes and a[2] in category_codes}
     weeks: dict[tuple[str, str], list[dict[str, Any]]] = {}
     scoped: dict[str, list[tuple[datetime, datetime]]] = {}
     def blank() -> dict[str, Any]:
@@ -275,26 +266,25 @@ def test_seeded_sweep_exact_model(store: Store) -> None:
     rng = random.Random(99)
     counters = dict.fromkeys(["overbooked", "full", "tight", "ok", "overlap", "no_fleet",
                               "peak_over", "filtered", "empty_scope"], 0)
-    before = audit_count(store)
-    for _ in range(160):
-        as_of = BASE + timedelta(days=rng.randint(-16, 16), hours=rng.choice([0, 5, 12, 23]),
-                                 minutes=rng.choice([0, 30]), seconds=rng.choice([0, 59]))
-        horizon = rng.randint(1, 6)
-        depot = rng.choice([None, None, "NORTH", "SOUTH", "EAST", "WEST"])
-        category = rng.choice([None, None, "POWER", "LIFT", "EMPTY"])
-        expected = model_report(world, as_of, horizon, depot, category)
-        report = occ.occupancy_forecast(store, as_of=as_of, horizon_weeks=horizon,
-                                        depot_code=depot, category_code=category)
-        assert report == expected and occ.occupancy_rows(report) == model_rows(expected)
-        counters["filtered"] += bool(depot or category)
-        counters["empty_scope"] += not expected["cells"]
-        for cell in expected["cells"]:
-            counters[cell["status"]] += 1
-            for week in cell["weeks"]:
-                counters["overlap"] += week["overlap_seconds"] > 0
-                counters["no_fleet"] += cell["fleet_size"] == 0 and week["occupied_seconds"] > 0
-                counters["peak_over"] += week["peak_concurrent_booked"] > cell["fleet_size"]
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for _ in range(160):
+            as_of = BASE + timedelta(days=rng.randint(-16, 16), hours=rng.choice([0, 5, 12, 23]),
+                                     minutes=rng.choice([0, 30]), seconds=rng.choice([0, 59]))
+            horizon = rng.randint(1, 6)
+            depot = rng.choice([None, None, "NORTH", "SOUTH", "EAST", "WEST"])
+            category = rng.choice([None, None, "POWER", "LIFT", "EMPTY"])
+            expected = model_report(world, as_of, horizon, depot, category)
+            report = occ.occupancy_forecast(store, as_of=as_of, horizon_weeks=horizon,
+                                            depot_code=depot, category_code=category)
+            assert report == expected and occ.occupancy_rows(report) == model_rows(expected)
+            counters["filtered"] += bool(depot or category)
+            counters["empty_scope"] += not expected["cells"]
+            for cell in expected["cells"]:
+                counters[cell["status"]] += 1
+                for week in cell["weeks"]:
+                    counters["overlap"] += week["overlap_seconds"] > 0
+                    counters["no_fleet"] += cell["fleet_size"] == 0 and week["occupied_seconds"] > 0
+                    counters["peak_over"] += week["peak_concurrent_booked"] > cell["fleet_size"]
     assert all(counters[key] >= 3 for key in ("overbooked", "full", "tight", "ok", "overlap",
                                               "no_fleet", "peak_over", "filtered")), counters
 def small_world(store: Store, fleet: int, *, retired: int = 0) -> World:
@@ -384,38 +374,36 @@ def test_exact_band_edges_and_no_fleet(store: Store) -> None:
     assert week2["occupancy_percent"] == 0.0 and week2["status"] == "ok"
 def test_validation_precedence_and_boundaries(store: Store) -> None:
     world = build_world(store)
-    before = audit_count(store)
-    bad_horizon: list[dict[str, Any]] = [{"horizon_weeks": v}
-                                         for v in (0, 27, True, 2.5, "4", None, 10 ** 5000)]
-    bad_horizon[0]["as_of"] = "garbage"  # horizon judged before as_of
-    cases: list[tuple[dict[str, Any], type[Exception], str]] = [
-        *[(kwargs, ValidationError, "bad_int") for kwargs in bad_horizon],
-        ({"as_of": "garbage", "depot_code": "NOPE"}, ValidationError, "bad_time"),
-        ({"as_of": datetime(2026, 3, 4, 12)}, ValidationError, "bad_time"),
-        ({"as_of": BASE + timedelta(microseconds=1)}, ValidationError, "bad_time"),
-        ({"as_of": "2026-03-04T12:00:00.5Z"}, ValidationError, "bad_time"),
-        ({"as_of": "2026-03-04T12:00:00,5Z"}, ValidationError, "bad_time"),
-        ({"as_of": ""}, ValidationError, "bad_time"),
-        ({"as_of": 20260304}, ValidationError, "bad_time"),
-        *[( {"as_of": datetime(2026, 3, 4, 12, tzinfo=tz)}, ValidationError, "bad_time")
-          for tz in (OffsetlessTz(), BrokenTz(), WideTz())],
-        ({"as_of": "x" * 5000}, ValidationError, "bad_time"),
-        ({"as_of": "9999-12-31T00:00:00Z", "horizon_weeks": 26}, ValidationError, "bad_time"),
-        ({"as_of": BASE, "depot_code": "NOPE", "category_code": "NOPE"}, NotFoundError,
-         "depot_not_found"),
-        ({"as_of": BASE, "depot_code": "north"}, NotFoundError, "depot_not_found"),
-        ({"as_of": BASE, "category_code": "NOPE"}, NotFoundError, "category_not_found"),
-        ({"as_of": BASE, "depot_code": "  "}, ValidationError, "blank"),
-        ({"as_of": BASE, "depot_code": 123}, ValidationError, "blank"),
-        ({"as_of": BASE, "depot_code": "bad code!"}, ValidationError, "bad_code"),
-        ({"as_of": BASE, "depot_code": "x" * 65}, ValidationError, "too_long"),
-        ({"as_of": BASE, "category_code": "-POWER"}, ValidationError, "bad_code")]
-    for kwargs, error, code in cases:
-        with pytest.raises(error) as caught:
-            occ.occupancy_forecast(store, **kwargs)
-        assert caught.value.code == code, kwargs  # type: ignore[attr-defined]
-        assert len(str(caught.value)) < 300, kwargs
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        bad_horizon: list[dict[str, Any]] = [{"horizon_weeks": v}
+                                             for v in (0, 27, True, 2.5, "4", None, 10 ** 5000)]
+        bad_horizon[0]["as_of"] = "garbage"  # horizon judged before as_of
+        cases: list[tuple[dict[str, Any], type[Exception], str]] = [
+            *[(kwargs, ValidationError, "bad_int") for kwargs in bad_horizon],
+            ({"as_of": "garbage", "depot_code": "NOPE"}, ValidationError, "bad_time"),
+            ({"as_of": datetime(2026, 3, 4, 12)}, ValidationError, "bad_time"),
+            ({"as_of": BASE + timedelta(microseconds=1)}, ValidationError, "bad_time"),
+            ({"as_of": "2026-03-04T12:00:00.5Z"}, ValidationError, "bad_time"),
+            ({"as_of": "2026-03-04T12:00:00,5Z"}, ValidationError, "bad_time"),
+            ({"as_of": ""}, ValidationError, "bad_time"),
+            ({"as_of": 20260304}, ValidationError, "bad_time"),
+            *[( {"as_of": datetime(2026, 3, 4, 12, tzinfo=tz)}, ValidationError, "bad_time")
+              for tz in (OffsetlessTz(), BrokenTz(), WideTz())],
+            ({"as_of": "x" * 5000}, ValidationError, "bad_time"),
+            ({"as_of": "9999-12-31T00:00:00Z", "horizon_weeks": 26}, ValidationError, "bad_time"),
+            ({"as_of": BASE, "depot_code": "NOPE", "category_code": "NOPE"}, NotFoundError,
+             "depot_not_found"),
+            ({"as_of": BASE, "depot_code": "north"}, NotFoundError, "depot_not_found"),
+            ({"as_of": BASE, "category_code": "NOPE"}, NotFoundError, "category_not_found"),
+            ({"as_of": BASE, "depot_code": "  "}, ValidationError, "blank"),
+            ({"as_of": BASE, "depot_code": 123}, ValidationError, "blank"),
+            ({"as_of": BASE, "depot_code": "bad code!"}, ValidationError, "bad_code"),
+            ({"as_of": BASE, "depot_code": "x" * 65}, ValidationError, "too_long"),
+            ({"as_of": BASE, "category_code": "-POWER"}, ValidationError, "bad_code")]
+        for kwargs, error, code in cases:
+            with raises_code(error, code) as caught:
+                occ.occupancy_forecast(store, **kwargs)
+            assert len(str(caught.value)) < 300, kwargs
     for horizon in (1, 26):  # boundaries admitted; padded filter codes strip
         report = occ.occupancy_forecast(store, as_of=BASE, horizon_weeks=horizon,
                                         depot_code=" NORTH ", category_code=" POWER ")
@@ -432,9 +420,8 @@ def test_rows_foreign_and_current_register(store: Store) -> None:
     assert len(rows) == 3 * len(report["cells"])
     for foreign in (None, [], {}, {"cells": "nope"}, {"cells": [None]},
                     {"cells": [{"weeks": "nope"}]}, {"cells": [{"weeks": [None]}]}):
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, "bad_report"):
             occ.occupancy_rows(foreign)  # type: ignore[arg-type]
-        assert caught.value.code == "bad_report"
     with store.transaction():  # move, retire and rename: current register restates all
         store.connection.execute(
             "UPDATE assets SET depot_id = (SELECT id FROM depots WHERE code = 'SOUTH') "
@@ -469,9 +456,8 @@ def test_empty_default_and_filter_scopes(store: Store) -> None:
     default = occ.occupancy_forecast(store, horizon_weeks=2)  # as_of defaults to now
     anchor = datetime.fromisoformat(default["as_of"].replace("Z", "+00:00"))
     assert anchor.microsecond == 0 and default == model_report(world, anchor, 2)
-def test_cli_law(store: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> None:
     world = build_world(store)
-    db = str(tmp_path / "kitward.db")
     expected = model_report(world, BASE, 2)
     assert expected["overbooked_cells"]  # exit stays 0 even when overbooked
     code, report = run_cli_json(db, capsys, "report", "occupancy-forecast",

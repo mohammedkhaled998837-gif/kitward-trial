@@ -41,24 +41,22 @@ candidate and band decisions use the exact score, so a displayed
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.asset_replacement_scoring import asset_entry as _asset_entry
+from kitward.asset_report_support import MAX_LIFE_YEARS as MAX_LIFE_YEARS
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.markers import stored_moment as _checked_instant
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend_support import Instant as Instant
 from kitward.validation import require_int
-
-Instant = datetime | str
 
 DEFAULT_LIFE_YEARS = 10
 DEFAULT_MIN_SCORE = 60
-MAX_LIFE_YEARS = 50
 
 
 def replacement_report(

@@ -9,8 +9,6 @@ does not own. No business rules live here.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from datetime import datetime
 from typing import Any
 
 from kitward import (
@@ -38,10 +36,9 @@ from kitward import (
     tax_reports,
 )
 from kitward.cli_dispatch_ops import _json_mapping_file
+from kitward.cli_dispatch_report_support import Now as Now
 from kitward.cli_dispatch_report_support import Pair, Result, action_of, dispatch_pairs, same_rows
 from kitward.store import Store
-
-Now = Callable[[], datetime]
 
 
 def _capacity(store: Store, args: argparse.Namespace) -> Any:
@@ -53,11 +50,7 @@ _PAIRS: dict[tuple[str, ...], Pair] = {
     ("revenue",): (reports.revenue, same_rows, "W"),
     ("balances",): (reports.customer_balances, same_rows, "only_outstanding=outstanding"),
     ("depot-profit",): (reports.depot_profit, same_rows, "W"),
-    ("statement",): (
-        ledger_reports.customer_statement,
-        same_rows,
-        "@customer starts_at ends_at",
-    ),
+    ("statement",): (ledger_reports.customer_statement, same_rows, "@customer starts_at ends_at"),
     ("asset-roi",): (asset_reports.asset_roi, same_rows, "@asset"),
     ("depreciation",): (
         depreciation.schedule,

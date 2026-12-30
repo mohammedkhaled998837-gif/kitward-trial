@@ -42,10 +42,8 @@ out-of-scope equals every claim opened in the window.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
-from kitward import warranty_claims
 from kitward.asset_charge_trend import _checked_moment
 from kitward.asset_revenue_trend import (
     _checked_limit,
@@ -55,15 +53,14 @@ from kitward.asset_revenue_trend import (
 )
 from kitward.asset_warranty_trend import (
     _SUM_KEYS,
-    _add_claim,
     _blank_month,
     _decorate,
     _rates,
     _trend,
 )
+from kitward.asset_warranty_trend_cohort import scoped_aggregates as _scoped_aggregates
 from kitward.errors import NotFoundError
 from kitward.scoped_trend_support import category_entry_head as _category_entry_head
-from kitward.scoped_trend_support import finish_seen_counts as _finish_seen_counts
 from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
 from kitward.scoped_trend_support import money_reasons as _money_reasons
 from kitward.scoped_trend_support import month_sums as _month_sums
@@ -76,10 +73,10 @@ from kitward.scoped_trend_support import totals_head as _totals_head
 from kitward.scoped_trend_support import totals_sums as _totals_sums
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import require_window_cap
+from kitward.trend_support import CohortWindow as _CohortWindow
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.validation import require_code
-
-Instant = datetime | str
 
 _fleet_months = _scoped_fleet_months_fn(
     _blank_month,
@@ -94,70 +91,22 @@ _fleet_months = _scoped_fleet_months_fn(
 
 def _aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     homes: dict[int, tuple[str, str]],
     depot: str | None,
 ) -> dict[str, Any]:
-    """Per-category monthly claims in scope, plus reconciliation.
-
-    Claims come from the claims register itself, so readable and
-    unreadable markers are judged exactly as everywhere else;
-    only the opened instant decides window membership, and the
-    asset's current category decides the row.
-    """
-    blank = {str(segment["month"]): segment for segment in segments}
-    monthly: dict[tuple[str, str], dict[str, Any]] = {}
-    documents_seen: dict[tuple[str, str], set[int]] = {}
-    assets_seen: dict[tuple[str, str], set[int]] = {}
-    outside, window = dict.fromkeys(_SUM_KEYS, 0), dict.fromkeys(_SUM_KEYS, 0)
-    claims, unreadable = warranty_claims._claims(store)
-    for claim in claims:
-        opened_at = str(claim["opened_at"])
-        if not start_text <= opened_at < end_text:
-            continue
-        _add_claim(window, claim)
-        asset_id = int(claim["asset_id"])
-        depot_code, category_code = homes[asset_id]
-        if depot is not None and depot_code != depot:
-            _add_claim(outside, claim)
-            continue
-        month = opened_at[:7]
-        cell = monthly.setdefault((category_code, month), _blank_month(blank[month]))
-        _add_claim(cell, claim)
-        documents_seen.setdefault((category_code, month), set()).add(
-            int(claim["warranty_document"]["id"])
-        )
-        assets_seen.setdefault((category_code, month), set()).add(asset_id)
-    _finish_seen_counts(
-        monthly, {"document_count": documents_seen, "claimed_asset_count": assets_seen}
-    )
-    claimed_assets: dict[str, set[int]] = {}
-    for (category_code, _month), seen in assets_seen.items():
-        claimed_assets.setdefault(category_code, set()).update(seen)
-    return dict(
-        monthly=monthly,
-        claimed_assets={code: len(seen) for code, seen in claimed_assets.items()},
-        outside=outside,
-        window=window,
-        unreadable_records=unreadable,
-    )
+    """Per-category monthly claims in scope, plus reconciliation."""
+    return _scoped_aggregates(store, cohort, homes, depot, key_index=1)
 
 
-def category_warranty_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    category_code: str | None = None,
-    depot_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("category_code", "depot_code", "limit")
+def category_warranty_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly warranty-claim trend per category; read-only. Bad
     instants, reversed/empty or >10-year windows and unknown
     filters refused; ``limit`` caps the list only. A category
     filter keeps fleet rank and fleet totals."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    category_code, depot_code, limit = call.category_code, call.depot_code, call.limit
     start, end = _ordered_window(starts_at, ends_at, _checked_moment)
     require_window_cap(start, end)
     checked_limit = _checked_limit(limit)
@@ -183,7 +132,7 @@ def category_warranty_trend_report(
             """
         )
     }
-    data = _aggregates(store, start_text, end_text, segments, homes, depot)
+    data = _aggregates(store, _CohortWindow(start_text, end_text, segments), homes, depot)
     monthly: dict[tuple[str, str], dict[str, Any]] = data["monthly"]
     entries: list[dict[str, Any]] = []
     for row in categories:

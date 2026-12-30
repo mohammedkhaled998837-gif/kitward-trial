@@ -55,8 +55,7 @@ def checked_assets(store: Store, asset_codes: Sequence[str]) -> list[str]:
             raise NotFoundError(f"asset {code!r} does not exist", code="asset_not_found")
         if row["status"] in ("retired", "lost"):
             raise StateError(
-                f"asset {code!r} is {row['status']} and cannot be quoted",
-                code="asset_unavailable",
+                f"asset {code!r} is {row['status']} and cannot be quoted", code="asset_unavailable"
             )
     return sorted(codes)
 

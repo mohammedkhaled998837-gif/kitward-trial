@@ -9,10 +9,11 @@ module keeps validation, trend reading and assembly.
 from __future__ import annotations
 
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from kitward.rentals import LATE_GRACE
-from kitward.scoped_trend_support import cohort_blank_fn
+from kitward.scoped_trend_support import category_lines_by_rental, cohort_blank_fn
 from kitward.store import Store
 from kitward.timeparse import format_instant, late_days, parse_instant
 
@@ -23,42 +24,11 @@ blank_month = cohort_blank_fn(
 )
 
 
-def lines_by_rental(
-    store: Store, *, returned: bool, params: tuple[str, ...]
-) -> dict[int, list[dict[str, Any]]]:
-    """Reservation lines for the returned cohort or the still-out list."""
-    if returned:
-        lines = store.fetch_all(
-            "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
-            "categories.code AS category_code, depots.code AS depot_code, "
-            "lines.daily_rate_cents AS daily_rate_cents "
-            "FROM reservation_lines AS lines "
-            "JOIN assets ON assets.id = lines.asset_id "
-            "JOIN categories ON categories.id = assets.category_id "
-            "JOIN depots ON depots.id = assets.depot_id "
-            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "
-            "WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?)",
-            params,
-        )
-    else:
-        lines = store.fetch_all(
-            "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
-            "categories.code AS category_code, depots.code AS depot_code, "
-            "lines.daily_rate_cents AS daily_rate_cents "
-            "FROM reservation_lines AS lines "
-            "JOIN assets ON assets.id = lines.asset_id "
-            "JOIN categories ON categories.id = assets.category_id "
-            "JOIN depots ON depots.id = assets.depot_id "
-            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "
-            "WHERE status = 'out' AND due_at < ?)",
-            params,
-        )
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for line in lines:
-        grouped.setdefault(int(line["reservation_id"]), []).append(line)
-    for group in grouped.values():
-        group.sort(key=lambda line: (str(line["depot_code"]), str(line["asset_code"])))
-    return grouped
+lines_by_rental = partial(
+    category_lines_by_rental,
+    extra_column=", lines.daily_rate_cents AS daily_rate_cents",
+    still_out_where="due_at < ?",
+)
 
 
 def collect(

@@ -35,35 +35,20 @@ from kitward.asset_disposal_report import asset_row as _asset_row
 from kitward.asset_disposal_report import disposal_report as disposal_report
 from kitward.asset_disposal_report import disposal_status as disposal_status
 from kitward.asset_disposal_report import moment as _moment
-from kitward.disposal_records import (
-    APPROVED_ACTION as APPROVED_ACTION,
-)
-from kitward.disposal_records import (
-    COMPLETED_ACTION as COMPLETED_ACTION,
-)
-from kitward.disposal_records import (
-    PROPOSED_ACTION as PROPOSED_ACTION,
-)
-from kitward.disposal_records import (
-    REJECTED_ACTION as REJECTED_ACTION,
-)
-from kitward.disposal_records import (
-    _open_proposal,
-    _records,
-    _refuse_unknown,
-    _summary,
-    _written,
-)
+from kitward.disposal_records import APPROVED_ACTION as APPROVED_ACTION
+from kitward.disposal_records import COMPLETED_ACTION as COMPLETED_ACTION
+from kitward.disposal_records import PROPOSED_ACTION as PROPOSED_ACTION
+from kitward.disposal_records import REJECTED_ACTION as REJECTED_ACTION
+from kitward.disposal_records import _open_proposal, _records, _refuse_unknown, _summary, _written
 from kitward.errors import ConflictError, StateError
 from kitward.markers import checked_cents, write_marker
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_actor, require_text
 
-# Default valuation policy for a proposal that does not state its own.
+# The depreciation method has a plain default; life and salvage are the
+# shop owner's valuation policy, so a proposal must state both.
 DEFAULT_METHOD = "straight_line"
-DEFAULT_LIFE_YEARS = 5
-DEFAULT_SALVAGE_PERCENT = 10
 
 _DISPOSABLE_STATUSES = ("retired", "lost")
 _VALUATION_KEYS = ("method", "life_years", "salvage_percent", "cost_cents", "book_value_cents")
@@ -112,8 +97,8 @@ def propose_disposal(
     expected_proceeds_cents: int,
     *,
     method: str = DEFAULT_METHOD,
-    life_years: int = DEFAULT_LIFE_YEARS,
-    salvage_percent: int = DEFAULT_SALVAGE_PERCENT,
+    life_years: int,
+    salvage_percent: int,
     as_of: datetime | None = None,
 ) -> dict[str, Any]:
     """Propose disposing of a retired or lost asset, terms snapshotted and

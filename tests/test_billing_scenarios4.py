@@ -10,64 +10,52 @@ as a whole is over its cap.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from conftest import (
+    Capsys,
     add_customer_cli,
-    cli_ok,
+    assign_customer_group_cli,
+    charge_rental_cli,
+    checkout_cli,
+    complete_maintenance_cli,
+    confirm_reservation_cli,
+    create_reservation_cli,
     customer_balance_cli,
+    extend_rental_cli,
+    group_balances_cli,
     hire_cli,
     pay_rental_cli,
     refund_deposit_cli,
+    report_cli,
     return_rental_cli,
     run_cli_json,
+    schedule_maintenance_cli,
     seed_cli,
+    show_invoice_cli,
+    show_rental_cli,
+    start_maintenance_cli,
+    window_cli_args,
 )
 
 
-def test_realization_margin_and_cost_structure_agree(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
-    seed_cli(
-        db,
-        capsys,
-        assets=(("GEN-1", "Generator", "100.00", "500.00", "5000.00"),),
-    )
+def test_realization_margin_and_cost_structure_agree(db: str, capsys: Capsys) -> None:
+    seed_cli(db, capsys, assets=(("GEN-1", "Generator", "100.00", "500.00", "5000.00"),))
 
     # Two days at 100.00 list is 200.00; a 10% customer discount
     # quotes 180.00. The deposit is the plain 500.00 either way.
-    reservation = cli_ok(
+    reservation = create_reservation_cli(
         db,
         capsys,
-        "reservation",
-        "create",
-        "--customer",
         "CUST-1",
-        "--from",
         "2026-02-02T09:00:00Z",
-        "--to",
         "2026-02-04T09:00:00Z",
-        "--asset",
         "GEN-1",
-        "--customer-discount-percent",
-        "10",
+        customer_discount_percent="10",
     )
     assert reservation["quoted_cents"] == 18_000
     assert reservation["deposit_cents"] == 50_000
-    cli_ok(db, capsys, "reservation", "confirm", str(reservation["id"]))
-    rental = cli_ok(
-        db,
-        capsys,
-        "rental",
-        "checkout",
-        str(reservation["id"]),
-        "--at",
-        "2026-02-02T09:00:00Z",
-        "--deposit-held",
-        "500.00",
+    confirm_reservation_cli(db, capsys, str(reservation["id"]))
+    rental = checkout_cli(
+        db, capsys, str(reservation["id"]), at="2026-02-02T09:00:00Z", deposit_held="500.00"
     )
     rental_id = str(rental["id"])
 
@@ -75,74 +63,48 @@ def test_realization_margin_and_cost_structure_agree(
     # credit against the rental charge itself. Charges total
     # 180.00 + 20.00 - 20.00 = 180.00.
     return_rental_cli(db, capsys, rental_id, at="2026-02-04T09:00:00Z", damage="20.00")
-    cli_ok(
-        db,
-        capsys,
-        "rental",
-        "charge",
-        rental_id,
-        "--kind",
-        "rental",
-        "--amount",
-        "-20.00",
-        "--note",
-        "Goodwill: meter fault on day one",
+    charge_rental_cli(
+        db, capsys, rental_id, "rental", "-20.00", note="Goodwill: meter fault on day one"
     )
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 18_000
 
     # Settled with 170.00 of cash and a 10.00 writeoff; the deposit
     # comes back whole and never settles anything.
     pay_rental_cli(db, capsys, "CUST-1", rental_id, "170.00", "card")
-    cli_ok(
+    pay_rental_cli(
         db,
         capsys,
-        "rental",
-        "pay",
-        "--customer",
         "CUST-1",
-        "--amount",
-        "10.00",
-        "--kind",
-        "writeoff",
-        "--rental",
         rental_id,
-        "--note",
-        "Uncollectable balance agreed",
+        "10.00",
+        kind="writeoff",
+        note="Uncollectable balance agreed",
     )
     refund_deposit_cli(db, capsys, rental_id, "500.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 0
 
     # A completed 30.00 service order starting after the hire.
-    order = cli_ok(
+    order = schedule_maintenance_cli(
         db,
         capsys,
-        "maintenance",
-        "schedule",
-        "--asset",
         "GEN-1",
-        "--kind",
-        "service",
-        "--from",
-        "2026-02-05T09:00:00Z",
-        "--to",
-        "2026-02-06T09:00:00Z",
+        kind="service",
+        starts_at="2026-02-05T09:00:00Z",
+        ends_at="2026-02-06T09:00:00Z",
+        ok_only=True,
     )
-    cli_ok(db, capsys, "maintenance", "start", str(order["id"]))
-    cli_ok(db, capsys, "maintenance", "complete", str(order["id"]), "--cost", "30.00")
+    start_maintenance_cli(db, capsys, str(order["id"]))
+    complete_maintenance_cli(db, capsys, str(order["id"]), cost="30.00")
 
     # Price realization is a February checkout cohort: list 200.00,
     # quoted 180.00, realized rental charges 160.00 after the
     # credit, so leakage against list is 40.00 (80% realization,
     # the discounted band) and the 20.00 damage sits beside it.
-    realization = cli_ok(
+    realization = report_cli(
         db,
         capsys,
-        "report",
         "price-realization",
-        "--from",
-        "2026-02-01T00:00:00Z",
-        "--to",
-        "2026-03-01T00:00:00Z",
+        *window_cli_args("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"),
     )
     totals = realization["totals"]
     assert totals["rentals"] == 1
@@ -161,15 +123,11 @@ def test_realization_margin_and_cost_structure_agree(
     # so their window is the whole of 2026: gross 200.00, credits
     # 20.00, net 180.00, maintenance 30.00, writeoff 10.00,
     # operating profit 140.00 at a 77.78% margin.
-    margin = cli_ok(
+    margin = report_cli(
         db,
         capsys,
-        "report",
         "margin-analysis",
-        "--from",
-        "2026-01-01T00:00:00Z",
-        "--to",
-        "2027-01-01T00:00:00Z",
+        *window_cli_args("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
         "--target-margin-percent",
         "50",
     )
@@ -191,15 +149,11 @@ def test_realization_margin_and_cost_structure_agree(
     # The same three costs from the cost side: credits 20.00,
     # maintenance 30.00 and writeoffs 10.00 total 60.00, exactly a
     # third of net revenue, with maintenance half of all cost.
-    costs = cli_ok(
+    costs = report_cli(
         db,
         capsys,
-        "report",
         "cost-structure",
-        "--from",
-        "2026-01-01T00:00:00Z",
-        "--to",
-        "2027-01-01T00:00:00Z",
+        *window_cli_args("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
     )
     totals = costs["totals"]
     assert costs["band"] == "moderate"
@@ -216,10 +170,7 @@ def test_realization_margin_and_cost_structure_agree(
     assert totals["component_hhi"] == 3888.89
 
 
-def test_extension_late_return_invoice_and_tax_agree(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_extension_late_return_invoice_and_tax_agree(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
     _, rental_id = hire_cli(
         db,
@@ -233,9 +184,7 @@ def test_extension_late_return_invoice_and_tax_agree(
 
     # Extending by one whole day posts one more 25.00 rental charge
     # and moves the due instant to 5 February 09:00.
-    extension = cli_ok(
-        db, capsys, "rental", "extend", str(rental_id), "--to", "2026-02-05T09:00:00Z"
-    )
+    extension = extend_rental_cli(db, capsys, str(rental_id), ends_at="2026-02-05T09:00:00Z")
     assert extension["extension"]["extra_days"] == 1
     assert extension["extension"]["charge_cents"] == 2_500
     assert extension["due_at"] == "2026-02-05T09:00:00Z"
@@ -244,15 +193,10 @@ def test_extension_late_return_invoice_and_tax_agree(
     # plain rate, plus 15.00 damage and 5.00 cleaning. Charges are
     # rental 75.00, late 25.00, damage 15.00, cleaning 5.00.
     returned = return_rental_cli(
-        db,
-        capsys,
-        str(rental_id),
-        at="2026-02-06T10:00:00Z",
-        damage="15.00",
-        cleaning="5.00",
+        db, capsys, str(rental_id), at="2026-02-06T10:00:00Z", damage="15.00", cleaning="5.00"
     )
     assert returned["late_days"] == 1
-    statement = cli_ok(db, capsys, "rental", "show", str(rental_id))
+    statement = show_rental_cli(db, capsys, str(rental_id))
     assert statement["charges_cents"] == 12_000
     by_kind = {}
     for charge in statement["charges"]:
@@ -266,16 +210,8 @@ def test_extension_late_return_invoice_and_tax_agree(
     # The invoice models 10% tax on the 120.00 subtotal: 12.00 of
     # tax, 132.00 total, 60.00 applied, 72.00 due on the document
     # while the ledger balance stays 60.00. Custody is separate.
-    invoice = cli_ok(
-        db,
-        capsys,
-        "invoice",
-        "show",
-        str(rental_id),
-        "--tax-percent",
-        "10",
-        "--at",
-        "2026-02-06T12:00:00Z",
+    invoice = show_invoice_cli(
+        db, capsys, str(rental_id), tax_percent="10", at="2026-02-06T12:00:00Z"
     )
     assert invoice["subtotal_cents"] == 12_000
     assert invoice["adjustments_cents"] == 0
@@ -299,15 +235,11 @@ def test_extension_late_return_invoice_and_tax_agree(
     # charges: every kind here is taxable, so the base is the full
     # 120.00 and the modelled tax is the same 12.00. Payments are
     # the 60.00 card payment; the deposit refund is custody.
-    tax = cli_ok(
+    tax = report_cli(
         db,
         capsys,
-        "report",
         "tax",
-        "--from",
-        "2026-01-01T00:00:00Z",
-        "--to",
-        "2027-01-01T00:00:00Z",
+        *window_cli_args("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
         "--tax-percent",
         "10",
     )
@@ -321,10 +253,7 @@ def test_extension_late_return_invoice_and_tax_agree(
     assert tax["net_cash_received_cents"] == 6_000
 
 
-def test_group_exposure_caps_members_together(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db = str(tmp_path / "kitward.db")
+def test_group_exposure_caps_members_together(db: str, capsys: Capsys) -> None:
     seed_cli(
         db,
         capsys,
@@ -364,11 +293,11 @@ def test_group_exposure_caps_members_together(
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 5_000
     assert customer_balance_cli(db, capsys, "CUST-2")["balance_cents"] == 3_000
 
-    cli_ok(db, capsys, "customer-group", "assign", "CUST-1", "CREW")
-    cli_ok(db, capsys, "customer-group", "assign", "CUST-2", "CREW")
+    assign_customer_group_cli(db, capsys, "CUST-1", "CREW")
+    assign_customer_group_cli(db, capsys, "CUST-2", "CREW")
 
     # Group balances sum the members exactly, custody included.
-    balances = cli_ok(db, capsys, "customer-group", "balances", "CREW")
+    balances = group_balances_cli(db, capsys, "CREW")
     assert balances["total_balance_cents"] == 8_000
     assert balances["total_owed_cents"] == 8_000
     assert balances["total_in_credit_cents"] == 0

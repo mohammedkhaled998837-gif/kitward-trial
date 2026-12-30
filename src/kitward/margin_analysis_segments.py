@@ -14,9 +14,8 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
 from kitward.margin_analysis_figures import comparison, figures, percent
-
-UNATTRIBUTED = "unattributed"
 
 
 def segment_figures(

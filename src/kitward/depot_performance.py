@@ -34,16 +34,14 @@ figures count each survey once.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from kitward import customer_surveys, markers, reports
 from kitward.errors import ValidationError
 from kitward.store import Store
+from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
 from kitward.trend_support import percent as _percent
-
-Instant = datetime | str
 
 
 def _overdue_lines(store: Store, start_text: str, end_text: str) -> dict[str, dict[str, int]]:

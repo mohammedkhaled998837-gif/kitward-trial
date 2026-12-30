@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
-import pytest
-
+from conftest import UTC, raises_code
 from kitward.doctor import doctor
 from kitward.errors import ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 NOW = datetime(2026, 3, 10, 9, 0, tzinfo=UTC)
 CREATED = "2026-03-01T09:00:00Z"
 
@@ -300,9 +298,8 @@ def test_sample_ids_are_capped_but_count_is_exact(store: Store) -> None:
 
 
 def test_naive_now_is_refused(store: Store) -> None:
-    with pytest.raises(ValidationError) as raised:
+    with raises_code(ValidationError, "bad_time"):
         doctor(store, datetime(2026, 3, 10, 9, 0))
-    assert raised.value.code == "bad_time"
 
 
 def test_now_defaults_to_current_time(store: Store) -> None:

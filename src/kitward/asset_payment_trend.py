@@ -31,7 +31,6 @@ equals every settlement row in the window, for each money column alike.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from kitward.asset_payment_trend_cohort import (
@@ -58,15 +57,14 @@ from kitward.asset_payment_trend_reading import (
 from kitward.asset_payment_trend_reading import (
     trend as _trend,
 )
-from kitward.store import Store
 from kitward.trend_support import MONEY_DIRECTIONS as _DIRECTIONS
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import asset_scaffold_fn as _scaffold_fn
 from kitward.trend_support import asset_trend_rows_fn as _rows_fn
 from kitward.trend_support import asset_trend_single_fn as _single_fn
 from kitward.trend_support import derived_money_report_fn as _report_fn
 from kitward.trend_support import trend_extra_fn as _extra_fn
-
-Instant = datetime | str
 
 __all__ = [
     "_DIRECTIONS",
@@ -104,18 +102,13 @@ _report = _report_fn(
 )
 
 
-def asset_payment_trend_report(
-    store: Store,
-    starts_at: Instant,
-    ends_at: Instant,
-    *,
-    depot_code: str | None = None,
-    category_code: str | None = None,
-    limit: int | None = None,
-) -> dict[str, Any]:
+@trend_report("depot_code", "category_code", "limit")
+def asset_payment_trend_report(call: TrendCall) -> dict[str, Any]:
     """Monthly cash-collected trend per asset; read-only. Bad instants,
     reversed/empty or >10-year windows and unknown filters refused;
     ``limit`` caps the list only."""
+    store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
+    depot_code, category_code, limit = call.depot_code, call.category_code, call.limit
     # Rental count is distinct rentals settled, not asset incidences.
     return _report(store, starts_at, ends_at, depot_code, category_code, limit)
 

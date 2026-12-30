@@ -26,11 +26,12 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.depot_efficiency_support import depot_report_rows as _depot_report_rows
 from kitward.depot_throughput_counts import BACKLOG_KEYS as _BACKLOG_KEYS
 from kitward.depot_throughput_counts import COUNT_KEYS as _COUNT_KEYS
-from kitward.depot_throughput_counts import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
 from kitward.depot_throughput_counts import MOVEMENT_KEYS as _MOVEMENT_KEYS
-from kitward.depot_throughput_counts import SECONDS_PER_DAY, Instant
+from kitward.depot_throughput_counts import Instant
 from kitward.depot_throughput_counts import backlog as _backlog
 from kitward.depot_throughput_counts import depots as _depots
 from kitward.depot_throughput_counts import distinct_counts as _distinct_counts
@@ -43,16 +44,11 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
 from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import require_code
 
-__all__ = [
-    "SECONDS_PER_DAY",
-    "Instant",
-    "depot_throughput",
-    "throughput_report",
-    "throughput_rows",
-]
+__all__ = ["SECONDS_PER_DAY", "Instant", "depot_throughput", "throughput_report", "throughput_rows"]
 
 
 def throughput_report(
@@ -188,14 +184,4 @@ def depot_throughput(
 
 def throughput_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten to one scalar row per depot; reasons join into one cell."""
-    depots = report.get("depots")
-    if not isinstance(depots, list) or not all(
-        isinstance(row, Mapping) and "depot_code" in row and "reasons" in row for row in depots
-    ):
-        raise ValidationError("throughput_rows needs a throughput_report result", code="bad_report")
-    rows: list[dict[str, Any]] = []
-    for row in depots:
-        flat = dict(row)
-        flat["reasons"] = ";".join(str(reason) for reason in flat.pop("reasons"))
-        rows.append(flat)
-    return rows
+    return _depot_report_rows(report, "throughput_rows needs a throughput_report result")

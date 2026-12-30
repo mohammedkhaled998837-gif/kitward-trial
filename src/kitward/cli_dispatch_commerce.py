@@ -13,16 +13,13 @@ from typing import Any
 
 from kitward import cross_hire, invoices, procurement, receiving, vendors
 from kitward.cli_dispatch_report_support import Command, dispatch_commands
+from kitward.cli_dispatch_report_support import Result as Result
 from kitward.store import Store
 
 JsonListFile = Callable[[str], list[Any]]
-Result = tuple[Any, int]
 
 _VENDORS: dict[str, Command] = {
-    "create": (
-        vendors.create_vendor,
-        "* @code @name contact_email=email lead_time_days",
-    ),
+    "create": (vendors.create_vendor, "* @code @name contact_email=email lead_time_days"),
     "list": (vendors.list_vendors, "include_inactive"),
     "show": (vendors.get_vendor, "@code"),
     "*": (vendors.deactivate_vendor, "* @code"),
@@ -71,12 +68,7 @@ def dispatch_procurement(
         "create": (
             procurement.create_purchase_order,
             lambda s, a: procurement.create_purchase_order(
-                s,
-                actor,
-                a.vendor,
-                json_list_file(a.file),
-                expected_at=a.expected_at,
-                note=a.note,
+                s, actor, a.vendor, json_list_file(a.file), expected_at=a.expected_at, note=a.note
             ),
         ),
         "place": (procurement.place_purchase_order, "* @id @ordered_at"),

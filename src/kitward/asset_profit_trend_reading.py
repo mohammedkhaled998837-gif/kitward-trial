@@ -6,15 +6,14 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.timeparse import parse_instant
 from kitward.trend_support import change_percent as change_percent
 from kitward.trend_support import cumulative_change_walk as _walk
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 from kitward.trend_support import series_trend_fn as _series_trend_fn
-
-DAY_SECONDS = 86_400
-RENTABLE = ("available", "maintenance")
 
 
 def depreciation(asset: Mapping[str, Any], segments: list[dict[str, Any]], life: int) -> list[int]:
@@ -62,9 +61,4 @@ def finish_months(months: list[dict[str, Any]], fleet: list[dict[str, Any]] | No
             )
         return figures
 
-    _walk(
-        months,
-        value_key="profit_cents",
-        cumulative_key="cumulative_profit_cents",
-        tail=tail,
-    )
+    _walk(months, value_key="profit_cents", cumulative_key="cumulative_profit_cents", tail=tail)

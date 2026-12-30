@@ -5,29 +5,30 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import (
+    UTC,
     BrokenTz,
     OffsetlessTz,
     WideTz,
-    insert_asset,
-    insert_category,
-    insert_depot,
+    audit_count,
+    document_world,
     raises_code,
     run_cli_json,
     seed_fleet,
+    unchanged,
     write_json_file,
 )
 from kitward import asset_documents as docs
 from kitward.errors import ConflictError, NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
 KINDS = docs.DOCUMENT_KINDS
 # code -> (name, depot, category, status)
@@ -45,19 +46,7 @@ KEYS = (  # noqa: SIM905
 ).split()
 
 
-def build(store: Store) -> dict[str, int]:
-    ids: dict[str, int] = {}
-    with store.transaction():
-        depots = {
-            c: insert_depot(store, c, active=0 if c == "EAST" else 1)
-            for c in ("NORTH", "SOUTH", "EAST")
-        }
-        cats = {c: insert_category(store, c) for c in ("POWER", "TOOL", "LIFT", "EMPTYCAT")}
-        for code, (name, depot, category, status) in ASSETS.items():
-            ids[code] = insert_asset(
-                store, code, depots[depot], cats[category], name=name, status=status
-            )
-    return ids
+build = partial(document_world, assets=ASSETS, empty_category="EMPTYCAT")
 
 
 def iso(moment: datetime | None) -> str | None:
@@ -66,12 +55,6 @@ def iso(moment: datetime | None) -> str | None:
 
 def proj(documents: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     return [tuple(d[key] for key in KEYS) for d in documents]
-
-
-def audit_count(store: Store) -> int:
-    row = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert row is not None
-    return int(row["n"])
 
 
 def reg(
@@ -174,29 +157,28 @@ def test_expiring_model_across_windows(store: Store) -> None:
         expiry = None if offset is None else AS_OF + timedelta(seconds=offset)
         reg(store, asset, kind, f"REF-{index}", expiry)
         current[(asset, kind)] = offset
-    before = audit_count(store)
-    for shift in (-40 * 86400, -1, 0, 1, 30 * 86400, 400 * 86400):
-        moment = AS_OF + timedelta(seconds=shift)
-        for within in (0, 1, 30, 90, 365, 3650):
-            expected = []
-            for (asset, kind), offset in current.items():
-                if offset is None or ASSETS[asset][3] not in ("available", "maintenance"):
-                    continue
-                expiry = AS_OF + timedelta(seconds=offset)
-                if expiry <= moment + timedelta(days=within):
-                    expected.append(
-                        (iso(expiry), asset, kind, expiry <= moment, (expiry - moment).days)
-                    )
-            expected.sort()
-            report = docs.expiring_documents(store, within_days=within, as_of=moment)
-            assert report["as_of"] == iso(moment) and report["within_days"] == within
-            assert [
-                (d["expires_at"], d["asset_code"], d["kind"], d["expired"], d["days_to_expiry"])
-                for d in report["documents"]
-            ] == expected
-            assert report["count"] == len(expected)
-            assert report["expired_count"] == sum(1 for row in expected if row[3])
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        for shift in (-40 * 86400, -1, 0, 1, 30 * 86400, 400 * 86400):
+            moment = AS_OF + timedelta(seconds=shift)
+            for within in (0, 1, 30, 90, 365, 3650):
+                expected = []
+                for (asset, kind), offset in current.items():
+                    if offset is None or ASSETS[asset][3] not in ("available", "maintenance"):
+                        continue
+                    expiry = AS_OF + timedelta(seconds=offset)
+                    if expiry <= moment + timedelta(days=within):
+                        expected.append(
+                            (iso(expiry), asset, kind, expiry <= moment, (expiry - moment).days)
+                        )
+                expected.sort()
+                report = docs.expiring_documents(store, within_days=within, as_of=moment)
+                assert report["as_of"] == iso(moment) and report["within_days"] == within
+                assert [
+                    (d["expires_at"], d["asset_code"], d["kind"], d["expired"], d["days_to_expiry"])
+                    for d in report["documents"]
+                ] == expected
+                assert report["count"] == len(expected)
+                assert report["expired_count"] == sum(1 for row in expected if row[3])
 
 
 def test_missing_required_model(store: Store) -> None:
@@ -225,45 +207,44 @@ def test_missing_required_model(store: Store) -> None:
         {"TOOL": [], "POWER": ["other"]},
         {},
     ]
-    before = audit_count(store)
-    for mapping in mappings:
-        report = docs.missing_required(store, mapping, as_of=AS_OF)
-        expected_missing, checked, compliant = [], 0, 0
-        for asset in sorted(ASSETS, key=lambda a: (ASSETS[a][2], a)):
-            name, depot, category, status = ASSETS[asset]
-            kinds = mapping.get(category)
-            if not kinds or status not in ("available", "maintenance"):
-                continue
-            checked += 1
-            gaps = []
-            for kind in kinds:
-                expiry = held.get((asset, kind))
-                if (asset, kind) not in held:
-                    gaps.append({"kind": kind, "reason": "absent", "expires_at": None})
-                elif expiry is not None and expiry <= AS_OF:
-                    gaps.append({"kind": kind, "reason": "expired", "expires_at": iso(expiry)})
-            if gaps:
-                expected_missing.append(
-                    dict(
-                        asset_code=asset,
-                        asset_name=name,
-                        asset_status=status,
-                        category_code=category,
-                        depot_code=depot,
-                        missing=gaps,
+    with unchanged(store, audit_count):
+        for mapping in mappings:
+            report = docs.missing_required(store, mapping, as_of=AS_OF)
+            expected_missing, checked, compliant = [], 0, 0
+            for asset in sorted(ASSETS, key=lambda a: (ASSETS[a][2], a)):
+                name, depot, category, status = ASSETS[asset]
+                kinds = mapping.get(category)
+                if not kinds or status not in ("available", "maintenance"):
+                    continue
+                checked += 1
+                gaps = []
+                for kind in kinds:
+                    expiry = held.get((asset, kind))
+                    if (asset, kind) not in held:
+                        gaps.append({"kind": kind, "reason": "absent", "expires_at": None})
+                    elif expiry is not None and expiry <= AS_OF:
+                        gaps.append({"kind": kind, "reason": "expired", "expires_at": iso(expiry)})
+                if gaps:
+                    expected_missing.append(
+                        dict(
+                            asset_code=asset,
+                            asset_name=name,
+                            asset_status=status,
+                            category_code=category,
+                            depot_code=depot,
+                            missing=gaps,
+                        )
                     )
-                )
-            else:
-                compliant += 1
-        assert report == {
-            "as_of": iso(AS_OF),
-            "requirements": {c: list(k) for c, k in sorted(mapping.items())},
-            "checked_assets": checked,
-            "compliant_assets": compliant,
-            "assets_with_gaps": len(expected_missing),
-            "missing": expected_missing,
-        }
-    assert audit_count(store) == before
+                else:
+                    compliant += 1
+            assert report == {
+                "as_of": iso(AS_OF),
+                "requirements": {c: list(k) for c, k in sorted(mapping.items())},
+                "checked_assets": checked,
+                "compliant_assets": compliant,
+                "assets_with_gaps": len(expected_missing),
+                "missing": expected_missing,
+            }
 
 
 def test_corrupt_marker_matrix(store: Store) -> None:
@@ -342,44 +323,46 @@ def test_corrupt_marker_matrix(store: Store) -> None:
 def test_validation_precedence_and_boundaries(store: Store) -> None:
     build(store)
     reg(store, "GEN-1", "manual", "MAN-1")
-    before = audit_count(store)
-    base: dict[str, Any] = dict(
-        actor="tester",
-        asset_code="GEN-1",
-        kind="manual",
-        title="T",
-        reference="NEW-1",
-        expires_at=None,
-        as_of=AS_OF,
-    )
-    cases: list[tuple[dict[str, Any], type[Exception], str]] = [
-        ({"actor": " ", "kind": "bad"}, ValidationError, "blank"),
-        ({"actor": "x" * 121, "kind": "bad"}, ValidationError, "too_long"),
-        ({"kind": 10**5000}, ValidationError, "bad_choice"),
-        ({"title": " ", "reference": " "}, ValidationError, "blank"),
-        ({"title": "x" * 201, "reference": " "}, ValidationError, "too_long"),
-        ({"reference": "x" * 501, "expires_at": "soon"}, ValidationError, "too_long"),
-        ({"expires_at": "soon", "as_of": "later"}, ValidationError, "bad_time"),
-        ({"expires_at": datetime(2027, 1, 1), "asset_code": "NOPE-1"}, ValidationError, "bad_time"),
-        ({"expires_at": date(2027, 1, 1)}, ValidationError, "bad_time"),
-        ({"expires_at": AS_OF.replace(microsecond=1)}, ValidationError, "bad_time"),
-        ({"expires_at": "2027-01-01T00:00:00.500Z"}, ValidationError, "bad_time"),
-        ({"expires_at": AS_OF.replace(tzinfo=OffsetlessTz())}, ValidationError, "bad_time"),
-        ({"expires_at": AS_OF.replace(tzinfo=BrokenTz())}, ValidationError, "bad_time"),
-        ({"expires_at": AS_OF.replace(tzinfo=WideTz())}, ValidationError, "bad_time"),
-        ({"expires_at": 10**5000}, ValidationError, "bad_time"),
-        ({"expires_at": "9999-12-31T23:00:00-02:00"}, ValidationError, "bad_time"),
-        ({"as_of": AS_OF.replace(microsecond=1)}, ValidationError, "bad_time"),
-        ({"as_of": "later", "asset_code": "NOPE-1"}, ValidationError, "bad_time"),
-        ({"asset_code": "NOPE-1", "reference": "MAN-1"}, NotFoundError, "asset_not_found"),
-        ({"asset_code": "bad code!"}, ValidationError, "bad_code"),
-        ({"reference": " MAN-1 "}, ConflictError, "duplicate_document"),
-    ]
-    for overrides, error, code in cases:
-        with raises_code(error, code) as caught:
-            docs.register_document(store, **{**base, **overrides})
-        assert len(str(caught.value)) < 300
-    assert audit_count(store) == before
+    with unchanged(store, audit_count):
+        base: dict[str, Any] = dict(
+            actor="tester",
+            asset_code="GEN-1",
+            kind="manual",
+            title="T",
+            reference="NEW-1",
+            expires_at=None,
+            as_of=AS_OF,
+        )
+        cases: list[tuple[dict[str, Any], type[Exception], str]] = [
+            ({"actor": " ", "kind": "bad"}, ValidationError, "blank"),
+            ({"actor": "x" * 121, "kind": "bad"}, ValidationError, "too_long"),
+            ({"kind": 10**5000}, ValidationError, "bad_choice"),
+            ({"title": " ", "reference": " "}, ValidationError, "blank"),
+            ({"title": "x" * 201, "reference": " "}, ValidationError, "too_long"),
+            ({"reference": "x" * 501, "expires_at": "soon"}, ValidationError, "too_long"),
+            ({"expires_at": "soon", "as_of": "later"}, ValidationError, "bad_time"),
+            (
+                {"expires_at": datetime(2027, 1, 1), "asset_code": "NOPE-1"},
+                ValidationError,
+                "bad_time",
+            ),
+            ({"expires_at": date(2027, 1, 1)}, ValidationError, "bad_time"),
+            ({"expires_at": AS_OF.replace(microsecond=1)}, ValidationError, "bad_time"),
+            ({"expires_at": "2027-01-01T00:00:00.500Z"}, ValidationError, "bad_time"),
+            ({"expires_at": AS_OF.replace(tzinfo=OffsetlessTz())}, ValidationError, "bad_time"),
+            ({"expires_at": AS_OF.replace(tzinfo=BrokenTz())}, ValidationError, "bad_time"),
+            ({"expires_at": AS_OF.replace(tzinfo=WideTz())}, ValidationError, "bad_time"),
+            ({"expires_at": 10**5000}, ValidationError, "bad_time"),
+            ({"expires_at": "9999-12-31T23:00:00-02:00"}, ValidationError, "bad_time"),
+            ({"as_of": AS_OF.replace(microsecond=1)}, ValidationError, "bad_time"),
+            ({"as_of": "later", "asset_code": "NOPE-1"}, ValidationError, "bad_time"),
+            ({"asset_code": "NOPE-1", "reference": "MAN-1"}, NotFoundError, "asset_not_found"),
+            ({"asset_code": "bad code!"}, ValidationError, "bad_code"),
+            ({"reference": " MAN-1 "}, ConflictError, "duplicate_document"),
+        ]
+        for overrides, error, code in cases:
+            with raises_code(error, code, short=True):
+                docs.register_document(store, **{**base, **overrides})
     admitted = docs.register_document(
         store,
         "a" * 120,
@@ -403,9 +386,8 @@ def test_validation_precedence_and_boundaries(store: Store) -> None:
         with raises_code(ValidationError, "bad_bool"):
             docs.list_documents(store, current_only=current_only)  # type: ignore[arg-type]
     for within in (-1, 3651, True, 1.5, "30", 10**5000):
-        with raises_code(ValidationError, "bad_int") as caught:
+        with raises_code(ValidationError, "bad_int", short=True):
             docs.expiring_documents(store, within_days=within, as_of="later")  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     assert docs.expiring_documents(store, within_days=3650, as_of=AS_OF)["within_days"] == 3650
     requirement_cases: list[tuple[Any, type[Exception], str]] = [
         (["manual"], ValidationError, "bad_requirements"),

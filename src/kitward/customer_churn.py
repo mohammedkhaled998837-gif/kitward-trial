@@ -44,22 +44,21 @@ caller's decision.
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
 from kitward.customer_churn_entry import band as _band
 from kitward.customer_churn_entry import row as _row
-from kitward.customer_churn_entry import two_decimals as _two_decimals
 from kitward.customer_churn_risk_history import return_instants as _return_instants
+from kitward.customer_segments_support import customer_entry as _customer_entry
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
 from kitward.customer_segments_support import evaluation_instant as _evaluation_instant
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
+from kitward.trend_support import Instant as Instant
+from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import require_code, require_int
-
-Instant = datetime | str
 
 __all__ = ["Instant", "churn_report", "churn_rows", "customer_churn"]
 
@@ -71,8 +70,7 @@ def _thresholds(at_risk_days: int, churned_days: int) -> tuple[int, int]:
     churned = require_int(churned_days, field="churned_days", minimum=1, maximum=3650)
     if churned <= at_risk:
         raise ValidationError(
-            f"churned_days ({churned}) must exceed at_risk_days ({at_risk})",
-            code="bad_threshold",
+            f"churned_days ({churned}) must exceed at_risk_days ({at_risk})", code="bad_threshold"
         )
     return at_risk, churned
 
@@ -115,11 +113,7 @@ def _history(store: Store, as_of_text: str) -> list[dict[str, Any]]:
 
 
 def churn_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    at_risk_days: int = 90,
-    churned_days: int = 180,
+    store: Store, *, as_of: Instant | None = None, at_risk_days: int = 90, churned_days: int = 180
 ) -> dict[str, Any]:
     """Read-only churn bands for every customer at ``as_of``.
 
@@ -187,10 +181,7 @@ def customer_churn(
     """
     code = require_code(customer_code, field="customer code")
     report = churn_report(store, as_of=as_of, at_risk_days=at_risk_days, churned_days=churned_days)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {"as_of": report["as_of"], **row}
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    return _customer_entry(report, code, "as_of")
 
 
 churn_rows = _customer_rows_fn(

@@ -31,6 +31,7 @@ from conftest import (
     raises_code,
     seed_fleet,
     stamp,
+    tables_snapshot,
 )
 from kitward import bookings, waitlist
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
@@ -79,7 +80,7 @@ def join(
 def snapshot(store: Store) -> tuple[Any, ...]:
     """Every table a waitlist verb may write, in row order."""
     tables = ("waitlist_entries", "reservations", "reservation_lines", "notifications", "audit_log")
-    return tuple(store.fetch_all(f"SELECT * FROM {t} ORDER BY 1, 2") for t in tables)  # noqa: S608
+    return tables_snapshot(store, *tables, order="1, 2")
 
 
 def update(store: Store, sql: str, *params: Any) -> None:

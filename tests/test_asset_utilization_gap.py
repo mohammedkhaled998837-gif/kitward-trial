@@ -7,17 +7,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import (
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     insert_returned_rental,
     insert_transfer,
     raises_code,
+    unchanged,
 )
 from kitward.asset_utilization_gap import (
     asset_utilization_gap,
@@ -33,10 +36,8 @@ DAY = 86_400
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    tool = insert_category(store, "TOOL")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
+    power, tool = insert_categories(store, "POWER", "TOOL")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power, daily_rate_cents=10_000)
     gen2 = insert_asset(store, "GEN-2", north, power, daily_rate_cents=10_000)
@@ -111,9 +112,7 @@ def _seed(store: Store) -> None:
     insert_maintenance_order(
         store, gen1, "2026-01-09T00:00:00Z", "scheduled", 1_000, ends_at="2026-01-10T00:00:00Z"
     )
-    insert_maintenance_order(
-        store, saw, START, "in_progress", 2_000, ends_at="2026-01-03T00:00:00Z"
-    )
+    insert_maintenance_order(store, saw, START, "in_progress", 2000, ends_at="2026-01-03T00:00:00Z")
     insert_transfer(
         store,
         gen1,
@@ -147,9 +146,8 @@ def _entry(report: dict, code: str) -> dict:
 
 def test_gap_exact(store: Store) -> None:
     _seed(store)
-    before = audit_count(store)
-    report = utilization_gap_report(store, START, END)
-    assert audit_count(store) == before  # read-only
+    with unchanged(store, audit_count):  # read-only
+        report = utilization_gap_report(store, START, END)
     assert [e["asset_code"] for e in report["assets"]] == [
         "SAW-1",
         "GEN-1",
@@ -270,8 +268,7 @@ def test_gap_exact(store: Store) -> None:
 
 
 def test_overlap_attribution_and_ignored_records(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     power = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     gen = insert_asset(store, "GEN-1", north, power)
@@ -372,12 +369,11 @@ def test_offset_equivalence_empty_and_validation(store: Store) -> None:
 
     empty = utilization_gap_report(store, "2027-01-01T00:00:00Z", "2027-01-11T00:00:00Z")
     assert empty["totals"]["utilisation_percent"] == 0.0
-    with raises_code(ValidationError, "bad_window"):
-        utilization_gap_report(store, END, START)
-    with raises_code(ValidationError, "bad_time"):
-        utilization_gap_report(store, "2026-01-01T00:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        utilization_gap_report(store, datetime(2026, 1, 1), END)
+    assert_validation_refusals(
+        ("bad_window", lambda: utilization_gap_report(store, END, START)),
+        ("bad_time", lambda: utilization_gap_report(store, "2026-01-01T00:00:00.500Z", END)),
+        ("bad_time", lambda: utilization_gap_report(store, datetime(2026, 1, 1), END)),
+    )
     for target in (0, 101, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             utilization_gap_report(

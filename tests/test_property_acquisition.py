@@ -2,18 +2,11 @@
 
 # ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
-from fractions import Fraction; from typing import Any; import pytest
-from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli
+import random; from datetime import datetime, timedelta
+from fractions import Fraction; import pytest
+from conftest import assert_validation_refusals, OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, ymd_h as D, unchanged, fraction_2dp_or_none as present, percent_2dp as pct
 from kitward import customer_acquisition as ca
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-UTC = timezone.utc
-def D(y, m, d, h=9): return datetime(y, m, d, h, tzinfo=UTC)
-def stamp(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-def rc(fr):
-    mag = abs(fr); return (-1 if fr < 0 else 1) * ((2 * mag.numerator + mag.denominator) // (2 * mag.denominator))
-def present(fr): return rc(fr * 100) / 100 if fr is not None else None
-def pct(part, total): return rc(Fraction(part * 10000, total)) / 100 if total > 0 else None
 # code, registered
 CUSTOMERS = [("ALPHA-1", D(2025, 1, 5)), ("BRAVO-1", D(2025, 1, 20)), ("CHARLIE-1", D(2025, 2, 1)),
     ("DELTA-1", D(2025, 2, 10)), ("ECHO-1", D(2026, 6, 1)), ("FOXTROT-1", D(2027, 1, 1)),
@@ -142,28 +135,29 @@ def model(as_of, limit=None):
         "registration_cohorts": cohorts[-limit:] if limit is not None else cohorts,
         "acquisition_months": months[-limit:] if limit is not None else months, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227)
-    seen = dict.fromkeys(("truncated", "excluded", "negative", "growth", "growth_none", "share_none",
-        "repeat", "waiting", "empty"), 0)
-    band_seen = dict.fromkeys(("within_30_days", "31_to_90_days", "91_to_365_days", "over_365_days"), 0)
-    fixed = [D(2024, 12, 1), D(2025, 1, 5), D(2025, 1, 17), D(2025, 2, 1, 0), D(2026, 7, 1), D(2027, 7, 1)]
-    cases = [(at, lim) for at in fixed for lim in (None, 1, 1000)]
-    for _ in range(160):
-        at = D(2025, 1, 1) + timedelta(days=rng.randrange(0, 1000), hours=rng.randrange(0, 24))
-        cases.append((at, rng.choice((None, 1, 3, 1000))))
-    for at, limit in cases:
-        got = ca.acquisition_report(store, as_of=stamp(at), limit=limit)
-        assert got == model(at, limit)
-        totals = model(at)["totals"]
-        seen["truncated"] += limit is not None and len(got["registration_cohorts"]) < len(model(at)["registration_cohorts"])
-        seen["excluded"] += totals["excluded_not_yet_registered_count"] > 0
-        seen["negative"] += totals["acquired_before_registration_count"] > 0
-        seen["growth"] += totals["growth_percent"] is not None; seen["growth_none"] += totals["growth_percent"] is None
-        seen["share_none"] += totals["new_customer_share_percent"] is None
-        seen["repeat"] += totals["repeat_customers"] > 0; seen["waiting"] += totals["waiting_customers"] > 0
-        seen["empty"] += totals["registered_customers"] == 0
-        for band, count in totals["waiting_by_age"].items(): band_seen[band] += count > 0
-    assert audit_count(store) == before
+    seed(store)
+    with unchanged(store, audit_count):
+        rng = random.Random(20261227)
+        seen = dict.fromkeys(("truncated", "excluded", "negative", "growth", "growth_none", "share_none",
+            "repeat", "waiting", "empty"), 0)
+        band_seen = dict.fromkeys(("within_30_days", "31_to_90_days", "91_to_365_days", "over_365_days"), 0)
+        fixed = [D(2024, 12, 1), D(2025, 1, 5), D(2025, 1, 17), D(2025, 2, 1, 0), D(2026, 7, 1), D(2027, 7, 1)]
+        cases = [(at, lim) for at in fixed for lim in (None, 1, 1000)]
+        for _ in range(160):
+            at = D(2025, 1, 1) + timedelta(days=rng.randrange(0, 1000), hours=rng.randrange(0, 24))
+            cases.append((at, rng.choice((None, 1, 3, 1000))))
+        for at, limit in cases:
+            got = ca.acquisition_report(store, as_of=stamp(at), limit=limit)
+            assert got == model(at, limit)
+            totals = model(at)["totals"]
+            seen["truncated"] += limit is not None and len(got["registration_cohorts"]) < len(model(at)["registration_cohorts"])
+            seen["excluded"] += totals["excluded_not_yet_registered_count"] > 0
+            seen["negative"] += totals["acquired_before_registration_count"] > 0
+            seen["growth"] += totals["growth_percent"] is not None; seen["growth_none"] += totals["growth_percent"] is None
+            seen["share_none"] += totals["new_customer_share_percent"] is None
+            seen["repeat"] += totals["repeat_customers"] > 0; seen["waiting"] += totals["waiting_customers"] > 0
+            seen["empty"] += totals["registered_customers"] == 0
+            for band, count in totals["waiting_by_age"].items(): band_seen[band] += count > 0
     assert all(seen[k] >= 3 for k in seen), seen
     assert all(band_seen[k] >= 3 for k in band_seen), band_seen
 def test_boundaries_validation_rows_single(store: Store) -> None:
@@ -195,11 +189,12 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         with raises_code(ValidationError, "bad_report"): ca.acquisition_rows(foreign)  # type: ignore[arg-type]
     with raises_code(NotFoundError, "customer_not_found"): ca.customer_acquisition(store, "NOPE", as_of=stamp(at))
     with raises_code(NotFoundError, "customer_not_found"): ca.customer_acquisition(store, "Hotel-1", as_of=stamp(at))
-    with raises_code(ValidationError, "bad_time"): ca.customer_acquisition(store, "FOXTROT-1", as_of=stamp(at))
-    # precedence: limit before as_of; code shape before as_of; as_of before existence
-    with raises_code(ValidationError, "bad_int"): ca.acquisition_report(store, as_of="junk", limit=0)
-    with raises_code(ValidationError, "bad_code"): ca.customer_acquisition(store, "bad code!", as_of="junk")
-    with raises_code(ValidationError, "bad_time"): ca.customer_acquisition(store, "NOPE", as_of="junk")
+    assert_validation_refusals(
+        ("bad_time", lambda: ca.customer_acquisition(store, "FOXTROT-1", as_of=stamp(at))),
+        ("bad_int", lambda: ca.acquisition_report(store, as_of="junk", limit=0)),
+        ("bad_code", lambda: ca.customer_acquisition(store, "bad code!", as_of="junk")),
+        ("bad_time", lambda: ca.customer_acquisition(store, "NOPE", as_of="junk")),
+    )
     for bad in (0, -1, 1001, True, 1.5, "3", 10**5000):
         with raises_code(ValidationError, "bad_int"):
             ca.acquisition_report(store, as_of=stamp(at), limit=bad)  # type: ignore[arg-type]
@@ -208,15 +203,14 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     for bad in ("2026-07-01T09:00:00.500Z", "2026-07-01T09:00:00", "2026-07-01", "", "x" * 5000,
             20260701, datetime(2026, 7, 1), datetime(2026, 7, 1, tzinfo=OffsetlessTz()),
             datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time") as caught:
+        with raises_code(ValidationError, "bad_time", short=True):
             ca.acquisition_report(store, as_of=bad)  # type: ignore[arg-type]
-        assert len(str(caught.value)) < 300
     with raises_code(ValidationError, "bad_window"):
         ca.acquisition_report(store, as_of="2080-01-01T09:00:00Z")
     now_report = ca.acquisition_report(store)
     assert now_report["totals"]["registered_customers"] >= 10
-def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    db = str(tmp_path / "kitward.db"); seed_cli(db, capsys)
+def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
+    seed_cli(db, capsys)
     store = Store.open(db)
     cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
     cur = store.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, status, "

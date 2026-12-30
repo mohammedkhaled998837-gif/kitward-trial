@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
+    assert_count_values,
+    assert_empty_trend,
+    assert_rows_sum,
     assert_trend_validation,
-    audit_count,
     book_reservation,
     by_code,
-    insert_asset,
-    insert_category,
-    insert_customer,
-    insert_depot,
+    entry_codes,
     raises_code,
+    read_only,
+    seed_trend_registry,
+    trend_world,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.kit_booking_trend import (
@@ -20,22 +24,6 @@ from kitward.kit_booking_trend import (
     kit_booking_trend_rows,
 )
 from kitward.store import Store
-
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
-
-
-def insert_kit(store: Store, code: str, asset_ids: list[int]) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO kits(code, name, created_at) VALUES (?, ?, ?)",
-        (code, f"Kit {code}", START),
-    )
-    kit_id = int(cursor.lastrowid or 0)
-    for asset_id in asset_ids:
-        store.connection.execute(
-            "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit_id, asset_id)
-        )
-    return kit_id
 
 
 def insert_booking(
@@ -70,16 +58,15 @@ def seed_world(store: Store) -> None:
     seven bookings a month. One A booking is cancelled in each even
     month; saw bookings are fulfilled.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, power)
-    drill = insert_asset(store, "DRILL-1", south, power)
-    insert_kit(store, "KIT-A", [gen, drill])
-    insert_kit(store, "KIT-B", [saw, drill])
-    insert_kit(store, "KIT-EMPTY", [])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER",),
+        ("CUST-1",),
+        (("GEN-1", "NORTH", "POWER"), ("SAW-1", "SOUTH", "POWER"), ("DRILL-1", "SOUTH", "POWER")),
+        (("KIT-A", ("GEN-1", "DRILL-1")), ("KIT-B", ("SAW-1", "DRILL-1")), ("KIT-EMPTY", ())),
+    )
+    customer, gen, saw, drill = ids["CUST-1"], ids["GEN-1"], ids["SAW-1"], ids["DRILL-1"]
     for month in range(1, 7):
         for index in range(month):
             insert_booking(
@@ -96,11 +83,12 @@ def seed_world(store: Store) -> None:
             )
 
 
-def test_booking_trend_exact(store: Store) -> None:
-    seed_world(store)
-    before = audit_count(store)
-    report = kit_booking_trend_report(store, START, END)
-    assert audit_count(store) == before
+world = trend_world(seed_world)
+
+
+def test_booking_trend_exact(world: Store) -> None:
+    with read_only(world):
+        report = kit_booking_trend_report(world, START, END)
     kits = by_code(report["kits"], "kit_code")
     kit_a, kit_b, empty = kits["KIT-A"], kits["KIT-B"], kits["KIT-EMPTY"]
 
@@ -162,33 +150,30 @@ def test_booking_trend_exact(store: Store) -> None:
     assert totals["kits_with_bookings"] == 2
     assert totals["empty_kits"] == 1
     assert totals["fastest_growing_kit"] == "KIT-A"
-    assert totals["direction_counts"]["strong_growth"] == 1
-    assert totals["direction_counts"]["stable"] == 1
-    assert totals["direction_counts"]["no_bookings"] == 1
+    assert_count_values(totals, "direction_counts", strong_growth=1, stable=1, no_bookings=1)
 
 
-def test_single_limit_rows_and_filter(store: Store) -> None:
-    seed_world(store)
-    single = kit_booking_trend(store, "KIT-A", START, END)
+def test_single_limit_rows_and_filter(world: Store) -> None:
+    single = kit_booking_trend(world, "KIT-A", START, END)
     assert single["kit_code"] == "KIT-A"
     assert single["rank"] == 2
     assert single["fleet_bookings"] == 63
     assert single["distinct_bookings"] == 42
     with raises_code(NotFoundError, "kit_not_found"):
-        kit_booking_trend(store, "KIT-NOPE", START, END)
+        kit_booking_trend(world, "KIT-NOPE", START, END)
 
-    limited = kit_booking_trend_report(store, START, END, limit=1)
-    assert [e["kit_code"] for e in limited["kits"]] == ["KIT-B"]
+    limited = kit_booking_trend_report(world, START, END, limit=1)
+    assert entry_codes(limited, "kits", "kit_code") == ["KIT-B"]
     assert limited["totals"]["bookings"] == 63
 
-    filtered = kit_booking_trend_report(store, START, END, kit_code="KIT-A")
-    assert [e["kit_code"] for e in filtered["kits"]] == ["KIT-A"]
+    filtered = kit_booking_trend_report(world, START, END, kit_code="KIT-A")
+    assert entry_codes(filtered, "kits", "kit_code") == ["KIT-A"]
     assert filtered["kits"][0]["rank"] == 2
     assert filtered["totals"]["bookings"] == 63
 
-    rows = kit_booking_trend_rows(kit_booking_trend_report(store, START, END))
+    rows = kit_booking_trend_rows(kit_booking_trend_report(world, START, END))
     assert len(rows) == 18
-    assert sum(int(row["bookings"]) for row in rows) == 63
+    assert_rows_sum(rows, "bookings", 63)
     assert rows[0]["kit_code"] == "KIT-B"
     with raises_code(ValidationError, "bad_report"):
         kit_booking_trend_rows({"kits": "nope"})
@@ -196,9 +181,8 @@ def test_single_limit_rows_and_filter(store: Store) -> None:
         kit_booking_trend_rows({"kits": [{"kit_code": "X"}]})
 
 
-def test_partial_months_and_offset_equivalence(store: Store) -> None:
-    seed_world(store)
-    report = kit_booking_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
+def test_partial_months_and_offset_equivalence(world: Store) -> None:
+    report = kit_booking_trend_report(world, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
     # Cohort is by creation: February bookings only, whole month.
     assert [m["label"] for m in report["months"]] == ["2026-01", "2026-02", "2026-03"]
     assert [m["complete"] for m in report["months"]] == [False, True, False]
@@ -208,19 +192,24 @@ def test_partial_months_and_offset_equivalence(store: Store) -> None:
     assert kits["KIT-B"]["bookings"] == 14
 
     offset = kit_booking_trend_report(
-        store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
+        world, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00"
     )
-    plain = kit_booking_trend_report(store, START, END)
+    plain = kit_booking_trend_report(world, START, END)
     assert offset == plain
 
 
 def test_empty_store(store: Store) -> None:
-    report = kit_booking_trend_report(store, START, END)
-    assert report["kits"] == []
-    assert report["totals"]["bookings"] == 0
-    assert report["totals"]["distinct_bookings"] == 0
-    assert report["totals"]["fleet_direction"] == "no_bookings"
-    assert report["totals"]["fastest_growing_kit"] is None
+    assert_empty_trend(
+        kit_booking_trend_report,
+        store,
+        START,
+        END,
+        "kits",
+        bookings=0,
+        distinct_bookings=0,
+        fleet_direction="no_bookings",
+        fastest_growing_kit=None,
+    )
 
 
 def test_validation(store: Store) -> None:

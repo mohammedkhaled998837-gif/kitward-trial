@@ -6,59 +6,22 @@ from datetime import datetime, timedelta, timezone, tzinfo
 
 import pytest
 
-from conftest import insert_customer, insert_payment, raises_code
-from kitward.customer_churn_risk import (
-    churn_risk_report,
-    churn_risk_rows,
-    customer_churn_risk,
+from conftest import (
+    assert_risk_empty,
+    assert_risk_limit_rows,
+    assert_risk_offset_read_only,
+    assert_risk_single,
+    insert_customer,
+    insert_payment,
+    raises_code,
 )
-from kitward.errors import NotFoundError, ValidationError
+from conftest import customer_rental_row as _rental
+from conftest import customers_by_code as _by_code
+from kitward.customer_churn_risk import churn_risk_report, churn_risk_rows, customer_churn_risk
+from kitward.errors import ValidationError
 from kitward.store import Store
 
 AS_OF = "2026-07-01T09:00:00Z"
-
-
-def _rental(
-    store: Store,
-    customer_id: int,
-    checked_out_at: str,
-    returned_at: str | None,
-    charge_cents: int,
-    *,
-    kind: str = "rental",
-) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, 0, ?)",
-        (
-            customer_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            charge_cents,
-            checked_out_at,
-        ),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            checked_out_at,
-            returned_at or "2026-07-08T09:00:00Z",
-            returned_at,
-            "returned" if returned_at else "out",
-            checked_out_at,
-        ),
-    )
-    rental_id = int(cursor.lastrowid or 0)
-    if charge_cents:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, ?, ?, '', ?)",
-            (rental_id, kind, charge_cents, checked_out_at),
-        )
-    return rental_id
 
 
 def _seed(store: Store) -> None:
@@ -108,12 +71,6 @@ def _seed(store: Store) -> None:
     store.connection.execute(
         "UPDATE customers SET created_at = '2026-08-01T09:00:00Z' WHERE id = ?", (future,)
     )
-
-
-def _by_code(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    return {str(row["customer_code"]): row for row in customers}
 
 
 def test_scores_bands_and_value_at_risk_are_exact(store: Store) -> None:
@@ -222,56 +179,29 @@ def test_scores_bands_and_value_at_risk_are_exact(store: Store) -> None:
 
 def test_limit_caps_list_only_and_rows_flatten(store: Store) -> None:
     _seed(store)
-    report = churn_risk_report(store, as_of=AS_OF, limit=2)
-    customers = report["customers"]
-    assert isinstance(customers, list)
-    assert [row["customer_code"] for row in customers] == ["FADING-1", "FRICTION-1"]
-    totals = report["totals"]
-    assert isinstance(totals, dict)
-    assert totals["rated_count"] == 4
-    assert totals["value_at_risk_cents"] == 31793
-
-    rows = churn_risk_rows(churn_risk_report(store, as_of=AS_OF))
-    assert rows[0]["customer_code"] == "FADING-1"
-    assert rows[0]["risk_score"] == 85.0
-    assert rows[-1]["band"] == "unrated"
-    with raises_code(ValidationError, "bad_report"):
-        churn_risk_rows({"customers": [{"customer_code": "X-1"}]})
-    with raises_code(ValidationError, "bad_report"):
-        churn_risk_rows({})
+    assert_risk_limit_rows(
+        store,
+        churn_risk_report,
+        churn_risk_rows,
+        AS_OF,
+        ["FADING-1", "FRICTION-1"],
+        "value_at_risk_cents",
+        31793,
+    )
 
 
 def test_single_customer_keeps_rank_and_refuses_unknown(store: Store) -> None:
     _seed(store)
-    single = customer_churn_risk(store, "FRICTION-1", as_of=AS_OF)
-    assert single["rank"] == 2
-    assert single["risk_score"] == 16.63
-    assert single["as_of"] == AS_OF
-    with raises_code(NotFoundError, "customer_not_found"):
-        customer_churn_risk(store, "NOPE-1", as_of=AS_OF)
-    with raises_code(ValidationError, "bad_time"):
-        customer_churn_risk(store, "FUTURE-1", as_of=AS_OF)
+    assert_risk_single(store, customer_churn_risk, AS_OF, "FRICTION-1", 16.63)
 
 
 def test_offset_text_and_read_only(store: Store) -> None:
     _seed(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = churn_risk_report(store, as_of="2026-07-01T11:00:00+02:00")
-    assert report["as_of"] == AS_OF
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    assert_risk_offset_read_only(store, churn_risk_report, AS_OF)
 
 
 def test_empty_store(store: Store) -> None:
-    report = churn_risk_report(store, as_of=AS_OF)
-    totals = report["totals"]
-    assert isinstance(totals, dict)
-    assert totals["customer_count"] == 0
-    assert totals["average_score"] is None
-    assert totals["median_score"] is None
-    assert totals["value_at_risk_cents"] == 0
-    assert report["customers"] == []
-    assert report["watchlist"] == []
+    assert_risk_empty(store, churn_risk_report, AS_OF, "value_at_risk_cents", watchlist=True)
 
 
 def test_validation_matrix(store: Store) -> None:

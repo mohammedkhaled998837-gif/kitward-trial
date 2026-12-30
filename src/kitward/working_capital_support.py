@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from fractions import Fraction
 
-from kitward.trend_support import as_of_moment as moment  # noqa: F401  (re-exported)
+from kitward.timeparse import Instant as Instant
+from kitward.trend_support import as_of_moment as moment
 from kitward.trend_support import two_decimals as two_decimals
 
-Instant = datetime | str
+__all__ = ["Instant", "band", "moment", "ratio", "two_decimals"]
 
 
 def ratio(part: int, total: int) -> float | None:

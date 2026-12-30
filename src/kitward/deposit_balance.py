@@ -89,8 +89,7 @@ def _releasable_cents(store: Store, rental: dict[str, Any], held: int) -> int:
     returned = {
         int(row["asset_id"])
         for row in store.fetch_all(
-            "SELECT asset_id FROM rental_line_returns WHERE rental_id = ?",
-            (int(rental["id"]),),
+            "SELECT asset_id FROM rental_line_returns WHERE rental_id = ?", (int(rental["id"]),)
         )
     }
     weights = _weights(lines)

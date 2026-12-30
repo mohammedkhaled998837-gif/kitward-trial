@@ -61,23 +61,18 @@ from kitward.customer_segments_support import SECONDS_PER_DAY as _SECONDS_PER_DA
 from kitward.customer_segments_support import SEGMENTS as _SEGMENTS
 from kitward.customer_segments_support import Instant
 from kitward.customer_segments_support import checked_limit as _checked_limit
+from kitward.customer_segments_support import customer_entry as _customer_entry
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
 from kitward.customer_segments_support import evaluation_instant as _evaluation_instant
 from kitward.customer_segments_support import percent as _percent
 from kitward.customer_segments_support import scores as _scores
 from kitward.customer_segments_support import segment as _segment
-from kitward.errors import NotFoundError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import rounded as _two_decimals
 from kitward.validation import require_code
 
-__all__ = [
-    "Instant",
-    "customer_segment",
-    "segment_report",
-    "segment_rows",
-]
+__all__ = ["Instant", "customer_segment", "segment_report", "segment_rows"]
 
 
 def _history(store: Store, as_of_text: str) -> list[dict[str, Any]]:
@@ -223,10 +218,7 @@ def _segment_summary(rows: list[dict[str, Any]], rated_monetary: int) -> list[di
 
 
 def segment_report(
-    store: Store,
-    *,
-    as_of: Instant | None = None,
-    limit: int | None = None,
+    store: Store, *, as_of: Instant | None = None, limit: int | None = None
 ) -> dict[str, Any]:
     """Read-only RFM segments for every customer at ``as_of``.
 
@@ -266,10 +258,7 @@ def segment_report(
 
 
 def customer_segment(
-    store: Store,
-    customer_code: str,
-    *,
-    as_of: Instant | None = None,
+    store: Store, customer_code: str, *, as_of: Instant | None = None
 ) -> dict[str, Any]:
     """One customer's RFM segment, keeping its fleet rank.
 
@@ -278,10 +267,7 @@ def customer_segment(
     """
     code = require_code(customer_code, field="customer code")
     report = segment_report(store, as_of=as_of)
-    for row in report["customers"]:
-        if row["customer_code"] == code:
-            return {"as_of": report["as_of"], **row}
-    raise NotFoundError(f"customer {code!r} does not exist", code="customer_not_found")
+    return _customer_entry(report, code, "as_of")
 
 
 segment_rows = _customer_rows_fn(

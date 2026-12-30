@@ -2,41 +2,32 @@
 
 from __future__ import annotations
 
+from conftest import TREND_JUL_END_TEXT as END
+from conftest import TREND_START_TEXT as START
 from conftest import (
+    assert_count_values,
+    assert_empty_trend,
+    assert_fields,
+    assert_partial_offset_totals,
+    assert_rows_sum,
+    assert_trend_rows_refuse_foreign,
     assert_trend_validation,
-    audit_count,
     by_code,
+    entry_codes,
     hire_returned_at,
-    insert_asset,
-    insert_category,
     insert_charge,
-    insert_customer,
-    insert_depot,
     insert_still_out_hire,
-    raises_code,
+    read_only,
     seed_monthly_late_hires,
+    seed_trend_registry,
+    trend_world,
 )
-from kitward.errors import NotFoundError, ValidationError
 from kitward.kit_late_trend import kit_late_trend, kit_late_trend_report, kit_late_trend_rows
 from kitward.store import Store
+from trend_seeders import assert_trend_unknown
 
-START = "2026-01-01T00:00:00Z"
-END = "2026-07-01T00:00:00Z"
 A_LATE = (0, 0, 1, 1, 2, 2)
 SAW_LATE = (2, 2, 1, 1, 0, 0)
-
-
-def insert_kit(store: Store, code: str, asset_ids: list[int]) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO kits(code, name, created_at) VALUES (?, ?, ?)",
-        (code, f"Kit {code}", START),
-    )
-    kit_id = int(cursor.lastrowid or 0)
-    for asset_id in asset_ids:
-        store.connection.execute(
-            "INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit_id, asset_id)
-        )
-    return kit_id
 
 
 def seed_world(store: Store) -> None:
@@ -48,16 +39,15 @@ def seed_world(store: Store) -> None:
     both through the drill, so it sees four returns and two late
     every month and is never whole.
     """
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
-    drill = insert_asset(store, "DRILL-1", north, power)
-    saw = insert_asset(store, "SAW-1", south, power)
-    insert_kit(store, "KIT-A", [gen, drill])
-    insert_kit(store, "KIT-B", [saw, drill])
-    insert_kit(store, "KIT-EMPTY", [])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH", "SOUTH"),
+        ("POWER",),
+        ("CUST-1",),
+        (("GEN-1", "NORTH", "POWER"), ("DRILL-1", "NORTH", "POWER"), ("SAW-1", "SOUTH", "POWER")),
+        (("KIT-A", ("GEN-1", "DRILL-1")), ("KIT-B", ("SAW-1", "DRILL-1")), ("KIT-EMPTY", ())),
+    )
+    customer, gen, drill, saw = ids["CUST-1"], ids["GEN-1"], ids["DRILL-1"], ids["SAW-1"]
     seed_monthly_late_hires(
         store,
         customer,
@@ -71,23 +61,17 @@ def seed_world(store: Store) -> None:
     insert_still_out_hire(store, customer, [gen, drill])
 
 
-def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
-    seed_world(store)
-    before = audit_count(store)
-    report = kit_late_trend_report(store, START, END)
-    assert audit_count(store) == before
+world = trend_world(seed_world)
+
+
+def test_worsening_kit_and_shared_component_exact(world: Store) -> None:
+    with read_only(world):
+        report = kit_late_trend_report(world, START, END)
     assert report["grace_seconds"] == 7200
     entries = by_code(report["kits"], "kit_code")
     kit_a, kit_b, empty = entries["KIT-A"], entries["KIT-B"], entries["KIT-EMPTY"]
 
-    assert [m["late_rate_percent"] for m in kit_a["months"]] == [
-        0.0,
-        0.0,
-        50.0,
-        50.0,
-        100.0,
-        100.0,
-    ]
+    assert [m["late_rate_percent"] for m in kit_a["months"]] == [0.0, 0.0, 50.0, 50.0, 100.0, 100.0]
     assert kit_a["returns"] == 12 and kit_a["late"] == 6 and kit_a["on_time"] == 6
     assert kit_a["whole_returns"] == 12 and kit_a["partial_returns"] == 0
     assert kit_a["whole_late"] == 6 and kit_a["partial_late"] == 0
@@ -108,12 +92,9 @@ def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
     assert kit_a["variance_cents"] == -60000
     assert kit_a["still_out_overdue"] == 1 and kit_a["still_out_whole"] == 1
     assert kit_a["still_out_billable"] == 1 and kit_a["still_out_max_days"] == 11
-    assert kit_a["reasons"] == [
-        "rate_worsening",
-        "high_late_rate",
-        "fees_waived",
-        "still_out_overdue",
-    ]
+    assert_fields(
+        kit_a, reasons=["rate_worsening", "high_late_rate", "fees_waived", "still_out_overdue"]
+    )
 
     # B sees both hire streams through the drill: flat half late.
     assert kit_b["returns"] == 24 and kit_b["late"] == 12
@@ -126,12 +107,7 @@ def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
     assert kit_b["variance_cents"] == -30000
     assert kit_b["share_of_late_percent"] == 66.67 and kit_b["rank"] == 1
     assert kit_b["still_out_overdue"] == 1 and kit_b["still_out_whole"] == 0
-    assert kit_b["reasons"] == [
-        "high_late_rate",
-        "fees_waived",
-        "never_whole",
-        "still_out_overdue",
-    ]
+    assert kit_b["reasons"] == ["high_late_rate", "fees_waived", "never_whole", "still_out_overdue"]
     assert kit_a["rank"] == 2 and kit_a["share_of_late_percent"] == 33.33
 
     assert empty["direction"] == "no_returns"
@@ -151,50 +127,53 @@ def test_worsening_kit_and_shared_component_exact(store: Store) -> None:
     assert totals["fleet_slope_points_per_month"] == 7.62
     assert totals["fastest_worsening_kit"] == "KIT-A"
     assert totals["highest_rate_kit"] == "KIT-B"
-    assert totals["direction_counts"]["strong_worsening"] == 1
-    assert totals["direction_counts"]["stable"] == 1
-    assert totals["direction_counts"]["no_returns"] == 1
+    assert_count_values(totals, "direction_counts", strong_worsening=1, stable=1, no_returns=1)
     assert [m["returns"] for m in report["months"]] == [6] * 6
     assert [m["distinct_returns"] for m in report["months"]] == [4] * 6
     assert [m["late"] for m in report["months"]] == [2, 2, 3, 3, 4, 4]
     assert all(m["complete"] for m in report["months"])
 
 
-def test_filter_limit_single_and_rows(store: Store) -> None:
-    seed_world(store)
-    only = kit_late_trend_report(store, START, END, kit_code="KIT-A")
-    assert [e["kit_code"] for e in only["kits"]] == ["KIT-A"]
+def test_filter_limit_single_and_rows(world: Store) -> None:
+    only = kit_late_trend_report(world, START, END, kit_code="KIT-A")
+    assert entry_codes(only, "kits", "kit_code") == ["KIT-A"]
     assert only["kits"][0]["rank"] == 2
     assert only["totals"]["returns"] == 36 and only["totals"]["late"] == 18
-    limited = kit_late_trend_report(store, START, END, limit=1)
-    assert [e["kit_code"] for e in limited["kits"]] == ["KIT-B"]
+    limited = kit_late_trend_report(world, START, END, limit=1)
+    assert entry_codes(limited, "kits", "kit_code") == ["KIT-B"]
     assert limited["totals"]["late"] == 18
 
-    single = kit_late_trend(store, "KIT-A", START, END)
+    single = kit_late_trend(world, "KIT-A", START, END)
     assert single["rank"] == 2 and single["fleet_late"] == 18
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_late_trend(store, "NOPE", START, END)
-    with raises_code(NotFoundError, "kit_not_found"):
-        kit_late_trend_report(store, START, END, kit_code="NOPE")
+    assert_trend_unknown(
+        world,
+        START,
+        END,
+        "NOPE",
+        single=kit_late_trend,
+        entity="kit",
+        report=kit_late_trend_report,
+        filters=("kit",),
+    )
 
-    rows = kit_late_trend_rows(kit_late_trend_report(store, START, END))
+    rows = kit_late_trend_rows(kit_late_trend_report(world, START, END))
     assert len(rows) == 18
-    assert sum(int(row["late"]) for row in rows) == 18
-    assert sum(int(row["charged_cents"]) for row in rows) == 390000
+    assert_rows_sum(rows, "late", 18)
+    assert_rows_sum(rows, "charged_cents", 390000)
     assert rows[0]["kit_code"] == "KIT-B" and rows[0]["label"] == "2026-01"
-    with raises_code(ValidationError, "bad_report"):
-        kit_late_trend_rows({"kits": [{"kit_code": "X"}]})
-    with raises_code(ValidationError, "bad_report"):
-        kit_late_trend_rows({})
+    assert_trend_rows_refuse_foreign(kit_late_trend_rows, "kits", "kit_code", "X")
 
 
 def test_odd_cent_split_grace_early_and_retired_component(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    first = insert_asset(store, "AAA-1", depot, category)
-    second = insert_asset(store, "BBB-1", depot, category, status="retired")
-    insert_kit(store, "KIT-X", [first, second])
+    ids = seed_trend_registry(
+        store,
+        ("NORTH",),
+        ("POWER",),
+        ("CUST-1",),
+        (("AAA-1", "NORTH", "POWER"), ("BBB-1", "NORTH", "POWER", "retired")),
+        (("KIT-X", ("AAA-1", "BBB-1")),),
+    )
+    customer, first, second = ids["CUST-1"], ids["AAA-1"], ids["BBB-1"]
     # Whole hire due 10 Feb, back 11 Feb 03:00: 27 hours over, two billable days.
     hire_returned_at(
         store,
@@ -246,28 +225,33 @@ def test_odd_cent_split_grace_early_and_retired_component(store: Store) -> None:
     assert report["months"][0]["late_rate_percent"] is None
 
 
-def test_partial_months_and_offset_equivalence(store: Store) -> None:
-    seed_world(store)
-    report = kit_late_trend_report(store, "2026-01-15T00:00:00Z", "2026-03-15T00:00:00Z")
-    assert [m["label"] for m in report["months"]] == ["2026-01", "2026-02", "2026-03"]
-    assert [m["complete"] for m in report["months"]] == [False, True, False]
+def test_partial_months_and_offset_equivalence(world: Store) -> None:
     # February and early-March returns, kit-attributed: A 4 returns
     # 1 late, B 8 returns 4 late; distinct rentals 8, late 4.
-    assert report["totals"]["returns"] == 12 and report["totals"]["late"] == 5
-    assert report["totals"]["distinct_returns"] == 8
-    assert report["totals"]["distinct_late"] == 4
-    offset = kit_late_trend_report(store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00")
-    plain = kit_late_trend_report(store, START, END)
-    assert offset["totals"] == plain["totals"]
+    assert_partial_offset_totals(
+        kit_late_trend_report,
+        world,
+        START,
+        END,
+        returns=12,
+        late=5,
+        distinct_returns=8,
+        distinct_late=4,
+    )
 
 
 def test_empty_store(store: Store) -> None:
-    report = kit_late_trend_report(store, START, END)
-    assert report["kits"] == []
-    assert report["totals"]["returns"] == 0
-    assert report["totals"]["late_rate_percent"] is None
-    assert report["totals"]["fastest_worsening_kit"] is None
-    assert report["totals"]["highest_rate_kit"] is None
+    assert_empty_trend(
+        kit_late_trend_report,
+        store,
+        START,
+        END,
+        "kits",
+        returns=0,
+        late_rate_percent=None,
+        fastest_worsening_kit=None,
+        highest_rate_kit=None,
+    )
 
 
 def test_validation(store: Store) -> None:

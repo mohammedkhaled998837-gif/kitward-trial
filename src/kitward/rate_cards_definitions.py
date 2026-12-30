@@ -61,8 +61,7 @@ def unknown_names(raw: Mapping[Any, Any], known: Any) -> list[str]:
     order by the rendered name and render non-text keys as reprs.
     """
     unknown = sorted(
-        set(raw) - set(known),
-        key=lambda key: key if isinstance(key, str) else repr(key),
+        set(raw) - set(known), key=lambda key: key if isinstance(key, str) else repr(key)
     )
     return [key if isinstance(key, str) else repr(key) for key in unknown]
 
@@ -117,8 +116,7 @@ def scope_rules(scope: str, raw: Any) -> dict[str, Rule]:
         code = require_code(raw_code, field=f"{scope}_code")
         if code in rules:
             raise ValidationError(
-                f"rate card defines {scope} {code!r} more than once",
-                code="bad_rate_card",
+                f"rate card defines {scope} {code!r} more than once", code="bad_rate_card"
             )
         rules[code] = rule(scope, code, raw_rule)
     return rules
@@ -134,8 +132,7 @@ def validated(rate_card: Mapping[str, Any]) -> Card:
     unknown = unknown_names(rate_card, SCOPES)
     if unknown:
         raise ValidationError(
-            f"rate card has unknown scopes: {', '.join(unknown)}",
-            code="unknown_field",
+            f"rate card has unknown scopes: {', '.join(unknown)}", code="unknown_field"
         )
     return Card(
         customers=scope_rules("customer", rate_card.get("customers")),

@@ -2,61 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+from datetime import datetime
 
-import pytest
-
-from conftest import insert_category, insert_depot
+from conftest import asset_entry as entry
+from conftest import audit_count, make_asset, raises_code, unchanged
+from conftest import maintenance_order_row as make_order
 from kitward import asset_replacement
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 
-UTC = timezone.utc
 AS_OF = "2026-01-01T00:00:00Z"
-
-
-def make_asset(
-    store: Store,
-    code: str,
-    *,
-    replacement_cents: int,
-    created_at: str,
-    depot_code: str = "NORTH",
-    category_code: str = "POWER",
-    status: str = "available",
-) -> int:
-    depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,))
-    depot_id = int(depot["id"]) if depot else insert_depot(store, depot_code)
-    category = store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_code,))
-    category_id = int(category["id"]) if category else insert_category(store, category_code)
-    cursor = store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?)",
-        (code, f"Asset {code}", category_id, depot_id, replacement_cents, status, created_at),
-    )
-    return int(cursor.lastrowid)
-
-
-def make_order(
-    store: Store,
-    asset_id: int,
-    starts_at: str,
-    ends_at: str,
-    *,
-    status: str = "done",
-    cost_cents: int = 0,
-) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, 'repair', ?, ?, ?, ?, ?)",
-        (asset_id, starts_at, ends_at, status, cost_cents, starts_at),
-    )
-
-
-def entry(report: dict[str, Any], code: str) -> dict[str, Any]:
-    return next(asset for asset in report["assets"] if asset["asset_code"] == code)
 
 
 def seed_fleet(store: Store) -> None:
@@ -227,11 +182,9 @@ def test_future_orders_and_downtime_clipping(store: Store) -> None:
 
 def test_rows_and_read_only(store: Store) -> None:
     seed_fleet(store)
-    before = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    report = asset_replacement.replacement_report(store, as_of=AS_OF, life_years=1)
-    rows = asset_replacement.replacement_rows(report)
-    after = store.fetch_one("SELECT COUNT(*) AS n FROM audit_log")
-    assert before == after
+    with unchanged(store, audit_count):
+        report = asset_replacement.replacement_report(store, as_of=AS_OF, life_years=1)
+        rows = asset_replacement.replacement_rows(report)
     assert rows[1] == {
         "asset_code": "OLD-1",
         "depot_code": "NORTH",
@@ -247,19 +200,16 @@ def test_rows_and_read_only(store: Store) -> None:
         "candidate": True,
         "replacement_cents": 100000,
     }
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_report"):
         asset_replacement.replacement_rows({"assets": "nope"})
-    assert caught.value.code == "bad_report"
 
 
 def test_refusals(store: Store) -> None:
     seed_fleet(store)
-    with pytest.raises(NotFoundError) as caught:
+    with raises_code(NotFoundError, "asset_not_found"):
         asset_replacement.asset_replacement(store, "NOPE-1", as_of=AS_OF)
-    assert caught.value.code == "asset_not_found"
-    with pytest.raises(ValidationError) as caught:
+    with raises_code(ValidationError, "bad_time"):
         asset_replacement.asset_replacement(store, "FUTURE-1", as_of=AS_OF)
-    assert caught.value.code == "bad_time"
     for kwargs, code in [
         ({"life_years": 0}, "bad_int"),
         ({"life_years": 51}, "bad_int"),
@@ -268,9 +218,8 @@ def test_refusals(store: Store) -> None:
         ({"as_of": "2026-01-01T00:00:00.5Z"}, "bad_time"),
         ({"as_of": datetime(2026, 1, 1)}, "bad_time"),
     ]:
-        with pytest.raises(ValidationError) as caught:
+        with raises_code(ValidationError, code):
             asset_replacement.replacement_report(store, **kwargs)  # type: ignore[arg-type]
-        assert caught.value.code == code
 
 
 def test_empty_store_and_offset_equivalence(store: Store) -> None:

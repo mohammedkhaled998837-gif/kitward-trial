@@ -43,10 +43,7 @@ RANK = {kind: rank for rank, kind in enumerate(EVENT_KINDS)}
 # Audit actions that are the only record of their event, mapped to the
 # timeline kind they become. Marker actions are handled separately
 # because their detail is structured JSON.
-AUDIT_KINDS = {
-    "asset.status": "status_change",
-    "asset.meter": "meter_update",
-}
+AUDIT_KINDS = {"asset.status": "status_change", "asset.meter": "meter_update"}
 
 # Marker action -> (timeline kind, detail field holding the business
 # instant, or None to sit at the recorded instant).
@@ -87,11 +84,7 @@ TITLES = {
 
 
 def event(
-    at: str,
-    kind: str,
-    source: str,
-    source_id: int,
-    detail: dict[str, Any],
+    at: str, kind: str, source: str, source_id: int, detail: dict[str, Any]
 ) -> dict[str, Any]:
     return {
         "at": at,

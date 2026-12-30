@@ -164,8 +164,7 @@ def test_near_duplicate_function_detection(tmp_path: Path) -> None:
 
 
 def test_ceiling_exit_codes_and_json_output(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write(tmp_path / "a.py", "value = 1\nunique_a = 2\n")
     write(tmp_path / "b.py", "value = 1\nunique_b = 3\n")

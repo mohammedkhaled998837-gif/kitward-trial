@@ -20,18 +20,18 @@ from kitward.scoped_trend_support import (
     segment_bounds,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortMoments as _CohortMoments
 
 PREFIXES = ("distinct", "unkitted")
 
 
 def aggregates(
     store: Store,
-    start: datetime,
-    end: datetime,
-    segments: list[dict[str, Any]],
+    cohort: _CohortMoments,
     kits_of_code: dict[str, list[int]],
 ) -> dict[str, Any]:
     """Per-kit monthly cover/premium, plus distinct/unkitted totals."""
+    start, end, segments = cohort
     bounds, by_month = segment_bounds(segments)
     monthly: dict[tuple[int, str], dict[str, Any]] = {}
     beside = {

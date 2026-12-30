@@ -40,27 +40,28 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import timedelta
-from fractions import Fraction
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.asset_report_support import single_asset_entry
 from kitward.maintenance_effectiveness_cohort import load as _load
 from kitward.maintenance_effectiveness_scoring import (
     BANDS,
     MAX_LIMIT,
     MAX_REPEAT_DAYS,
-    MAX_WINDOW_DAYS,
     Instant,
+    rollup_by,
 )
 from kitward.maintenance_effectiveness_scoring import absorb as _absorb
 from kitward.maintenance_effectiveness_scoring import blank as _blank
 from kitward.maintenance_effectiveness_scoring import checked as _checked
+from kitward.maintenance_effectiveness_scoring import checked_filters as _checked_filters
+from kitward.maintenance_effectiveness_scoring import checked_window as _checked_window
 from kitward.maintenance_effectiveness_scoring import finish as _finish
-from kitward.maintenance_effectiveness_scoring import instant as _instant
 from kitward.maintenance_effectiveness_scoring import merged_seconds as _merged_seconds
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
-from kitward.validation import require_code
+from kitward.timeparse import format_instant
+from kitward.trend_support import none_last_key
+from kitward.trend_support import report_rows as _report_rows
 
 __all__ = [
     "BANDS",
@@ -71,8 +72,7 @@ __all__ = [
 ]
 
 
-def maintenance_effectiveness_report(
-    store: Store, starts_at: Instant, ends_at: Instant, *,
+def maintenance_effectiveness_report(store: Store, starts_at: Instant, ends_at: Instant, *,
     repeat_window_days: int = 30, depot_code: str | None = None,
     category_code: str | None = None, limit: int | None = None,
 ) -> dict[str, Any]:  # fmt: skip
@@ -82,25 +82,13 @@ def maintenance_effectiveness_report(
     kinds and months cover every selected asset. Unknown filters
     refuse with a typed not-found.
     """
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
-    if end - start > timedelta(days=MAX_WINDOW_DAYS):
-        raise ValidationError(f"window must span at most {MAX_WINDOW_DAYS} days", code="bad_window")
+    start, end = _checked_window(starts_at, ends_at)
     repeat_days = _checked(
         repeat_window_days, field="repeat_window_days", low=1, high=MAX_REPEAT_DAYS
     )
     assert repeat_days is not None
     limit = _checked(limit, field="limit", low=1, high=MAX_LIMIT)
-    depot_filter = category_filter = None
-    if depot_code is not None:
-        depot_filter = require_code(depot_code, field="depot_code")
-        if store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_filter,)) is None:
-            raise NotFoundError(f"no depot with code {depot_filter!r}", code="depot_not_found")
-    if category_code is not None:
-        category_filter = require_code(category_code, field="category_code")
-        if store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_filter,)) is None:
-            raise NotFoundError(f"no category {category_filter!r}", code="category_not_found")
+    depot_filter, category_filter = _checked_filters(store, depot_code, category_code)
     start_text, end_text = format_instant(start), format_instant(end)
     repeat = timedelta(days=repeat_days)
 
@@ -115,17 +103,19 @@ def maintenance_effectiveness_report(
     for asset_id, bucket in figures.items():
         asset = asset_rows[asset_id]
         bucket["clipped_downtime_seconds"] = _merged_seconds(bucket["clipped_intervals"])
-        entries.append({
-            "asset_code": asset["code"], "name": asset["name"],
-            "depot_code": asset["depot_code"], "category_code": asset["category_code"],
-            "status": asset["status"], **_finish(bucket),
-        })  # fmt: skip
+        entries.append(
+            {
+                "asset_code": asset["code"],
+                "name": asset["name"],
+                "depot_code": asset["depot_code"],
+                "category_code": asset["category_code"],
+                "status": asset["status"],
+                **_finish(bucket),
+            }
+        )
 
     def sort_key(entry: dict[str, Any]) -> tuple[Any, ...]:
-        score = entry["_score"]
-        if score is None:
-            return (1, Fraction(0), entry["asset_code"])
-        return (0, score, entry["asset_code"])
+        return none_last_key(entry["_score"], entry["asset_code"])
 
     entries.sort(key=sort_key)
     for rank, entry in enumerate(entries, start=1):
@@ -133,18 +123,9 @@ def maintenance_effectiveness_report(
         del entry["_score"]
 
     def rollup(key: str) -> list[dict[str, Any]]:
-        groups: dict[str, dict[str, Any]] = {}
-        counts: dict[str, int] = {}
-        for asset_id, bucket in figures.items():
-            name = str(asset_rows[asset_id][key])
-            _absorb(groups.setdefault(name, _blank()), bucket)
-            counts[name] = counts.get(name, 0) + 1
-        result = []
-        for name in sorted(groups):
-            finished = _finish(groups[name])
-            del finished["_score"]
-            result.append({key: name, "asset_count": counts[name], **finished})
-        return result
+        return rollup_by(
+            figures, asset_rows, key, blank=_blank, absorb=_absorb, finish=_finish, drop="_score"
+        )
 
     totals_bucket = _blank()
     for bucket in figures.values():
@@ -167,55 +148,67 @@ def maintenance_effectiveness_report(
         by_month.append({"month": key, **finished})
 
     return {
-        "starts_at": start_text, "ends_at": end_text,
+        "starts_at": start_text,
+        "ends_at": end_text,
         "window_seconds": int((end - start).total_seconds()),
         "repeat_window_days": repeat_days,
-        "depot_code": depot_filter, "category_code": category_filter,
+        "depot_code": depot_filter,
+        "category_code": category_filter,
         "assets": entries[:limit] if limit is not None else entries,
-        "asset_count": len(entries), "truncated": limit is not None and len(entries) > limit,
+        "asset_count": len(entries),
+        "truncated": limit is not None and len(entries) > limit,
         "by_band": {band: sum(1 for e in entries if e["band"] == band) for band in BANDS},
-        "by_depot": rollup("depot_code"), "by_category": rollup("category_code"),
-        "by_kind": by_kind, "by_month": by_month, "totals": totals,
+        "by_depot": rollup("depot_code"),
+        "by_category": rollup("category_code"),
+        "by_kind": by_kind,
+        "by_month": by_month,
+        "totals": totals,
         "excluded_not_in_service": excluded,
-    }  # fmt: skip
+    }
 
 
 def asset_maintenance_effectiveness(
-    store: Store, asset_code: str, starts_at: Instant, ends_at: Instant,
-    *, repeat_window_days: int = 30,
-) -> dict[str, Any]:  # fmt: skip
+    store: Store,
+    asset_code: str,
+    starts_at: Instant,
+    ends_at: Instant,
+    *,
+    repeat_window_days: int = 30,
+) -> dict[str, Any]:
     """One asset's effectiveness entry, keeping its fleet-wide rank."""
-    code = require_code(asset_code, field="asset_code")
-    report = maintenance_effectiveness_report(
-        store, starts_at, ends_at, repeat_window_days=repeat_window_days
-    )
-    for entry in report["assets"]:
-        if entry["asset_code"] == code:
-            return {
-                "starts_at": report["starts_at"],
-                "ends_at": report["ends_at"],
-                "repeat_window_days": report["repeat_window_days"],
-                **entry,
-            }
-    exists = store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,))
-    if exists is None:
-        raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
-    raise ValidationError(
-        f"asset {code!r} was not in service before {report['ends_at']}", code="bad_time"
+    return single_asset_entry(
+        store,
+        asset_code,
+        lambda code: maintenance_effectiveness_report(
+            store, starts_at, ends_at, repeat_window_days=repeat_window_days
+        ),
+        ("starts_at", "ends_at", "repeat_window_days"),
+        missing_template="asset {code} was not in service before {ends_at}",
     )
 
 
 def maintenance_effectiveness_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat per-asset rows for CSV/table rendering."""
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list) or any(
-        not isinstance(entry, Mapping) or "asset_code" not in entry for entry in assets
-    ):
-        raise ValidationError("report is not a maintenance effectiveness report", code="bad_report")
-    keys = (
-        "rank", "asset_code", "depot_code", "category_code", "status", "orders",
-        "preventive_orders", "corrective_orders", "planned_share_percent",
-        "first_time_fix_percent", "repeat_orders", "repeat_rate_percent",
-        "availability_percent", "effectiveness_score", "band",
-    )  # fmt: skip
-    return [{key: entry[key] for key in keys} for entry in assets]
+    return _report_rows(
+        report,
+        "assets",
+        "report is not a maintenance effectiveness report",
+        ("asset_code",),
+        (
+            "rank",
+            "asset_code",
+            "depot_code",
+            "category_code",
+            "status",
+            "orders",
+            "preventive_orders",
+            "corrective_orders",
+            "planned_share_percent",
+            "first_time_fix_percent",
+            "repeat_orders",
+            "repeat_rate_percent",
+            "availability_percent",
+            "effectiveness_score",
+            "band",
+        ),
+    )

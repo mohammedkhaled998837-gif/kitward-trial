@@ -204,11 +204,7 @@ def movements(data: dict[str, Any], initial: str) -> list[dict[str, Any]]:
             )
         if transfer["status"] in ("planned", "cancelled"):
             result.append(
-                {
-                    **base,
-                    "at": transfer["starts_at"],
-                    "kind": f"transfer_{transfer['status']}",
-                }
+                {**base, "at": transfer["starts_at"], "kind": f"transfer_{transfer['status']}"}
             )
     result.sort(
         key=lambda m: (

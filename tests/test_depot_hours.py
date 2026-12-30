@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from conftest import raises_code, seed_fleet
+from conftest import UTC, assert_validation_refusals, raises_code, seeded_fleet_store
 from kitward import depot_hours
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
-
-UTC = timezone.utc
 
 # NORTH: Mon-Thu 08:00-17:00, Fri split around lunch, Sat morning,
 # Sun closed, Christmas Day closed, Christmas Eve morning only.
@@ -27,10 +25,7 @@ HOURS: dict[str, Any] = {
             "saturday": [["09:00", "13:00"]],
             "sunday": [],
         },
-        "exceptions": {
-            "2026-12-25": [],
-            "2026-12-24": [["08:00", "12:00"]],
-        },
+        "exceptions": {"2026-12-25": [], "2026-12-24": [["08:00", "12:00"]]},
     }
 }
 
@@ -40,10 +35,7 @@ def at(day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
     return datetime(2026, 2, day, hour, minute, second, tzinfo=UTC)
 
 
-@pytest.fixture()
-def yard(store: Store) -> Store:
-    seed_fleet(store)
-    return store
+yard = seeded_fleet_store
 
 
 def test_validate_normalises_and_counts_minutes() -> None:
@@ -156,12 +148,19 @@ def test_offset_instant_and_fractional_refusal(yard: Store) -> None:
     result = depot_hours.check_open(yard, HOURS, "NORTH", "2026-02-02T10:00:00+02:00")
     assert result["open"] is True
     assert result["at"] == "2026-02-02T08:00:00Z"
-    with raises_code(ValidationError, "bad_time"):
-        depot_hours.check_open(yard, HOURS, "NORTH", "2026-02-02T08:00:00.500Z")
-    with raises_code(ValidationError, "bad_time"):
-        depot_hours.check_open(yard, HOURS, "NORTH", at(2, 8) + timedelta(microseconds=1))
-    with raises_code(ValidationError, "bad_time"):
-        depot_hours.check_open(yard, HOURS, "NORTH", datetime(2026, 2, 2, 8))
+    assert_validation_refusals(
+        (
+            "bad_time",
+            lambda: depot_hours.check_open(yard, HOURS, "NORTH", "2026-02-02T08:00:00.500Z"),
+        ),
+        (
+            "bad_time",
+            lambda: depot_hours.check_open(
+                yard, HOURS, "NORTH", at(2, 8) + timedelta(microseconds=1)
+            ),
+        ),
+        ("bad_time", lambda: depot_hours.check_open(yard, HOURS, "NORTH", datetime(2026, 2, 2, 8))),
+    )
 
 
 def test_unknown_unconfigured_and_inactive(yard: Store) -> None:

@@ -17,6 +17,7 @@ from kitward.scoped_trend_support import exact_change_percent as change_percent
 from kitward.scoped_trend_support import exact_rounded as rounded
 from kitward.scoped_trend_support import exact_slope as slope
 from kitward.scoped_trend_support import series_direction_fn, series_reason_flags
+from kitward.trend_support import DEMAND_DIRECTIONS as DIRECTIONS
 from kitward.trend_support import percent as percent
 
 __all__ = [
@@ -30,16 +31,6 @@ __all__ = [
     "streaks",
     "trend",
 ]
-
-DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_demand",
-)
 
 
 direction = series_direction_fn("no_demand")

@@ -24,18 +24,18 @@ from kitward.scoped_trend_support import (
     split_parts,
 )
 from kitward.store import Store
+from kitward.trend_support import CohortWindow as _CohortWindow
 
 blank_month = scoped_blank_month_fn(_SUM_KEYS, ("rental_count", "customer_count", "asset_count"))
 
 
 def aggregates(
     store: Store,
-    start_text: str,
-    end_text: str,
-    segments: list[dict[str, Any]],
+    cohort: _CohortWindow,
     category: str | None,
     tax_percent: int,
 ) -> dict[str, Any]:
+    start_text, end_text, segments = cohort
     blank = segments_by_month(segments)
     lines_by_reservation: dict[int, list[tuple[int, int, str]]] = charge_reservation_lines(
         store, start_text, end_text, ("asset_id", "depot_id", "category_code")

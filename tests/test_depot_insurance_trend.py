@@ -9,10 +9,12 @@ import pytest
 
 from conftest import (
     assert_broken_tz_refused,
+    assert_direction_counts,
     assert_fields,
     assert_insurance_fleet_totals,
     assert_kit_trend_partial_offset,
     assert_kit_trend_rows,
+    assert_month_fields,
     assert_trend_validation,
     audit_count,
     by_code,
@@ -28,6 +30,7 @@ from kitward.depot_insurance_trend import (
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
+from trend_seeders import assert_trend_limited, assert_trend_unknown
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 END = datetime(2026, 5, 1, tzinfo=timezone.utc)
@@ -51,36 +54,19 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert_fields(north, covered_asset_count=3, covered_at_window_end_count=2)  # GEN-1, GEN-2
     assert month_field(north["months"], "premium_cents") == [10000, 27000, 37000, 40000]
     assert month_field(north["months"], "policy_count") == [1, 2, 2, 1]
-    assert month_field(north["months"], "covered_seconds") == [
-        62 * DAY,
-        70 * DAY,
-        48 * DAY,
-        60 * DAY,
-    ]
+    assert_month_fields(north["months"], covered_seconds=[62 * DAY, 70 * DAY, 48 * DAY, 60 * DAY])
     # Gap is three assets' time less cover, month by month.
-    assert month_field(north["months"], "gap_seconds") == [
-        31 * DAY,
-        14 * DAY,
-        45 * DAY,
-        30 * DAY,
-    ]
+    assert_month_fields(north["months"], gap_seconds=[31 * DAY, 14 * DAY, 45 * DAY, 30 * DAY])
     assert month_field(north["months"], "covered_asset_count") == [2, 3, 2, 2]
     assert month_field(north["months"], "expiring_count") == [1, 3, 1, 1]
-    assert month_field(north["months"], "cumulative_premium_cents") == [
-        10000,
-        37000,
-        74000,
-        114000,
-    ]
+    assert_month_fields(north["months"], cumulative_premium_cents=[10000, 37000, 74000, 114000])
     assert_fields(north, premium_cents=114000, excess_cents=30000, covered_days=240.0)
     assert_fields(north, gap_days=120.0, coverage_percent=66.67)
     assert_fields(north, share_of_scope_premium_percent=53.27, direction="growing")
     assert_fields(north, slope_cents_per_month=10000.0, momentum_cents=40000)
-    assert north["reasons"] == [
-        "premium_growing",
-        "coverage_gap_present",
-        "expiring_policies_present",
-    ]
+    assert_fields(
+        north, reasons=["premium_growing", "coverage_gap_present", "expiring_policies_present"]
+    )
 
     south = depots["SOUTH"]
     assert south["rank"] == 2
@@ -88,11 +74,9 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
     assert_fields(south, premium_cents=100000, covered_days=120.0, gap_days=120.0)  # EMPTY-1 bare
     assert_fields(south, coverage_percent=50.0, direction="declining")
     assert south["slope_cents_per_month"] == -10000.0
-    assert south["reasons"] == [
-        "premium_declining",
-        "coverage_gap_present",
-        "expiring_policies_present",
-    ]
+    assert_fields(
+        south, reasons=["premium_declining", "coverage_gap_present", "expiring_policies_present"]
+    )
 
     east = depots["EAST"]
     assert east["active"] is False
@@ -106,12 +90,7 @@ def test_exact_months_trend_and_ranking(world: Store) -> None:
 def test_fleet_totals_reconciliation_and_unreadable(world: Store) -> None:
     report = assert_insurance_fleet_totals(world, depot_insurance_trend_report, START, END)
     assert month_field(report["fleet_months"], "active_depot_count") == [2, 2, 2, 2]
-    assert report["totals"]["direction_counts"] == {
-        "growing": 1,
-        "stable": 0,
-        "declining": 1,
-        "insufficient_data": 1,
-    }
+    assert_direction_counts(report["totals"], growing=1, stable=0, declining=1, insufficient_data=1)
 
 
 def test_filters_limit_single_and_rows(world: Store) -> None:
@@ -129,10 +108,17 @@ def test_filters_limit_single_and_rows(world: Store) -> None:
     assert_fields(tool["totals"], window_premium_cents=214000, covered_seconds=120 * DAY)
     assert tool["totals"]["out_of_scope_covered_seconds"] == 240 * DAY
 
-    limited = depot_insurance_trend_report(world, START, END, limit=1)
-    assert month_field(limited["depots"], "depot_code") == ["NORTH"]
-    assert limited["truncated"] is True
-    assert limited["totals"]["premium_cents"] == 214000
+    assert_trend_limited(
+        depot_insurance_trend_report,
+        world,
+        START,
+        END,
+        "depots",
+        "depot_code",
+        ["NORTH"],
+        limit=1,
+        totals={"premium_cents": 214000},
+    )
 
     single = depot_insurance_trend(world, "SOUTH", START, END)
     assert_fields(single["depot"], rank=2, premium_cents=100000)
@@ -182,8 +168,12 @@ def test_current_register_partial_offset_empty_and_validation(world: Store, tmp_
     assert_trend_validation(
         depot_insurance_trend_report, world, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"
     )
-    with raises_code(NotFoundError, "depot_not_found"):
-        depot_insurance_trend_report(world, START, END, depot_code="NOPE")
-    with raises_code(NotFoundError, "category_not_found"):
-        depot_insurance_trend_report(world, START, END, category_code="NOPE")
+    assert_trend_unknown(
+        world,
+        START,
+        END,
+        "NOPE",
+        report=depot_insurance_trend_report,
+        filters=("depot", "category"),
+    )
     assert_broken_tz_refused(depot_insurance_trend_report, world, END)

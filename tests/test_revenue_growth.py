@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
-
 import pytest
 
-from conftest import audit_count, insert_customer, raises_code
+from conftest import (
+    assert_growth_validation,
+    audit_count,
+    bare_rental_row,
+    insert_customer,
+    instant_charge_row,
+    raises_code,
+)
 from kitward.errors import ValidationError
 from kitward.revenue_growth import revenue_growth_report, revenue_growth_rows
 from kitward.store import Store
@@ -15,49 +20,24 @@ START = "2026-03-01T00:00:00Z"
 END = "2026-03-29T00:00:00Z"
 
 
-def _rental(store: Store, customer_id: int, at: str) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-        (customer_id, at, "2027-01-01T09:00:00Z", at),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-        (reservation_id, at, at, at, at),
-    )
-    store.connection.commit()
-    return int(cursor.lastrowid or 0)
-
-
-def _charge(store: Store, rental_id: int, kind: str, cents: int, at: str) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, ?, ?, '', ?)",
-        (rental_id, kind, cents, at),
-    )
-    store.connection.commit()
-
-
 @pytest.fixture
 def world(store: Store) -> Store:
     acme = insert_customer(store, "ACME")
     beta = insert_customer(store, "BETA")
-    prior_one = _rental(store, acme, "2026-02-10T09:00:00Z")
-    prior_two = _rental(store, beta, "2026-02-12T09:00:00Z")
-    _charge(store, prior_one, "rental", 30000, "2026-02-10T09:00:00Z")
-    _charge(store, prior_one, "rental", -1000, "2026-02-11T09:00:00Z")
-    _charge(store, prior_two, "late", 2000, "2026-02-12T09:00:00Z")
-    current_one = _rental(store, acme, "2026-03-10T09:00:00Z")
-    current_two = _rental(store, beta, "2026-03-12T09:00:00Z")
-    current_three = _rental(store, acme, "2026-03-15T09:00:00Z")
-    _charge(store, current_one, "rental", 45000, "2026-03-10T09:00:00Z")
-    _charge(store, current_one, "rental", -2000, "2026-03-11T09:00:00Z")
-    _charge(store, current_two, "late", 3000, "2026-03-12T09:00:00Z")
-    _charge(store, current_two, "damage", 5000, "2026-03-12T10:00:00Z")
-    _charge(store, current_three, "delivery", 1000, "2026-03-15T09:00:00Z")
-    _charge(store, current_three, "rental", 99999, "2026-04-01T09:00:00Z")
+    prior_one = bare_rental_row(store, acme, "2026-02-10T09:00:00Z", commit=True)
+    prior_two = bare_rental_row(store, beta, "2026-02-12T09:00:00Z", commit=True)
+    instant_charge_row(store, prior_one, "rental", 30000, "2026-02-10T09:00:00Z", commit=True)
+    instant_charge_row(store, prior_one, "rental", -1000, "2026-02-11T09:00:00Z", commit=True)
+    instant_charge_row(store, prior_two, "late", 2000, "2026-02-12T09:00:00Z", commit=True)
+    current_one = bare_rental_row(store, acme, "2026-03-10T09:00:00Z", commit=True)
+    current_two = bare_rental_row(store, beta, "2026-03-12T09:00:00Z", commit=True)
+    current_three = bare_rental_row(store, acme, "2026-03-15T09:00:00Z", commit=True)
+    instant_charge_row(store, current_one, "rental", 45000, "2026-03-10T09:00:00Z", commit=True)
+    instant_charge_row(store, current_one, "rental", -2000, "2026-03-11T09:00:00Z", commit=True)
+    instant_charge_row(store, current_two, "late", 3000, "2026-03-12T09:00:00Z", commit=True)
+    instant_charge_row(store, current_two, "damage", 5000, "2026-03-12T10:00:00Z", commit=True)
+    instant_charge_row(store, current_three, "delivery", 1000, "2026-03-15T09:00:00Z", commit=True)
+    instant_charge_row(store, current_three, "rental", 99999, "2026-04-01T09:00:00Z", commit=True)
     return store
 
 
@@ -125,25 +105,7 @@ def test_rows_limit(world: Store) -> None:
 
 
 def test_validation(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        revenue_growth_report(world, END, START)
-    with raises_code(ValidationError, "bad_int"):
-        revenue_growth_report(world, START, END, limit=10**5000)
-    with raises_code(ValidationError, "bad_int"):
-        revenue_growth_report(world, START, END, limit=True)
-    with raises_code(ValidationError, "bad_time"):
-        revenue_growth_report(world, "2026-03-01T00:00:00.500Z", END)
-
-    class OffsetLess(tzinfo):
-        def utcoffset(self, dt: object) -> timedelta | None:
-            return None
-
-    with raises_code(ValidationError, "bad_time"):
-        revenue_growth_report(world, datetime(2026, 3, 1, tzinfo=OffsetLess()), END)
-    offset = revenue_growth_report(
-        world, datetime(2026, 3, 1, tzinfo=timezone(timedelta(hours=2))), END
-    )
-    assert offset["starts_at"] == "2026-02-28T22:00:00Z"
+    assert_growth_validation(revenue_growth_report, world, START, END, bool_limit=True)
 
 
 def test_empty(store: Store) -> None:

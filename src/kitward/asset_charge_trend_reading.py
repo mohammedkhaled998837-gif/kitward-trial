@@ -2,37 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
-from kitward.errors import ValidationError
+from kitward import markers
+from kitward.trend_support import Instant as Instant
 from kitward.trend_support import decorate_series_fn as _decorate_fn
-from kitward.trend_support import moment as _moment
 from kitward.trend_support import money_reasons_fn as _reasons_fn
 from kitward.trend_support import rates_fn as _rates_fn
 from kitward.trend_support import series_trend_fn as _series_trend_fn
 
-Instant = datetime | str
-
 
 def checked_moment(value: Instant, *, field: str) -> datetime:
     """One whole-second aware instant; a broken tzinfo refuses typed."""
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        refusal = f"{field} must carry a UTC offset"
-        try:
-            offset = value.utcoffset()
-        except Exception as exc:  # a broken tzinfo must not crash raw
-            raise ValidationError(refusal, code="bad_time") from exc
-        if not isinstance(offset, timedelta) or not -timedelta(hours=24) < offset < timedelta(
-            hours=24
-        ):
-            raise ValidationError(refusal, code="bad_time")
-        try:
-            value.astimezone(timezone.utc)
-        except OverflowError as exc:
-            raise ValidationError(
-                f"{field} is outside the representable range", code="bad_time"
-            ) from exc
-    return _moment(value, field=field)
+    return markers.checked_moment(
+        value,
+        field=field,
+        none="must be an instant",
+        dot="must not carry fractional seconds",
+        offsetless="must carry a UTC offset",
+        offset_range=True,
+        broken="refuse",
+    )
 
 
 trend = _series_trend_fn(value_key="extras_cents", count_key="charge_count", label="extras")

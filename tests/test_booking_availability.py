@@ -24,6 +24,19 @@ __all__ = ["seeded"]
 # -- confirming --------------------------------------------------------------
 
 
+def _confirm_conflict(store: Store, actor: str, result: dict, *words: str) -> None:
+    with raises_code(ConflictError, "booking_conflict") as raised:
+        bookings.confirm_reservation(store, actor, result["id"])
+    for word in words:
+        assert word in raised.value.message
+
+
+def _confirmed_gen1(seeded: Store, actor: str) -> dict:
+    booked = draft(seeded, actor, assets=["GEN-1"])
+    bookings.confirm_reservation(seeded, actor, booked["id"])
+    return booked
+
+
 def test_confirm_happy_path(seeded: Store, actor: str) -> None:
     result = draft(seeded, actor, kits=["KIT-A"])
     confirmed = bookings.confirm_reservation(seeded, actor, result["id"])
@@ -38,12 +51,7 @@ def test_confirm_happy_path(seeded: Store, actor: str) -> None:
 def test_confirm_second_overlapping_booking_conflicts(seeded: Store, actor: str) -> None:
     first = draft(seeded, actor, assets=["GEN-1"])
     second = draft(
-        seeded,
-        actor,
-        customer="CUST-2",
-        starts=at(days=1),
-        ends=at(days=3),
-        assets=["GEN-1"],
+        seeded, actor, customer="CUST-2", starts=at(days=1), ends=at(days=3), assets=["GEN-1"]
     )
     bookings.confirm_reservation(seeded, actor, first["id"])
     with raises_code(ConflictError, "booking_conflict") as raised:
@@ -61,20 +69,10 @@ def test_confirm_drafts_do_not_block_each_other(seeded: Store, actor: str) -> No
 def test_confirm_back_to_back_windows_both_succeed(seeded: Store, actor: str) -> None:
     first = draft(seeded, actor, ends=at(days=2), assets=["GEN-1"])
     second = draft(
-        seeded,
-        actor,
-        customer="CUST-2",
-        starts=at(days=2),
-        ends=at(days=4),
-        assets=["GEN-1"],
+        seeded, actor, customer="CUST-2", starts=at(days=2), ends=at(days=4), assets=["GEN-1"]
     )
     before = draft(
-        seeded,
-        actor,
-        customer="CUST-2",
-        starts=at(days=-2),
-        ends=START,
-        assets=["GEN-1"],
+        seeded, actor, customer="CUST-2", starts=at(days=-2), ends=START, assets=["GEN-1"]
     )
     for reservation in (first, second, before):
         confirm_ok(seeded, actor, reservation["id"])
@@ -124,10 +122,7 @@ def test_confirm_overlapping_blocker_blocks(  # type: ignore[no-untyped-def]
 ) -> None:
     add_blocker(seeded, 1, starts, ends, status)
     result = draft(seeded, actor, assets=["GEN-1"])
-    with raises_code(ConflictError, "booking_conflict") as raised:
-        bookings.confirm_reservation(seeded, actor, result["id"])
-    assert "GEN-1" in raised.value.message
-    assert word in raised.value.message
+    _confirm_conflict(seeded, actor, result, "GEN-1", word)
 
 
 @pytest.mark.parametrize(
@@ -154,18 +149,13 @@ def test_confirm_finished_or_touching_blocker_does_not_block(  # type: ignore[no
 def test_confirm_asset_status_change_blocks(seeded: Store, actor: str, status: str) -> None:
     result = draft(seeded, actor, assets=["GEN-1"])
     set_asset_status(seeded, "GEN-1", status)
-    with raises_code(ConflictError, "booking_conflict") as raised:
-        bookings.confirm_reservation(seeded, actor, result["id"])
-    assert "GEN-1" in raised.value.message
-    assert status in raised.value.message
+    _confirm_conflict(seeded, actor, result, "GEN-1", status)
 
 
 def test_confirm_conflict_on_one_kit_member_names_that_asset(seeded: Store, actor: str) -> None:
     add_maintenance(seeded, 3, at(days=1), at(days=2), "scheduled")
     result = draft(seeded, actor, kits=["KIT-A"])
-    with raises_code(ConflictError, "booking_conflict") as raised:
-        bookings.confirm_reservation(seeded, actor, result["id"])
-    assert "DRILL-1" in raised.value.message
+    _confirm_conflict(seeded, actor, result, "DRILL-1")
 
 
 def test_confirm_blocked_customer_is_refused(seeded: Store, actor: str) -> None:
@@ -182,20 +172,12 @@ def available_codes(store: Store, starts: datetime, ends: datetime, **kwargs) ->
     return [row["code"] for row in bookings.find_available_assets(store, starts, ends, **kwargs)]
 
 
-def test_availability_lists_everything_when_nothing_blocks(
-    seeded: Store,
-) -> None:
-    assert available_codes(seeded, START, at(days=2)) == [
-        "DRILL-1",
-        "GEN-1",
-        "GEN-2",
-        "SAW-1",
-    ]
+def test_availability_lists_everything_when_nothing_blocks(seeded: Store) -> None:
+    assert available_codes(seeded, START, at(days=2)) == ["DRILL-1", "GEN-1", "GEN-2", "SAW-1"]
 
 
 def test_availability_excludes_each_blocking_source(seeded: Store, actor: str) -> None:
-    booked = draft(seeded, actor, assets=["GEN-1"])
-    bookings.confirm_reservation(seeded, actor, booked["id"])
+    _confirmed_gen1(seeded, actor)
     add_maintenance(seeded, 2, at(days=1), at(days=3), "scheduled")
     add_transfer(seeded, 3, at(hours=6), at(days=1), "planned")
     set_asset_status(seeded, "SAW-1", "maintenance")
@@ -206,25 +188,18 @@ def test_availability_ignores_drafts_and_finished_work(seeded: Store, actor: str
     draft(seeded, actor, assets=["GEN-1"])
     add_maintenance(seeded, 2, START, at(days=2), "done")
     add_transfer(seeded, 3, START, at(days=2), "received")
-    assert available_codes(seeded, START, at(days=2)) == [
-        "DRILL-1",
-        "GEN-1",
-        "GEN-2",
-        "SAW-1",
-    ]
+    assert available_codes(seeded, START, at(days=2)) == ["DRILL-1", "GEN-1", "GEN-2", "SAW-1"]
 
 
 def test_availability_back_to_back_window_is_free(seeded: Store, actor: str) -> None:
-    booked = draft(seeded, actor, assets=["GEN-1"])
-    bookings.confirm_reservation(seeded, actor, booked["id"])
+    _confirmed_gen1(seeded, actor)
     assert "GEN-1" not in available_codes(seeded, at(days=1), at(days=3))
     assert "GEN-1" in available_codes(seeded, at(days=2), at(days=4))
     assert "GEN-1" in available_codes(seeded, at(days=-2), START)
 
 
 def test_availability_cancelling_frees_the_asset(seeded: Store, actor: str) -> None:
-    booked = draft(seeded, actor, assets=["GEN-1"])
-    bookings.confirm_reservation(seeded, actor, booked["id"])
+    booked = _confirmed_gen1(seeded, actor)
     assert "GEN-1" not in available_codes(seeded, START, at(days=2))
     bookings.cancel_reservation(seeded, actor, booked["id"])
     assert "GEN-1" in available_codes(seeded, START, at(days=2))

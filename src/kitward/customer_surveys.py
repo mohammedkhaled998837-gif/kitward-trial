@@ -33,15 +33,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from kitward import markers
-from kitward.customer_surveys_records import (
-    LOW_SCORE,
-    MAX_SCORE,
-    MIN_SCORE,
-    RECORDED_ACTION,
-)
-from kitward.customer_surveys_records import (
-    surveys as _surveys,
-)
+from kitward.customer_surveys_records import LOW_SCORE, MAX_SCORE, MIN_SCORE, RECORDED_ACTION
+from kitward.customer_surveys_records import surveys as _surveys
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
@@ -105,8 +98,7 @@ def record_survey(
         existing, _ = _surveys(store)
         if any(survey["rental_id"] == rental_id for survey in existing):
             raise ConflictError(
-                f"rental {rental_id} already has a satisfaction survey",
-                code="duplicate_survey",
+                f"rental {rental_id} already has a satisfaction survey", code="duplicate_survey"
             )
         raw = store.fetch_one(
             "SELECT id FROM audit_log WHERE entity = 'rental' AND entity_id = ? AND action = ?",
@@ -114,8 +106,7 @@ def record_survey(
         )
         if raw is not None:
             raise StateError(
-                f"rental {rental_id} has an unreadable survey record",
-                code="survey_corrupt",
+                f"rental {rental_id} has an unreadable survey record", code="survey_corrupt"
             )
         markers.write_marker(
             store,
@@ -130,10 +121,7 @@ def record_survey(
 
 
 def list_surveys(
-    store: Store,
-    *,
-    customer_code: str | None = None,
-    max_score: int | None = None,
+    store: Store, *, customer_code: str | None = None, max_score: int | None = None
 ) -> dict[str, Any]:
     """Surveys oldest first, optionally for one customer or score cap.
 
@@ -193,10 +181,7 @@ def _group_rows(
 
 
 def survey_summary(
-    store: Store,
-    *,
-    starts_at: datetime | str | None = None,
-    ends_at: datetime | str | None = None,
+    store: Store, *, starts_at: datetime | str | None = None, ends_at: datetime | str | None = None
 ) -> dict[str, Any]:
     """Exact survey figures overall, per depot and per category.
 

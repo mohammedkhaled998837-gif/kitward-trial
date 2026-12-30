@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import timedelta, timezone
 
 import pytest
 
 from conftest import (
     START,
+    assert_offset_window_equivalent,
+    assert_validation_refusals,
     audit_count,
     insert_asset,
+    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
+    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     raises_code,
     stamp,
 )
+from conftest import OffsetlessTz as _Offsetless
 from kitward import depot_load_balance
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -61,12 +66,10 @@ def _maintain(
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north = insert_depot(store, "NORTH")
-    south = insert_depot(store, "SOUTH")
+    north, south = insert_depots(store, "NORTH", "SOUTH")
     east = insert_depot(store, "EAST", active=0)
     insert_depot(store, "WEST")
-    power = insert_category(store, "POWER")
-    lift = insert_category(store, "LIFT")
+    power, lift = insert_categories(store, "POWER", "LIFT")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)
@@ -102,12 +105,7 @@ def test_load_balance_exact(world: Store) -> None:
     report = depot_load_balance.load_balance_report(world, START, END)
     assert audit_count(world) == before  # read-only
     depots = _by_code(report)
-    assert [entry["depot_code"] for entry in report["depots"]] == [
-        "NORTH",
-        "SOUTH",
-        "EAST",
-        "WEST",
-    ]
+    assert [entry["depot_code"] for entry in report["depots"]] == ["NORTH", "SOUTH", "EAST", "WEST"]
 
     north = depots["NORTH"]
     assert north["rank"] == 1
@@ -253,12 +251,10 @@ def test_mid_window_registration_and_future_asset(store: Store) -> None:
     asset = insert_asset(store, "GEN-1", depot, category)
     future = insert_asset(store, "GEN-2", depot, category)
     store.connection.execute(
-        "UPDATE assets SET created_at = ? WHERE id = ?",
-        (stamp(START + timedelta(days=5)), asset),
+        "UPDATE assets SET created_at = ? WHERE id = ?", (stamp(START + timedelta(days=5)), asset)
     )
     store.connection.execute(
-        "UPDATE assets SET created_at = ? WHERE id = ?",
-        (stamp(END + timedelta(days=1)), future),
+        "UPDATE assets SET created_at = ? WHERE id = ?", (stamp(END + timedelta(days=1)), future)
     )
     _book(store, customer, asset, 0, 10)
     report = depot_load_balance.load_balance_report(store, START, END)
@@ -293,41 +289,41 @@ def test_no_load_and_empty_store(store: Store) -> None:
 
 
 def test_offset_text_equivalence(world: Store) -> None:
-    by_text = depot_load_balance.load_balance_report(
-        world, "2026-02-02T11:00:00+02:00", "2026-02-12T11:00:00+02:00"
-    )
-    by_moment = depot_load_balance.load_balance_report(world, START, END)
-    assert by_text == by_moment
-
-
-class _Offsetless(tzinfo):
-    def utcoffset(self, dt: datetime | None) -> None:
-        return None
-
-    def tzname(self, dt: datetime | None) -> None:
-        return None
-
-    def dst(self, dt: datetime | None) -> None:
-        return None
+    assert_offset_window_equivalent(depot_load_balance.load_balance_report, world, START, END)
 
 
 def test_validation(world: Store) -> None:
-    with raises_code(ValidationError, "bad_window"):
-        depot_load_balance.load_balance_report(world, END, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_load_balance.load_balance_report(world, START, START)
-    with raises_code(ValidationError, "bad_window"):
-        depot_load_balance.load_balance_report(world, START, START + timedelta(days=3661))
-    with raises_code(ValidationError, "bad_time"):
-        depot_load_balance.load_balance_report(world, START.replace(microsecond=1), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_load_balance.load_balance_report(world, START.replace(tzinfo=None), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_load_balance.load_balance_report(world, START.replace(tzinfo=_Offsetless()), END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_load_balance.load_balance_report(world, "2026-02-02T09:00:00.500Z", END)
-    with raises_code(ValidationError, "bad_time"):
-        depot_load_balance.load_balance_report(world, 10**5000, END)  # type: ignore[arg-type]
+    assert_validation_refusals(
+        ("bad_window", lambda: depot_load_balance.load_balance_report(world, END, START)),
+        ("bad_window", lambda: depot_load_balance.load_balance_report(world, START, START)),
+        (
+            "bad_window",
+            lambda: depot_load_balance.load_balance_report(
+                world, START, START + timedelta(days=3661)
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: depot_load_balance.load_balance_report(
+                world, START.replace(microsecond=1), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: depot_load_balance.load_balance_report(world, START.replace(tzinfo=None), END),
+        ),
+        (
+            "bad_time",
+            lambda: depot_load_balance.load_balance_report(
+                world, START.replace(tzinfo=_Offsetless()), END
+            ),
+        ),
+        (
+            "bad_time",
+            lambda: depot_load_balance.load_balance_report(world, "2026-02-02T09:00:00.500Z", END),
+        ),
+        ("bad_time", lambda: depot_load_balance.load_balance_report(world, 10**5000, END)),
+    )
     for limit in (0, 1001, True, 10**5000):
         with raises_code(ValidationError, "bad_int"):
             depot_load_balance.load_balance_report(
