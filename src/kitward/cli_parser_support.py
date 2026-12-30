@@ -1,0 +1,195 @@
+"""Shared argument shapes for the CLI parsers."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Any
+
+# One argument spec: a token string, or a tuple whose second item
+# names the shape (see add_options).
+Option = (
+    str
+    | tuple[str, int | str | None]
+    | tuple[str, int | None, str]
+    | tuple[str, str, int]
+    | tuple[str, str, Sequence[str]]
+    | tuple[str, str, Sequence[str], str | None]
+)
+
+
+def add_window(parser: argparse.ArgumentParser, instant: Callable[[str], datetime]) -> None:
+    """The required ``--from``/``--to`` window every trend report takes."""
+    parser.add_argument("--from", required=True, dest="starts_at", type=instant)
+    parser.add_argument("--to", required=True, dest="ends_at", type=instant)
+
+
+def add_options(
+    parser: argparse.ArgumentParser,
+    instant: Callable[[str], datetime],
+    *options: Option,
+    money: Callable[[str], int] | None = None,
+) -> None:
+    """Add arguments described by compact specs, in the caller's order.
+
+    Tokens: ``"window"``/``"window?"`` the required/optional
+    ``--from``/``--to`` pair; ``"at"``, ``"as-of"`` and
+    ``"instant:name"`` optional instants, ``"instant!:name"`` a
+    required one; ``"limit"`` the row limit; ``"@name"`` a
+    positional, with ``:int``, ``:int+``, ``+``, ``*`` or ``?``
+    suffixes for its type and count; ``"flag:name"`` a store-true
+    flag; a plain name an optional filter, ``"name!"`` a required
+    one, ``"name="`` one defaulting to empty, and
+    ``"name[]:dest"`` a repeatable option collecting into ``dest``.
+
+    Tuples: ``(name, default)`` an integer option, with a third
+    item its help; ``(name, "required")`` a required option,
+    ``"required-int"``/``"required-money"`` its typed forms;
+    ``(name, "money", default)`` a money option; ``(name, "help",
+    text)`` an optional option with help, ``"required-help"`` the
+    required form, ``"flag-help"`` the
+    store-true form; and ``(name, "choices", choices)`` or with a
+    fourth item its default, a choice option (required when no
+    default item is given).
+    """
+    for option in options:
+        if not isinstance(option, str):
+            _add_tuple_option(parser, option, money)
+        elif option == "window":
+            add_window(parser, instant)
+        elif option == "window?":
+            parser.add_argument("--from", dest="starts_at", type=instant, default=None)
+            parser.add_argument("--to", dest="ends_at", type=instant, default=None)
+        elif option in {"at", "as-of"}:
+            parser.add_argument(f"--{option}", type=instant, default=None)
+        elif option == "limit":
+            parser.add_argument("--limit", type=int, default=None)
+        elif isinstance(option, str) and option.startswith("instant!:"):
+            name, _, dest = option[9:].partition(">")
+            parser.add_argument(f"--{name}", required=True, dest=dest or None, type=instant)
+        elif isinstance(option, str) and option.startswith("instant:"):
+            name, _, dest = option[8:].partition(">")
+            parser.add_argument(f"--{name}", dest=dest or None, type=instant, default=None)
+        elif isinstance(option, str) and option.startswith("@"):
+            _add_positional(parser, option[1:])
+        elif isinstance(option, str) and option.startswith("flag:"):
+            parser.add_argument(f"--{option[5:]}", action="store_true")
+        elif isinstance(option, str) and option.endswith("+!"):
+            parser.add_argument(f"--{option[:-2]}", nargs="+", required=True)
+        elif isinstance(option, str) and "[]!:" in option:
+            name, dest = option.split("[]!:", 1)
+            parser.add_argument(f"--{name}", action="append", required=True, dest=dest)
+        elif isinstance(option, str) and "[]?:" in option:
+            name, dest = option.split("[]?:", 1)
+            parser.add_argument(f"--{name}", action="append", dest=dest)
+        elif isinstance(option, str) and "[]:" in option:
+            name, dest = option.split("[]:", 1)
+            parser.add_argument(f"--{name}", action="append", default=[], dest=dest)
+        elif isinstance(option, str) and option.endswith("!"):
+            parser.add_argument(f"--{option[:-1]}", required=True)
+        elif isinstance(option, str) and option.endswith("="):
+            parser.add_argument(f"--{option[:-1]}", default="")
+        else:
+            parser.add_argument(f"--{option}")
+
+
+def _add_positional(parser: argparse.ArgumentParser, spec: str) -> None:
+    kwargs: dict[str, Any] = {}
+    if spec.endswith(":int+"):
+        spec, kwargs = spec[:-5], {"nargs": "+", "type": int}
+    elif spec.endswith(":int"):
+        spec, kwargs = spec[:-4], {"type": int}
+    elif spec[-1:] in {"+", "*", "?"}:
+        spec, kwargs = spec[:-1], {"nargs": spec[-1]}
+    parser.add_argument(spec, **kwargs)
+
+
+def _add_tuple_option(
+    parser: argparse.ArgumentParser,
+    option: tuple[Any, ...],
+    money: Callable[[str], int] | None,
+) -> None:
+    name, shape = option[0], option[1]
+    if shape == "required":
+        parser.add_argument(f"--{name}", required=True)
+    elif shape == "required-int":
+        parser.add_argument(f"--{name}", required=True, type=int)
+    elif shape == "required-money":
+        parser.add_argument(f"--{name}", required=True, type=money)
+    elif shape == "money":
+        parser.add_argument(f"--{name}", type=money, default=option[2])
+    elif shape == "help":
+        parser.add_argument(f"--{name}", default=None, help=option[2])
+    elif shape == "required-help":
+        parser.add_argument(f"--{name}", required=True, help=option[2])
+    elif shape == "flag-help":
+        parser.add_argument(f"--{name}", action="store_true", help=option[2])
+    elif shape == "choices":
+        if name.startswith("@"):
+            parser.add_argument(name[1:], choices=option[2])
+        elif len(option) == 4:
+            parser.add_argument(f"--{name}", choices=option[2], default=option[3])
+        else:
+            parser.add_argument(f"--{name}", required=True, choices=option[2])
+    elif len(option) == 3:
+        parser.add_argument(f"--{name}", type=int, default=option[1], help=option[2])
+    else:
+        parser.add_argument(f"--{name}", type=int, default=option[1])
+
+
+def add_group(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser], name: str, help_text: str
+) -> argparse._SubParsersAction[argparse.ArgumentParser]:
+    """One command group whose actions are required."""
+    return sub.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
+
+
+def add_command(
+    actions: argparse._SubParsersAction[argparse.ArgumentParser],
+    name: str,
+    *options: Option,
+    instant: Callable[[str], datetime],
+    money: Callable[[str], int] | None = None,
+) -> argparse.ArgumentParser:
+    """Register one command in a group with its argument specs."""
+    parser = actions.add_parser(name)
+    add_options(parser, instant, *options, money=money)
+    return parser
+
+
+def add_report_pair(
+    report: argparse._SubParsersAction[argparse.ArgumentParser],
+    names: tuple[str, ...],
+    instant: Callable[[str], datetime],
+    *options: Option,
+) -> None:
+    """Register report commands sharing one argument shape."""
+    for command in names:
+        add_options(report.add_parser(command), instant, *options)
+
+
+def add_trend_pair(
+    report: argparse._SubParsersAction[argparse.ArgumentParser],
+    name: str,
+    instant: Callable[[str], datetime],
+    *filters: str,
+    tax: bool = False,
+    life_years: bool = False,
+    at: bool = False,
+) -> None:
+    """Register ``name`` and ``name-rows`` with one argument shape.
+
+    The window (or the single ``--at`` instant) comes first, then
+    the tax percent and life years when the report takes them, then
+    the named filters in the caller's order, and the row limit
+    last -- the order help output has always shown.
+    """
+    options: list[Option] = ["at" if at else "window"]
+    if tax:
+        options.append(("tax-percent", 0))
+    if life_years:
+        options.append(("life-years", 10))
+    options.extend(filters)
+    options.append("limit")
+    add_report_pair(report, (name, f"{name}-rows"), instant, *options)

@@ -1,0 +1,58 @@
+# One service: the Kitward CLI with its database on a named volume.
+# `docker compose up` initialises (or migrates) the database and exits;
+# run real commands with, for example:
+#   docker compose run --rm kitward --db /data/kitward.db depot list
+# Variables mirror .env.example and can be overridden from a local .env.
+#
+# Sentry error tracking is off by default and needs no secret. To turn
+# it on, deliver the DSN as a Compose secret file (never as an
+# environment value or build argument): place the DSN, owner-only, at
+# the path below -- ideally an absolute path outside this checkout,
+# written by your secret manager -- then set in .env:
+#   KITWARD_EXTRAS=[sentry]
+#   KITWARD_SENTRY_DSN_FILE=/run/secrets/kitward_sentry_dsn
+#   KITWARD_SENTRY_DSN_SECRET_FILE=/absolute/path/from/secret/manager
+# Without the file the secret is simply not mounted and the blank
+# pointer leaves error tracking off; with the pointer set but the
+# file missing, Kitward refuses with a typed error instead of
+# silently running without the configured secret. See
+# docs/security.md ("Secret management") for secret-manager delivery
+# recipes (Vault, AWS/GCP Secret Manager, Kubernetes) and the DSN
+# rotation checklist; rotation is: new DSN in Sentry, manager
+# rewrites the host file owner-only, restart the service so the
+# mounted file is re-read, then revoke the old DSN.
+services:
+  kitward:
+    build:
+      context: .
+      args:
+        # Empty by default; "[sentry]" installs the optional extra a
+        # configured DSN requires. This is a package name, not a secret.
+        KITWARD_EXTRAS: ${KITWARD_EXTRAS:-}
+    image: kitward:local
+    environment:
+      KITWARD_DB: ${KITWARD_DB:-/data/kitward.db}
+      KITWARD_LOG_LEVEL: ${KITWARD_LOG_LEVEL:-INFO}
+      KITWARD_LOG_FORMAT: ${KITWARD_LOG_FORMAT:-json}
+      # Blank means unset: error tracking stays off until the secret
+      # below is delivered and this points at its mounted path.
+      KITWARD_SENTRY_DSN_FILE: ${KITWARD_SENTRY_DSN_FILE:-}
+    secrets:
+      - source: kitward_sentry_dsn
+        target: kitward_sentry_dsn
+        # The image runs as uid/gid 10001; Kitward refuses a secret
+        # file that is not owner-only (0600 or stricter).
+        uid: "10001"
+        gid: "10001"
+        mode: 0600
+        required: false
+    volumes:
+      - kitward-data:/data
+    command: ["--db", "/data/kitward.db", "init"]
+
+secrets:
+  kitward_sentry_dsn:
+    file: ${KITWARD_SENTRY_DSN_SECRET_FILE:-./secrets/kitward_sentry_dsn}
+
+volumes:
+  kitward-data:

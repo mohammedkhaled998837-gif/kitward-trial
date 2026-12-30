@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling>=1.25,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kitward"
+version = "0.31.0"
+description = "Equipment rental and lending operations CLI for depots, bookings, upkeep and billing"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+authors = [{ name = "Trial Author", email = "trial@example.invalid" }]
+# Direct dependencies declare the tested compatible range; the exact
+# resolved versions CI and releases install are pinned in uv.lock.
+dependencies = [
+    "structlog>=26.1,<27",
+    # Windows ships no IANA database; without this, ZoneInfo("UTC")
+    # itself fails there ("UTC is not an IANA name").
+    "tzdata>=2024.1; sys_platform == \"win32\"",
+]
+
+[project.optional-dependencies]
+sentry = [
+    "sentry-sdk>=3.1,<4",
+]
+secrets = [
+    "keyring>=25.7,<26",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pip-audit>=2.7",
+]
+
+[project.scripts]
+kitward = "kitward.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kitward"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# S603: the hygiene test runs git with a fixed argv and no shell.
+"tests/*" = ["S101", "S108", "S603"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = "src/kitward"
+
+# sentry-sdk ships in the optional "sentry" extra, so a locked dev
+# environment without that extra has no stubs for it; the import is
+# guarded at runtime and refuses typed when the SDK is absent.
+[[tool.mypy.overrides]]
+module = "sentry_sdk"
+ignore_missing_imports = true
