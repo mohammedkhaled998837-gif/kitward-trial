@@ -74,9 +74,7 @@ def test_consumable_cash_and_instalment_reach_drawer_and_cash_report(
     assert totals["cash_in_cents"] == 10000
 
 
-def test_manual_deposit_application_net_cash_custody_and_invoice(
-    store: Store, actor: str
-) -> None:
+def test_manual_deposit_application_net_cash_custody_and_invoice(store: Store, actor: str) -> None:
     # Item 10: deposit 100.00 held, 40.00 kept by --method deposit,
     # 60.00 refunded cash. Net cash was 80.00 (right: 40.00), statement
     # custody held 40.00 (right: 0), invoice lacked the 40.00 line.
@@ -87,8 +85,13 @@ def test_manual_deposit_application_net_cash_custody_and_invoice(
     now = datetime.now(timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     insert_returned_rental(
-        store, 1, customer, [asset],
-        checked_out_at=stamp, due_at="2099-01-01T00:00:00Z", deposit_held_cents=10000,
+        store,
+        1,
+        customer,
+        [asset],
+        checked_out_at=stamp,
+        due_at="2099-01-01T00:00:00Z",
+        deposit_held_cents=10000,
     )
     with store.transaction() as conn:
         conn.execute(
@@ -96,9 +99,7 @@ def test_manual_deposit_application_net_cash_custody_and_invoice(
             " method, note, created_at) VALUES (?, 1, 'deposit', 10000, 'cash', '', ?)",
             (customer, stamp),
         )
-    ledger.record_payment(
-        store, actor, "CUST-1", 4000, rental_id=1, method="deposit"
-    )
+    ledger.record_payment(store, actor, "CUST-1", 4000, rental_id=1, method="deposit")
     ledger.refund_deposit(store, actor, 1, 6000, method="cash")
     start, end = _window()
     totals = cash_flow(store, start, end)["totals"]
@@ -112,9 +113,7 @@ def test_manual_deposit_application_net_cash_custody_and_invoice(
     assert "deposit_applied" in render_invoice_csv(invoice)
 
 
-def test_account_sale_without_rental_on_page_and_cash_report(
-    store: Store, actor: str
-) -> None:
+def test_account_sale_without_rental_on_page_and_cash_report(store: Store, actor: str) -> None:
     # Item 11: account sale 75.00, no rental. balances said 75.00;
     # the balances page and the cash report said 0.
     insert_customer(store, "CUST-1")

@@ -92,17 +92,19 @@ def update_customer(
     limit = require_cents(credit_limit_cents, field="credit limit", minimum=0)
     with store.transaction() as conn:
         customer = _customer_row(store, code)
-        if (str(customer["name"]) == cleaned_name
-                and str(customer["contact"]) == cleaned_contact
-                and int(customer["credit_limit_cents"]) == limit):
+        if (
+            str(customer["name"]) == cleaned_name
+            and str(customer["contact"]) == cleaned_contact
+            and int(customer["credit_limit_cents"]) == limit
+        ):
             return customer
         conn.execute(
-            "UPDATE customers SET name = ?, contact = ?, credit_limit_cents = ? "
-            "WHERE id = ?",
+            "UPDATE customers SET name = ?, contact = ?, credit_limit_cents = ? WHERE id = ?",
             (cleaned_name, cleaned_contact, limit, customer["id"]),
         )
-        store.audit(actor, "customer.update", "customer", int(customer["id"]),
-                    str(customer["code"]))
+        store.audit(
+            actor, "customer.update", "customer", int(customer["id"]), str(customer["code"])
+        )
         return _customer_row(store, str(customer["code"]))
 
 

@@ -27,7 +27,8 @@ def test_backup_and_restore_round_trip(seeded: Store, tmp_path: Path) -> None:
     result = backup_database(seeded, backup)
     assert result["path"] == str(backup)
     assert result["bytes"] == backup.stat().st_size > 0
-    assert stat.S_IMODE(os.stat(backup).st_mode) == 0o600
+    if os.name != "nt":  # Windows mode bits always read 0666
+        assert stat.S_IMODE(os.stat(backup).st_mode) == 0o600
     with Store.open(backup) as copy:
         assert len(export_records(copy, "assets")) == 5
 
@@ -43,7 +44,8 @@ def test_backup_and_restore_round_trip(seeded: Store, tmp_path: Path) -> None:
     result = restore_database(backup, restored)
     assert result["schema_version"] >= 3
     assert result["bytes"] == restored.stat().st_size > 0
-    assert stat.S_IMODE(os.stat(restored).st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(restored).st_mode) == 0o600
     with Store.open(restored) as copy:
         assert [row["code"] for row in export_records(copy, "depots")] == ["NORTH", "SOUTH"]
     with pytest.raises(EnvironmentError_) as raised:

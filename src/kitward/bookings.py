@@ -215,8 +215,7 @@ def create_reservation(
             )
         if waiver_percent:
             detail += (
-                f"; damage waiver {waiver_percent}% fee {waiver_fee} cents "
-                f"cap {waiver_cap} cents"
+                f"; damage waiver {waiver_percent}% fee {waiver_fee} cents cap {waiver_cap} cents"
             )
         store.audit(
             checked_actor,

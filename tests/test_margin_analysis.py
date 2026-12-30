@@ -97,9 +97,7 @@ def _by_code(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
 
 
 def test_margin_exact(world: Store) -> None:
-    report = margin_analysis.margin_analysis_report(
-        world, START, END, target_margin_percent=50
-    )
+    report = margin_analysis.margin_analysis_report(world, START, END, target_margin_percent=50)
     assert report["starts_at"] == "2026-02-01T00:00:00Z"
     assert report["ends_at"] == "2026-04-01T00:00:00Z"
     assert report["prior_starts_at"] == "2025-12-04T00:00:00Z"
@@ -250,9 +248,7 @@ def test_target_gap_and_sensitivity(world: Store) -> None:
         "cost_reduction_needed_cents": 4134,
     }
     # At an entered 50% target the sensitivity needs nothing more.
-    default = margin_analysis.margin_analysis_report(
-        world, START, END, target_margin_percent=50
-    )
+    default = margin_analysis.margin_analysis_report(world, START, END, target_margin_percent=50)
     assert default["sensitivity"] == {
         "required_net_revenue_cents": 40000,
         "additional_net_revenue_needed_cents": 0,
@@ -338,9 +334,7 @@ def test_loss_making_and_declining(store: Store) -> None:
     insert_maintenance_order(
         store, asset, "2026-02-20T09:00:00Z", "done", 20000, ends_at="2026-02-21T09:00:00Z"
     )
-    report = margin_analysis.margin_analysis_report(
-        store, START, END, target_margin_percent=50
-    )
+    report = margin_analysis.margin_analysis_report(store, START, END, target_margin_percent=50)
     assert report["totals"]["net_revenue_cents"] == 8000
     assert report["totals"]["operating_profit_cents"] == -12000
     assert report["totals"]["operating_margin_percent"] == -150.0

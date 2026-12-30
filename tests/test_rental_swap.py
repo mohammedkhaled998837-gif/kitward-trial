@@ -22,13 +22,13 @@ from conftest import (
     seed_cli,
     seed_fleet,
 )
-from kitward import bookings, ledger, pricing, rental_swap, rentals
 from kitward import (
     accessories,
     bookings,
     fuel_levels,
     ledger,
     partial_returns,
+    pricing,
     rental_swap,
     rentals,
 )
@@ -246,6 +246,8 @@ def test_swap_cheaper_with_customer_discount_credits_ninety(store: Store) -> Non
     assert swap["priced_old_remaining_cents"] == 45000
     assert swap["priced_new_remaining_cents"] == 36000
     assert swap["rate_adjustment_cents"] == -9000
+
+
 def test_fuel_out_on_broken_asset_can_be_closed_after_swap(store: Store, rental_id: int) -> None:
     # GEN-1 leaves at 80%, breaks, GEN-2 replaces it. The old asset's
     # returning level (40%) must still record: 40 points x 75 = 3000.

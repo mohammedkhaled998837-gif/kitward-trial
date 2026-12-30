@@ -95,9 +95,7 @@ def _double_encoded_arabic(value: str) -> tuple[str, str] | None:
 # second half of a two-byte UTF-8 Arabic letter, read back through
 # Windows-1256, always lands on one of these.
 _CP1256_CONTINUATIONS = "".join(bytes([byte]).decode("cp1256") for byte in range(0x80, 0xC0))
-_CP1256_GARBLED_RUN = re.compile(
-    "(?:[طظ][" + re.escape(_CP1256_CONTINUATIONS) + "]){2,}"
-)
+_CP1256_GARBLED_RUN = re.compile("(?:[طظ][" + re.escape(_CP1256_CONTINUATIONS) + "]){2,}")
 # Bidirectional embedding, override and isolate controls. They change
 # how the stored text displays without changing what it says, so a
 # name carrying one can show as a different name on screen and on a
@@ -215,8 +213,7 @@ def _codec_double_encoded_arabic(value: str) -> tuple[str, str] | None:
             except (UnicodeEncodeError, UnicodeDecodeError):
                 continue
             if len(repaired) >= 2 and all(
-                "\u0600" <= char <= "\u06ff"
-                and unicodedata.category(char).startswith("L")
+                "\u0600" <= char <= "\u06ff" and unicodedata.category(char).startswith("L")
                 for char in repaired
             ):
                 return token, repaired
@@ -245,9 +242,7 @@ def refuse_lost_letters(record: dict[str, Any]) -> None:
     normally.
     """
     for field, value in record.items():
-        if isinstance(field, str) and any(
-            "\ud800" <= char <= "\udfff" for char in field
-        ):
+        if isinstance(field, str) and any("\ud800" <= char <= "\udfff" for char in field):
             # The field name itself is not rendered: printing the
             # surrogate half would crash the refusal report too.
             raise ValidationError(
@@ -324,9 +319,7 @@ def refuse_lost_letters(record: dict[str, Any]) -> None:
                 field == "serial"
                 or (
                     field == "name"
-                    and not any(
-                        unicodedata.category(other)[0] in "LN" for other in value
-                    )
+                    and not any(unicodedata.category(other)[0] in "LN" for other in value)
                 )
                 or (
                     char == "\u2060"
@@ -380,8 +373,7 @@ def refuse_empty_row(record: dict[str, Any]) -> None:
     vanishing silently between good rows.
     """
     blank = all(
-        value is None or (isinstance(value, str) and not value.strip())
-        for value in record.values()
+        value is None or (isinstance(value, str) and not value.strip()) for value in record.values()
     )
     if blank:
         raise ValidationError(
@@ -412,13 +404,15 @@ def looks_like_utf32(raw: bytes) -> bool:
     little = sum(
         1
         for index in range(groups)
-        if sample[4 * index + 2] == 0 and sample[4 * index + 3] == 0
+        if sample[4 * index + 2] == 0
+        and sample[4 * index + 3] == 0
         and (sample[4 * index] or sample[4 * index + 1])
     )
     big = sum(
         1
         for index in range(groups)
-        if sample[4 * index] == 0 and sample[4 * index + 1] == 0
+        if sample[4 * index] == 0
+        and sample[4 * index + 1] == 0
         and (sample[4 * index + 2] or sample[4 * index + 3])
     )
     return (little >= 4 and little * 4 >= groups * 3 and little > big * 4) or (
@@ -487,10 +481,7 @@ def named_binary_file(raw: bytes) -> str | None:
     if raw.startswith(b"%PDF-"):
         return "a PDF document"
     if raw.startswith(_OLE_MAGIC):
-        return (
-            "an OLE compound file (such as a legacy .xls spreadsheet "
-            "or .doc document)"
-        )
+        return "an OLE compound file (such as a legacy .xls spreadsheet or .doc document)"
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return "a PNG image"
     if raw.startswith(b"\x1f\x8b"):
@@ -512,16 +503,11 @@ def _named_non_csv_text(text: str) -> str | None:
     if stripped.startswith("{\\rtf"):
         return "an RTF document"
     lowered = stripped.lower()
-    if lowered.startswith(
-        ("<!doctype html", "<html", "<head", "<body", "<table")
-    ):
+    if lowered.startswith(("<!doctype html", "<html", "<head", "<body", "<table")):
         return "an HTML document"
     for encoding in ("cp1256", "latin-1"):
         if stripped.startswith(_OLE_MAGIC.decode(encoding)):
-            return (
-                "an OLE compound file (such as a legacy .xls "
-                "spreadsheet or .doc document)"
-            )
+            return "an OLE compound file (such as a legacy .xls spreadsheet or .doc document)"
     if stripped.startswith("PK\x03\x04"):
         return "a ZIP-based spreadsheet (such as .xlsx)"
     if stripped.startswith("%PDF-"):
@@ -535,8 +521,7 @@ def _named_non_csv_text(text: str) -> str | None:
         # as punctuation-delimited with a newline in the message.
         return "a SQLite database file"
     if stripped.startswith("<?xml") or (
-        stripped.startswith("<")
-        and re.match(r"<[A-Za-z][\w.-]*(\s|>|/>)", stripped)
+        stripped.startswith("<") and re.match(r"<[A-Za-z][\w.-]*(\s|>|/>)", stripped)
     ):
         return "an XML document"
     if _looks_like_yaml(stripped):
@@ -565,9 +550,7 @@ def _looks_like_yaml(text: str) -> bool:
         return False
     if first.lstrip().startswith("- "):
         return True
-    return any(
-        key_value.match(line) or line[:1] in " \t" for line in lines[1:4]
-    )
+    return any(key_value.match(line) or line[:1] in " \t" for line in lines[1:4])
 
 
 def parse_import_text(text: str, format: str) -> list[dict[str, Any]]:
@@ -676,7 +659,7 @@ def parse_import_rows(text: str, format: str) -> list[tuple[int, dict[str, Any]]
                 ("\u00a7", "section-sign-delimited (§)"),
                 ("\u2022", "bullet-delimited (•)"),
                 ("\u00b7", "middle-dot-delimited (·)"),
-                ("\uff1b", "fullwidth-semicolon-delimited (；)"),
+                ("\uff1b", "fullwidth-semicolon-delimited (\uff1b)"),
                 ("\u061b", "Arabic-semicolon-delimited (؛)"),
                 ("\u060c", "Arabic-comma-delimited (،)"),
                 ("\u00a6", "broken-bar-delimited (¦)"),

@@ -135,8 +135,7 @@ def test_single_separator_before_three_digits_names_both_readings(
         ("\u09ec\u09e6\u09e6\u09e6.\u09ee\u09eb", "bengali digit", "6000.85"),
         ("\u09ec\u09e6\u09e6\u09e6,\u09ee\u09eb", "bengali digit", "6000.85"),
         (
-            "\U0001d7d4\U0001d7ce\U0001d7ce\U0001d7ce"
-            ".\U0001d7d6\U0001d7d3",
+            "\U0001d7d4\U0001d7ce\U0001d7ce\U0001d7ce.\U0001d7d6\U0001d7d3",
             "mathematical bold digit",
             "6000.85",
         ),

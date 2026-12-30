@@ -37,14 +37,14 @@ from kitward import (
     spare_parts,
     transfers,
 )
-from kitward.cli_dispatch_backoffice import dispatch_cash_drawer as dispatch_cash_drawer
 from kitward.cli_dispatch_backoffice import dispatch_accessory as dispatch_accessory
+from kitward.cli_dispatch_backoffice import dispatch_cash_drawer as dispatch_cash_drawer
 from kitward.cli_dispatch_backoffice import dispatch_customer_group as dispatch_customer_group
 from kitward.cli_dispatch_backoffice import dispatch_document as dispatch_document
-from kitward.cli_dispatch_backoffice import dispatch_lost_property as dispatch_lost_property
 from kitward.cli_dispatch_backoffice import dispatch_handover as dispatch_handover
 from kitward.cli_dispatch_backoffice import dispatch_insurance as dispatch_insurance
 from kitward.cli_dispatch_backoffice import dispatch_invoice as dispatch_invoice
+from kitward.cli_dispatch_backoffice import dispatch_lost_property as dispatch_lost_property
 from kitward.cli_dispatch_backoffice import dispatch_procurement as dispatch_procurement
 from kitward.cli_dispatch_backoffice import dispatch_report as dispatch_report
 from kitward.cli_dispatch_backoffice import dispatch_service_plan as dispatch_service_plan
@@ -63,8 +63,8 @@ from kitward.cli_dispatch_growth import dispatch_seasonal as dispatch_seasonal
 from kitward.cli_dispatch_growth import dispatch_survey as dispatch_survey
 from kitward.cli_dispatch_growth import dispatch_warranty_claim as dispatch_warranty_claim
 from kitward.cli_dispatch_ops import dispatch_consumable as dispatch_consumable
-from kitward.cli_dispatch_ops import dispatch_discount_code as dispatch_discount_code
 from kitward.cli_dispatch_ops import dispatch_deposit_plan as dispatch_deposit_plan
+from kitward.cli_dispatch_ops import dispatch_discount_code as dispatch_discount_code
 from kitward.cli_dispatch_ops import dispatch_disposal as dispatch_disposal
 from kitward.cli_dispatch_ops import dispatch_label as dispatch_label
 from kitward.cli_dispatch_ops import dispatch_meter as dispatch_meter
@@ -331,8 +331,13 @@ def dispatch_upkeep(store: Store, actor: str, args: argparse.Namespace) -> Resul
     if command == "spare-part":
         if action == "add":
             return spare_parts.add_spare_part(
-                store, actor, args.code, args.name, stock=args.stock,
-                reorder_level=args.reorder_level, unit_cost_cents=args.unit_cost,
+                store,
+                actor,
+                args.code,
+                args.name,
+                stock=args.stock,
+                reorder_level=args.reorder_level,
+                unit_cost_cents=args.unit_cost,
             ), 0
         if action == "list":
             return spare_parts.list_spare_parts(store, low_only=args.low), 0

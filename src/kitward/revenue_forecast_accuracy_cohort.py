@@ -36,9 +36,7 @@ def quote_status_at(quote: Mapping[str, Any], origin: datetime) -> str:
         return "lost"
     expiry = parse_instant(str(quote["starts_at"]), field="starts_at")
     if quote.get("valid_until") is not None:
-        expiry = min(
-            parse_instant(str(quote["valid_until"]), field="valid_until"), expiry
-        )
+        expiry = min(parse_instant(str(quote["valid_until"]), field="valid_until"), expiry)
     return "expired" if origin >= expiry else "open"
 
 

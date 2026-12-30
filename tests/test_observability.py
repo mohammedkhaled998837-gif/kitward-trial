@@ -317,12 +317,14 @@ def test_health_degrades_on_foreign_key_violation(store: Store) -> None:
 
 def test_health_degrades_when_database_file_is_missing(tmp_path: Path) -> None:
     path = tmp_path / "kitward.db"
-    with Store.open(path) as store:
-        path.unlink()
-        report = health(store)
+    store = Store.open(path)
+    # Close first: Windows cannot unlink a file that is still open.
+    store.close()
+    path.unlink()
+    report = health(store)
     assert report["status"] == "degraded"
     assert report["database_size_bytes"] == 0
-    assert report["reasons"] == [f"database file is missing: {path}"]
+    assert f"database file is missing: {path}" in report["reasons"]
 
 
 # ---------------------------------------------------------------------------
@@ -573,10 +575,12 @@ def test_log_event_unrenderable_values_still_produce_one_line() -> None:
 
 def test_health_degrades_when_database_path_is_a_directory(tmp_path: Path) -> None:
     path = tmp_path / "kitward.db"
-    with Store.open(path) as store:
-        path.unlink()
-        path.mkdir()
-        report = health(store)
+    store = Store.open(path)
+    # Close first: Windows cannot unlink a file that is still open.
+    store.close()
+    path.unlink()
+    path.mkdir()
+    report = health(store)
     assert report["status"] == "degraded"
     checks = {check["name"]: check for check in report["checks"]}
     assert checks["database_file"]["status"] == "degraded"

@@ -12,7 +12,15 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from kitward import accessories, asset_documents, cash_drawer, customer_groups, insurance, lost_property, shift_handover
+from kitward import (
+    accessories,
+    asset_documents,
+    cash_drawer,
+    customer_groups,
+    insurance,
+    lost_property,
+    shift_handover,
+)
 from kitward.cli_dispatch_ops import _json_mapping_file
 from kitward.cli_dispatch_report_support import Command, dispatch_commands
 from kitward.store import Store
@@ -135,6 +143,8 @@ def dispatch_accessory(store: Store, actor: str, args: argparse.Namespace) -> Re
         return result, 1 if result["warning"] else 0
     result = accessories.accessory_status(store, args.rental)
     return result, 1 if result["warning"] else 0
+
+
 def dispatch_lost_property(store: Store, actor: str, args: argparse.Namespace) -> Result:
     if args.action == "record":
         return lost_property.record_item(

@@ -80,6 +80,7 @@ def checked_validity_hours(validity_hours: int | None) -> int | None:
         )
     return validity_hours
 
+
 # One comparison evaluates at most this many requests. The cap keeps a
 # caller from turning a price check into an unbounded scan; comparing
 # more windows than this is a report, not a quote.

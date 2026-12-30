@@ -129,8 +129,7 @@ def partial_return(
         rental = rental_row(store, rental_id)
         if rental["status"] != "out":
             raise StateError(
-                f"rental {rental_id} is {rental['status']}, not out; "
-                "nothing on it can be returned",
+                f"rental {rental_id} is {rental['status']}, not out; nothing on it can be returned",
                 code="not_out",
             )
         checked_out_at = parse_instant(str(rental["checked_out_at"]), field="checked_out_at")

@@ -200,8 +200,17 @@ def health_check(store: Store) -> dict[str, Any]:
             # owner-only; loosening it (or a WAL sidecar holding the
             # same data) after open degrades health instead of
             # staying silently ok.
+            # Permission bits are only meaningful where the platform
+            # reports an effective user. Windows has no os.geteuid and
+            # its mode bits always read 0666, so checking them there
+            # would degrade health permanently; the checks list says
+            # plainly that permissions were not checked instead.
             exposed: list[tuple[str, Path, int]] = []
-            if file_stat is not None and stat.S_IMODE(file_stat.st_mode) & 0o077:
+            if (
+                hasattr(os, "geteuid")
+                and file_stat is not None
+                and stat.S_IMODE(file_stat.st_mode) & 0o077
+            ):
                 exposed.append(("database file", store.path, stat.S_IMODE(file_stat.st_mode)))
             for suffix in ("-wal", "-shm"):
                 sidecar = Path(f"{store.path}{suffix}")
@@ -213,8 +222,10 @@ def health_check(store: Store) -> dict[str, Any]:
                     reasons.append(f"database sidecar could not be inspected: {sidecar}")
                     file_status = "degraded"
                     continue
-                if stat.S_ISREG(sidecar_stat.st_mode) and (
-                    stat.S_IMODE(sidecar_stat.st_mode) & 0o077
+                if (
+                    hasattr(os, "geteuid")
+                    and stat.S_ISREG(sidecar_stat.st_mode)
+                    and stat.S_IMODE(sidecar_stat.st_mode) & 0o077
                 ):
                     exposed.append(
                         ("database sidecar", sidecar, stat.S_IMODE(sidecar_stat.st_mode))
@@ -278,6 +289,15 @@ def health_check(store: Store) -> dict[str, Any]:
             f"{maintenance_due} asset(s) due for service",
         ),
     ]
+
+    if not hasattr(os, "geteuid"):
+        checks.append(
+            check(
+                "file_permissions",
+                "ok",
+                "file permissions not checked on this platform",
+            )
+        )
 
     return {
         "status": "degraded" if reasons else "ok",

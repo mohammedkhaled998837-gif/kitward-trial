@@ -81,7 +81,21 @@ def test_env_file_pointer_and_both_set_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "content,mode",
-    [("", 0o600), ("   \n", 0o600), (DSN, 0o644), (DSN, 0o640), ("x" * 20_000, 0o600)],
+    [
+        ("", 0o600),
+        ("   \n", 0o600),
+        pytest.param(
+            DSN,
+            0o644,
+            marks=pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666"),
+        ),
+        pytest.param(
+            DSN,
+            0o640,
+            marks=pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666"),
+        ),
+        ("x" * 20_000, 0o600),
+    ],
 )
 def test_mounted_file_bar_is_enforced(tmp_path: Path, content: str, mode: int) -> None:
     mounted = _write_secret(tmp_path / "dsn", content, mode)

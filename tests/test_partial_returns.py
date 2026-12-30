@@ -28,9 +28,7 @@ def checked_out_with_line_deposits(
     return rentals.checkout(store, actor, reservation_id, START, deposit_held_cents)
 
 
-def test_partial_return_on_time_releases_proportional_deposit(
-    store: Store, actor: str
-) -> None:
+def test_partial_return_on_time_releases_proportional_deposit(store: Store, actor: str) -> None:
     rental = checked_out_with_line_deposits(store, actor)
     result = partial_returns.partial_return(store, actor, rental["id"], ["BRK-1"], END)
     assert result["status"] == "out"
@@ -52,14 +50,17 @@ def test_partial_return_on_time_releases_proportional_deposit(
         ledger.refund_deposit(store, actor, rental["id"], 1)
 
 
-def test_partial_late_charges_returned_lines_only_and_never_twice(
-    store: Store, actor: str
-) -> None:
+def test_partial_late_charges_returned_lines_only_and_never_twice(store: Store, actor: str) -> None:
     rental = checked_out_with_line_deposits(store, actor)
     # BRK-1 one late day: 1 x 50.00, not the summed 200.00.
     result = partial_returns.partial_return(
-        store, actor, rental["id"], ["BRK-1"], END + timedelta(days=1),
-        damage_cents=1_000, cleaning_cents=500,
+        store,
+        actor,
+        rental["id"],
+        ["BRK-1"],
+        END + timedelta(days=1),
+        damage_cents=1_000,
+        cleaning_cents=500,
     )
     assert result["late_days"] == 1
     assert charge_pairs(result["charges_added"]) == [
@@ -125,18 +126,14 @@ def _not_on_rental(store: Store, actor: str) -> None:
     partial_returns.partial_return(store, actor, rental["id"], ["EXC-1"], END)
 
 
-def test_list_partial_returns_unknown_rental_is_not_empty(
-    store: Store, actor: str
-) -> None:
+def test_list_partial_returns_unknown_rental_is_not_empty(store: Store, actor: str) -> None:
     with raises_code(NotFoundError, "not_found"):
         partial_returns.list_partial_returns(store, 999)
     rental = checked_out_with_line_deposits(store, actor)
     assert partial_returns.list_partial_returns(store, rental["id"]) == []
 
 
-def test_returned_line_can_check_out_while_rest_still_out(
-    store: Store, actor: str
-) -> None:
+def test_returned_line_can_check_out_while_rest_still_out(store: Store, actor: str) -> None:
     from conftest import insert_reservation
 
     rental = checked_out_with_line_deposits(store, actor)
@@ -157,13 +154,9 @@ def test_returned_line_can_check_out_while_rest_still_out(
     next_reservation = insert_reservation(
         store, customer_id, [(int(breaker["id"]), 5_000)], **window
     )
-    again = rentals.checkout(
-        store, actor, next_reservation, datetime(2026, 1, 9, 9, 0, tzinfo=UTC)
-    )
+    again = rentals.checkout(store, actor, next_reservation, datetime(2026, 1, 9, 9, 0, tzinfo=UTC))
     assert again["status"] == "out"
-    blocked = insert_reservation(
-        store, customer_id, [(int(excavator["id"]), 15_000)], **window
-    )
+    blocked = insert_reservation(store, customer_id, [(int(excavator["id"]), 15_000)], **window)
     with raises_code(StateError, "asset_unavailable"):
         rentals.checkout(store, actor, blocked, datetime(2026, 1, 9, 9, 0, tzinfo=UTC))
 
@@ -181,21 +174,36 @@ def test_partial_return_cli_shows_local_time_and_decimal_money(
         ),
     )
     _reservation, rental_id = hire_cli(
-        db, capsys, "CUST-1", "2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z",
-        "EXC-1", "BRK-1", deposit="300.00",
+        db,
+        capsys,
+        "CUST-1",
+        "2026-01-05T09:00:00Z",
+        "2026-01-07T09:00:00Z",
+        "EXC-1",
+        "BRK-1",
+        deposit="300.00",
     )
     result = cli_ok(
-        db, capsys, "rental", "return-partial", str(rental_id),
-        "--asset", "BRK-1", "--at", "2026-01-07T11:00:00+02:00",
-        "--timezone", "Africa/Cairo",
+        db,
+        capsys,
+        "rental",
+        "return-partial",
+        str(rental_id),
+        "--asset",
+        "BRK-1",
+        "--at",
+        "2026-01-07T11:00:00+02:00",
+        "--timezone",
+        "Africa/Cairo",
     )
     assert result["status"] == "out"
     assert result["remaining_assets"] == ["EXC-1"]
     assert result["deposit_releasable_cents"] == 7_500
     assert result["returned_at"] == "2026-01-07T09:00:00Z"
     assert result["returned_at_local"] == "2026-01-07T11:00:00+02:00"
-    rows = cli_ok(db, capsys, "rental", "partial-returns", str(rental_id),
-                  "--timezone", "Africa/Cairo")
+    rows = cli_ok(
+        db, capsys, "rental", "partial-returns", str(rental_id), "--timezone", "Africa/Cairo"
+    )
     assert [row["asset_code"] for row in rows] == ["BRK-1"]
     # Text output renders the 75.00 share as a decimal, never bare cents.
     assert run_cli(db, "rental", "partial-returns", str(rental_id)) == 0
@@ -233,16 +241,12 @@ def test_extension_after_partial_return_charges_lines_still_out_only(
     assert balance_cents(store) == 40_000 + 15_000
 
 
-def test_returned_line_can_be_rebooked_inside_original_window(
-    store: Store, actor: str
-) -> None:
+def test_returned_line_can_be_rebooked_inside_original_window(store: Store, actor: str) -> None:
     from conftest import insert_reservation
 
     rental = checked_out_with_line_deposits(store, actor)
     # BRK-1 back a day early; the original window runs to END.
-    partial_returns.partial_return(
-        store, actor, rental["id"], ["BRK-1"], START + timedelta(days=1)
-    )
+    partial_returns.partial_return(store, actor, rental["id"], ["BRK-1"], START + timedelta(days=1))
     # Back means turnaround first; ready at the return instant, so the
     # rebooking window below is about the rental, not the inspection.
     turnaround.mark_ready(store, actor, "BRK-1", at=START + timedelta(days=1))
@@ -285,8 +289,7 @@ def test_migration_11_upgrades_a_version_10_database(tmp_path: Path) -> None:
         opened.connection.execute("DELETE FROM schema_migrations WHERE version >= 11")
     with Store.open(path) as reopened:
         table = reopened.fetch_one(
-            "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND name = 'rental_line_returns'"
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rental_line_returns'"
         )
         assert table is not None
         version = reopened.fetch_one("SELECT MAX(version) AS v FROM schema_migrations")

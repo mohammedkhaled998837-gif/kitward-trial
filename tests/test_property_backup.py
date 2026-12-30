@@ -221,7 +221,9 @@ def test_seeded_round_trip_is_exact_and_isolated(store: Store, tmp_path: Path) -
     backup = tmp_path / "nested" / "world.bak"
     result = backup_database(store, backup)
     assert result == {"path": str(backup), "bytes": backup.stat().st_size}
-    assert result["bytes"] > 0 and _mode(backup) == 0o600
+    assert result["bytes"] > 0
+    if os.name != "nt":  # Windows mode bits always read 0666
+        assert _mode(backup) == 0o600
     assert _snapshot(backup) == before
     assert [entry.name for entry in backup.parent.iterdir()] == ["world.bak"]
     backup_digest = _digest(backup)
@@ -234,7 +236,8 @@ def test_seeded_round_trip_is_exact_and_isolated(store: Store, tmp_path: Path) -
     result = restore_database(backup, restored)
     expected = {"path": str(restored), "bytes": restored.stat().st_size, "schema_version": CURRENT}
     assert result == expected
-    assert _mode(restored) == 0o600
+    if os.name != "nt":
+        assert _mode(restored) == 0o600
     assert _snapshot(restored) == before
     assert _digest(backup) == backup_digest  # restore never writes its source
     with Store.open(restored) as copy:
@@ -384,11 +387,15 @@ def test_destination_laws(store: Store, tmp_path: Path) -> None:
     restore_database(backup, link, overwrite=True)
     assert victim.read_text(encoding="utf-8") == "keep me"
     assert hard.read_text(encoding="utf-8") == "keep me"
-    assert not link.is_symlink() and _mode(link) == 0o600
+    assert not link.is_symlink()
+    if os.name != "nt":
+        assert _mode(link) == 0o600
     assert _snapshot(link) == before
     backup_database(store, hard, overwrite=True)
     assert victim.read_text(encoding="utf-8") == "keep me"
-    assert _mode(hard) == 0o600 and _snapshot(hard) == before
+    assert _snapshot(hard) == before
+    if os.name != "nt":
+        assert _mode(hard) == 0o600
     for destination in (tmp_path, victim / "child.db"):
         with raises_code(EnvironmentError_, "bad_destination"):
             backup_database(store, destination, overwrite=True)

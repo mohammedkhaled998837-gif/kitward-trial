@@ -26,8 +26,8 @@ from kitward import (
     transfer_io,
 )
 from kitward.cli_commands import (
-    dispatch_cash_drawer,
     dispatch_accessory,
+    dispatch_cash_drawer,
     dispatch_claim,
     dispatch_consumable,
     dispatch_contract_rate,

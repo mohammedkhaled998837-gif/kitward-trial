@@ -13,6 +13,7 @@ from kitward.errors import EnvironmentError_, ValidationError
 from kitward.store import Store
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
 def test_open_creates_owner_only_database_and_migrates(tmp_path: Path) -> None:
     path = tmp_path / "nested" / "kitward.db"
     with Store.open(path) as store:
@@ -67,6 +68,7 @@ def test_open_refuses_non_path_values_typed() -> None:
         assert len(str(raised.value)) < 200
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
 def test_open_tightens_loose_existing_database_permissions(tmp_path: Path) -> None:
     path = tmp_path / "kitward.db"
     with Store.open(path):

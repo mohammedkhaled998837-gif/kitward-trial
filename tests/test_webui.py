@@ -508,8 +508,9 @@ def test_setup_form_reopens_with_saved_values(tmp_path: Path) -> None:
 
     # Before setup the fields are empty: nothing is assumed.
     before = form_fields(screen.get().text, "/setup")
-    assert [before[field] for field in
-            ("name", "timezone", "currency", "tax_percent", "terms_days")] == [""] * 5
+    assert [
+        before[field] for field in ("name", "timezone", "currency", "tax_percent", "terms_days")
+    ] == [""] * 5
 
     saved = assert_ok(
         screen.post(
@@ -562,36 +563,48 @@ def test_cross_site_fetch_metadata_and_foreign_referer_are_403(tmp_path: Path) -
     screen = make_screen(tmp_path)
     fields = form_fields(screen.get().text, "/setup")
     fields.update(
-        {"name": "Evil Hire", "timezone": "Africa/Cairo", "currency": "USD",
-         "tax_percent": "99", "terms_days": "1"}
+        {
+            "name": "Evil Hire",
+            "timezone": "Africa/Cairo",
+            "currency": "USD",
+            "tax_percent": "99",
+            "terms_days": "1",
+        }
     )
     body = urlencode(fields).encode()
-    base = {"content-type": "application/x-www-form-urlencoded",
-            "content-length": str(len(body))}
+    base = {"content-type": "application/x-www-form-urlencoded", "content-length": str(len(body))}
     # No Origin at all: the explicit cross-site signals alone refuse,
     # and the saved setup does not move.
-    for signal in ({"sec-fetch-site": "cross-site"},
-                   {"sec-fetch-site": "same-site"},
-                   {"referer": "https://example.com/attack.html"},
-                   {"referer": "http://example.com/attack.html"}):
+    for signal in (
+        {"sec-fetch-site": "cross-site"},
+        {"sec-fetch-site": "same-site"},
+        {"referer": "https://example.com/attack.html"},
+        {"referer": "http://example.com/attack.html"},
+    ):
         reply = screen.request("POST", "/setup", body, {**base, **signal})
         assert reply.status == 403, (signal, reply)
         assert rows(screen.db_path, "SELECT name, currency, tax_percent FROM shop_settings") == [
             ("Harbor Hire", "EGP", 0)
         ]
     # A cross-site GET is an ordinary link click, not a mutation.
-    landing = screen.request("GET", "/", b"", {"sec-fetch-site": "cross-site",
-                                               "referer": "https://example.com/"})
+    landing = screen.request(
+        "GET", "/", b"", {"sec-fetch-site": "cross-site", "referer": "https://example.com/"}
+    )
     assert landing.status == 200, landing
     # The screen's own form habits still save: same-origin fetch
     # metadata with a local Referer, no Origin needed.
     fields["name"] = "Harbor Hire Renamed"
     own_body = urlencode(fields).encode()
     own = screen.request(
-        "POST", "/setup", own_body,
-        {"content-type": "application/x-www-form-urlencoded",
-         "content-length": str(len(own_body)),
-         "sec-fetch-site": "same-origin", "referer": f"{ORIGIN}/"},
+        "POST",
+        "/setup",
+        own_body,
+        {
+            "content-type": "application/x-www-form-urlencoded",
+            "content-length": str(len(own_body)),
+            "sec-fetch-site": "same-origin",
+            "referer": f"{ORIGIN}/",
+        },
     )
     assert_ok(own)
     assert rows(screen.db_path, "SELECT name FROM shop_settings") == [("Harbor Hire Renamed",)]
@@ -613,19 +626,25 @@ def test_other_local_port_and_fetch_none_are_403(tmp_path: Path) -> None:
     screen = make_screen(tmp_path)
     fields = form_fields(screen.get().text, "/setup")
     fields.update(
-        {"name": "Evil Hire", "timezone": "Africa/Cairo", "currency": "USD",
-         "tax_percent": "99", "terms_days": "1"}
+        {
+            "name": "Evil Hire",
+            "timezone": "Africa/Cairo",
+            "currency": "USD",
+            "tax_percent": "99",
+            "terms_days": "1",
+        }
     )
     body = urlencode(fields).encode()
-    base = {"content-type": "application/x-www-form-urlencoded",
-            "content-length": str(len(body))}
+    base = {"content-type": "application/x-www-form-urlencoded", "content-length": str(len(body))}
     # Another program on this same computer, on another port, is not
     # this screen: its Origin, its Referer, and a fetch the browser
     # labels "none" (typed or bookmarked, never this form) all refuse.
-    for signal in ({"origin": "http://127.0.0.1:9999"},
-                   {"origin": "http://localhost:9999"},
-                   {"referer": "http://127.0.0.1:9999/attack.html"},
-                   {"sec-fetch-site": "none"}):
+    for signal in (
+        {"origin": "http://127.0.0.1:9999"},
+        {"origin": "http://localhost:9999"},
+        {"referer": "http://127.0.0.1:9999/attack.html"},
+        {"sec-fetch-site": "none"},
+    ):
         reply = screen.request("POST", "/setup", body, {**base, **signal})
         assert reply.status == 403, (signal, reply)
         assert rows(screen.db_path, "SELECT name, currency, tax_percent FROM shop_settings") == [
@@ -635,10 +654,16 @@ def test_other_local_port_and_fetch_none_are_403(tmp_path: Path) -> None:
     fields["name"] = "Harbor Hire Renamed"
     own_body = urlencode(fields).encode()
     own = screen.request(
-        "POST", "/setup", own_body,
-        {"content-type": "application/x-www-form-urlencoded",
-         "content-length": str(len(own_body)), "origin": ORIGIN,
-         "sec-fetch-site": "same-origin", "referer": f"{ORIGIN}/"},
+        "POST",
+        "/setup",
+        own_body,
+        {
+            "content-type": "application/x-www-form-urlencoded",
+            "content-length": str(len(own_body)),
+            "origin": ORIGIN,
+            "sec-fetch-site": "same-origin",
+            "referer": f"{ORIGIN}/",
+        },
     )
     assert_ok(own)
     assert rows(screen.db_path, "SELECT name FROM shop_settings") == [("Harbor Hire Renamed",)]
@@ -687,9 +712,9 @@ def test_manual_asset_serial_shares_import_validation(tmp_path: Path) -> None:
     ]
     # Good paths unchanged: a single visible space in a serial lands.
     assert_ok(screen.post("/asset", _asset_form("LIFT-33", "Lift", "SN11 002")))
-    assert rows(
-        screen.db_path, "SELECT serial FROM assets WHERE code = 'LIFT-33'"
-    ) == [("SN11 002",)]
+    assert rows(screen.db_path, "SELECT serial FROM assets WHERE code = 'LIFT-33'") == [
+        ("SN11 002",)
+    ]
 
 
 def test_manual_names_with_no_letter_or_digit_are_refused(tmp_path: Path) -> None:
@@ -699,21 +724,15 @@ def test_manual_names_with_no_letter_or_digit_are_refused(tmp_path: Path) -> Non
     # name is made of, and the form stays there to correct in.
     screen = make_screen(tmp_path)
     add_registry(screen)
-    category = assert_refused(
-        screen.post("/category", {"code": "CAT-9", "name": "\u064b\u064c"})
-    )
+    category = assert_refused(screen.post("/category", {"code": "CAT-9", "name": "\u064b\u064c"}))
     assert "combining marks" in category.text
     assert "no letter or digit" in category.text
     assert form_fields(category.text, "/category")
-    asset = assert_refused(
-        screen.post("/asset", _asset_form("LIFT-35", "\u0640\u0640\u0640", ""))
-    )
+    asset = assert_refused(screen.post("/asset", _asset_form("LIFT-35", "\u0640\u0640\u0640", "")))
     assert "tatweel" in asset.text
     assert "no letter or digit" in asset.text
     assert form_fields(asset.text, "/asset")
-    depot = assert_refused(
-        screen.post("/depot", {"code": "DEP-9", "name": "\u200b\u200b"})
-    )
+    depot = assert_refused(screen.post("/depot", {"code": "DEP-9", "name": "\u200b\u200b"}))
     assert "invisible" in depot.text
     assert form_fields(depot.text, "/depot")
     assert count(screen.db_path, "categories") == 1
@@ -722,9 +741,7 @@ def test_manual_names_with_no_letter_or_digit_are_refused(tmp_path: Path) -> Non
     # Good paths unchanged: a vocalised Arabic name and a digit name land.
     assert_ok(screen.post("/category", {"code": "CAT-10", "name": "سَلْمَى"}))
     assert_ok(screen.post("/asset", _asset_form("LIFT-39", "3M Lift", "")))
-    assert rows(screen.db_path, "SELECT name FROM categories WHERE code = 'CAT-10'") == [
-        ("سَلْمَى",)
-    ]
+    assert rows(screen.db_path, "SELECT name FROM categories WHERE code = 'CAT-10'") == [("سَلْمَى",)]
 
 
 def test_refused_asset_form_keeps_typed_values(tmp_path: Path) -> None:
@@ -771,43 +788,58 @@ def test_restore_over_existing_names_the_overwrite_box(tmp_path: Path) -> None:
     backup_file = tmp_path / "backup.db"
     restored = tmp_path / "restored.db"
     assert_ok(screen.post("/backup", {"destination": str(backup_file)}))
-    assert_ok(screen.post(
-        "/restore", {"source": str(backup_file), "destination": str(restored)}))
+    assert_ok(screen.post("/restore", {"source": str(backup_file), "destination": str(restored)}))
     before = restored.read_bytes()
-    reply = assert_refused(screen.post(
-        "/restore", {"source": str(backup_file), "destination": str(restored)}))
+    reply = assert_refused(
+        screen.post("/restore", {"source": str(backup_file), "destination": str(restored)})
+    )
     assert "already exists" in reply.text
     assert "tick &quot;Overwrite the destination if it already exists&quot;" in reply.text
     assert restored.read_bytes() == before
     # Ticking the named box is the way through, and it works.
-    assert_ok(screen.post(
-        "/restore",
-        {"source": str(backup_file), "destination": str(restored),
-         "overwrite": "true"}))
+    assert_ok(
+        screen.post(
+            "/restore",
+            {"source": str(backup_file), "destination": str(restored), "overwrite": "true"},
+        )
+    )
 
 
 def taxed_rental(tmp_path: Path) -> tuple[Screen, str]:
     """A returned 2-day drill rental: charges 50.00, tax 10% = 5.00."""
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(screen.post("/setup", {
-        "name": "Harbor Hire", "timezone": "Africa/Cairo", "currency": "EGP",
-        "tax_percent": "10", "terms_days": "14"}))
+    assert_ok(
+        screen.post(
+            "/setup",
+            {
+                "name": "Harbor Hire",
+                "timezone": "Africa/Cairo",
+                "currency": "EGP",
+                "tax_percent": "10",
+                "terms_days": "14",
+            },
+        )
+    )
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
-    preview = assert_ok(screen.preview(
-        "bookings",
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,DRILL-1,27/12/2027,29/12/2027\n",
-        filename="bookings.csv", date_format="%d/%m/%Y"))
+    preview = assert_ok(
+        screen.preview(
+            "bookings",
+            b"customer_code,asset_code,starts_on,ends_on\nCUST-1,DRILL-1,27/12/2027,29/12/2027\n",
+            filename="bookings.csv",
+            date_format="%d/%m/%Y",
+        )
+    )
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     reservation_id = rows(screen.db_path, "SELECT id FROM reservations")[0][0]
     base = f"/reservations/{reservation_id}"
-    assert_ok(screen.post(f"{base}/checkout",
-                          {"deposit_held": "100.00", "at": "2027-12-27T09:00"}))
-    assert_ok(screen.post(f"{base}/return",
-                          {"at": "2027-12-29T09:00", "damage": "0.00",
-                           "cleaning": "0.00"}))
+    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2027-12-27T09:00"}))
+    assert_ok(
+        screen.post(
+            f"{base}/return", {"at": "2027-12-29T09:00", "damage": "0.00", "cleaning": "0.00"}
+        )
+    )
     assert rows(screen.db_path, "SELECT SUM(amount_cents) FROM charges") == [(5000,)]
     return screen, base
 
@@ -834,9 +866,9 @@ def test_payment_prefilled_including_tax_until_zero(tmp_path: Path) -> None:
     home = screen.get()
     assert "balance due including tax 0.00 EGP" in home.text
     assert f'action="{base}/pay"' not in home.text
-    assert rows(screen.db_path,
-                "SELECT SUM(amount_cents) FROM payments WHERE kind = 'payment'"
-                ) == [(5500,)]
+    assert rows(
+        screen.db_path, "SELECT SUM(amount_cents) FROM payments WHERE kind = 'payment'"
+    ) == [(5500,)]
 
 
 def test_overpayment_refused_and_payment_correctable(tmp_path: Path) -> None:
@@ -846,18 +878,15 @@ def test_overpayment_refused_and_payment_correctable(tmp_path: Path) -> None:
     reply = assert_refused(screen.post(f"{base}/pay", {"amount": "999.00"}))
     assert "944.00 EGP more than the 55.00 EGP balance due including tax" in reply.text
     assert "nothing was recorded" in reply.text
-    assert rows(screen.db_path,
-                "SELECT COUNT(*) FROM payments WHERE kind = 'payment'") == [(0,)]
+    assert rows(screen.db_path, "SELECT COUNT(*) FROM payments WHERE kind = 'payment'") == [(0,)]
     # A payment entered by mistake can be handed back from the screen,
     # in part or in full, and the balance due follows.
     assert_ok(screen.post(f"{base}/pay", {"amount": "55.00", "method": "cash"}))
     home = screen.get()
     assert f'action="{base}/correct-payment"' in home.text
-    reply = assert_refused(
-        screen.post(f"{base}/correct-payment", {"amount": "56.00"}))
+    reply = assert_refused(screen.post(f"{base}/correct-payment", {"amount": "56.00"}))
     assert "more than the 55.00 EGP recorded as paid" in reply.text
-    assert_ok(screen.post(f"{base}/correct-payment",
-                          {"amount": "55.00", "method": "cash"}))
+    assert_ok(screen.post(f"{base}/correct-payment", {"amount": "55.00", "method": "cash"}))
     home = screen.get()
     assert "balance due including tax 55.00 EGP" in home.text
     assert form_fields(home.text, f"{base}/pay")["amount"] == "55.00"
@@ -884,11 +913,14 @@ def test_tax_change_does_not_rewrite_paid_invoice(tmp_path: Path) -> None:
     assert "Balance due 0.00 EGP" in invoice.text
     # A rental checked out after the change takes the new rate: the
     # same drill for two more days is 50.00 + 20% = 60.00.
-    preview = assert_ok(screen.preview(
-        "bookings",
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,DRILL-1,05/01/2028,07/01/2028\n",
-        filename="bookings2.csv", date_format="%d/%m/%Y"))
+    preview = assert_ok(
+        screen.preview(
+            "bookings",
+            b"customer_code,asset_code,starts_on,ends_on\nCUST-1,DRILL-1,05/01/2028,07/01/2028\n",
+            filename="bookings2.csv",
+            date_format="%d/%m/%Y",
+        )
+    )
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     second = rows(screen.db_path, "SELECT MAX(id) FROM reservations")[0][0]
@@ -905,13 +937,19 @@ def test_tax_change_does_not_rewrite_paid_invoice(tmp_path: Path) -> None:
 
     with Store.open(screen.db_path) as store:
         turnaround.mark_ready(
-            store, "operator", "DRILL-1",
-            at=datetime(2028, 1, 4, 9, 0, tzinfo=ZoneInfo("Africa/Cairo")))
-    assert_ok(screen.post(f"{base2}/checkout",
-                          {"deposit_held": "100.00", "at": "2028-01-05T09:00"}))
-    assert_ok(screen.post(f"{base2}/return",
-                          {"at": "2028-01-07T09:00", "damage": "0.00",
-                           "cleaning": "0.00"}))
+            store,
+            "operator",
+            "DRILL-1",
+            at=datetime(2028, 1, 4, 9, 0, tzinfo=ZoneInfo("Africa/Cairo")),
+        )
+    assert_ok(
+        screen.post(f"{base2}/checkout", {"deposit_held": "100.00", "at": "2028-01-05T09:00"})
+    )
+    assert_ok(
+        screen.post(
+            f"{base2}/return", {"at": "2028-01-07T09:00", "damage": "0.00", "cleaning": "0.00"}
+        )
+    )
     home = screen.get()
     assert "tax 20% = 10.00 EGP" in home.text
     assert "balance due including tax 60.00 EGP" in home.text
@@ -919,35 +957,31 @@ def test_tax_change_does_not_rewrite_paid_invoice(tmp_path: Path) -> None:
     assert "tax 10% = 5.00 EGP" in home.text
 
 
-def test_deposit_applied_to_balance_leaves_held_and_correction_frees_it(
-        tmp_path: Path) -> None:
+def test_deposit_applied_to_balance_leaves_held_and_correction_frees_it(tmp_path: Path) -> None:
     # Walk 12 stop: refund part of the 100.00 deposit, keep the rest
     # against the balance with method "deposit" — held stayed at the
     # applied amount forever and correcting it freed nothing.
     screen, base = taxed_rental(tmp_path)
-    assert_ok(screen.post(f"{base}/refund-deposit",
-                          {"amount": "40.00", "method": "cash"}))
-    assert_ok(screen.post(f"{base}/pay",
-                          {"amount": "55.00", "method": "deposit"}))
+    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "40.00", "method": "cash"}))
+    assert_ok(screen.post(f"{base}/pay", {"amount": "55.00", "method": "deposit"}))
     home = screen.get()
     assert "balance due including tax 0.00 EGP" in home.text
-    assert "Deposit held 100.00 EGP, refunded 40.00 EGP, " \
-           "applied to balance 55.00 EGP, remaining 5.00 EGP" in home.text
+    assert (
+        "Deposit held 100.00 EGP, refunded 40.00 EGP, "
+        "applied to balance 55.00 EGP, remaining 5.00 EGP" in home.text
+    )
     # Balances table: only the unspent 5.00 is still held.
     assert "<td>5.00 EGP</td></tr>" in home.text
     assert form_fields(home.text, f"{base}/refund-deposit")["amount"] == "5.00"
     # Correcting the deposit payment frees it: balance back up, the
     # 55.00 refundable again beside the 5.00 never applied.
-    reply = assert_ok(screen.post(f"{base}/correct-payment",
-                                  {"amount": "55.00"}))
-    assert "55.00 EGP of deposit kept against the balance is " \
-           "refundable again" in reply.text
+    reply = assert_ok(screen.post(f"{base}/correct-payment", {"amount": "55.00"}))
+    assert "55.00 EGP of deposit kept against the balance is refundable again" in reply.text
     home = screen.get()
     assert "balance due including tax 55.00 EGP" in home.text
     assert "remaining 60.00 EGP" in home.text
     assert "<td>60.00 EGP</td></tr>" in home.text
-    assert_ok(screen.post(f"{base}/refund-deposit",
-                          {"amount": "60.00", "method": "cash"}))
+    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "60.00", "method": "cash"}))
     home = screen.get()
     assert "remaining 0.00 EGP" in home.text
     assert f'action="{base}/refund-deposit"' not in home.text
@@ -958,16 +992,15 @@ def test_currency_change_refused_once_rentals_exist(tmp_path: Path) -> None:
     # invoice at the same numbers, with no warning.
     screen, base = taxed_rental(tmp_path)
     assert_ok(screen.post(f"{base}/pay", {"amount": "55.00", "method": "cash"}))
-    reply = assert_refused(screen.post(
-        "/setup", {"currency": "USD", "timezone": "UTC"}))
+    reply = assert_refused(screen.post("/setup", {"currency": "USD", "timezone": "UTC"}))
     assert reply.status == 409
     assert "currency cannot change from EGP to USD" in reply.text
     assert "invoices were issued in EGP" in reply.text
     assert "Nothing was saved" in reply.text
     # Setup, invoice and balances still read EGP at the same amounts.
-    assert rows(screen.db_path,
-                "SELECT currency, timezone FROM shop_settings") == [
-        ("EGP", "Africa/Cairo")]
+    assert rows(screen.db_path, "SELECT currency, timezone FROM shop_settings") == [
+        ("EGP", "Africa/Cairo")
+    ]
     invoice = screen.get(f"{base}/invoice")
     assert "Total 55.00 EGP" in invoice.text
     assert "USD" not in invoice.text
@@ -977,9 +1010,18 @@ def test_currency_change_refused_once_rentals_exist(tmp_path: Path) -> None:
     # correction is still allowed.
     assert_ok(screen.post("/setup", {"tax_percent": "20"}))
     fresh = Screen(tmp_path / "fresh.db")
-    assert_ok(fresh.post("/setup", {
-        "name": "Harbor Hire", "timezone": "Africa/Cairo", "currency": "EGP",
-        "tax_percent": "10", "terms_days": "14"}))
+    assert_ok(
+        fresh.post(
+            "/setup",
+            {
+                "name": "Harbor Hire",
+                "timezone": "Africa/Cairo",
+                "currency": "EGP",
+                "tax_percent": "10",
+                "terms_days": "14",
+            },
+        )
+    )
     assert_ok(fresh.post("/setup", {"currency": "USD"}))
     assert rows(fresh.db_path, "SELECT currency FROM shop_settings") == [("USD",)]
 
@@ -989,42 +1031,60 @@ def test_deposit_held_differing_needs_confirmation(tmp_path: Path) -> None:
     # 200.00 against 150.00) was recorded with no word, so a dropped
     # digit left the shop under-secured and unflagged.
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(screen.post("/setup", {
-        "name": "Harbor Hire", "timezone": "Africa/Cairo", "currency": "EGP",
-        "tax_percent": "10", "terms_days": "14"}))
+    assert_ok(
+        screen.post(
+            "/setup",
+            {
+                "name": "Harbor Hire",
+                "timezone": "Africa/Cairo",
+                "currency": "EGP",
+                "tax_percent": "10",
+                "terms_days": "14",
+            },
+        )
+    )
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
-    preview = assert_ok(screen.preview(
-        "bookings",
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,DRILL-1,27/12/2027,29/12/2027\n",
-        filename="bookings.csv", date_format="%d/%m/%Y"))
+    preview = assert_ok(
+        screen.preview(
+            "bookings",
+            b"customer_code,asset_code,starts_on,ends_on\nCUST-1,DRILL-1,27/12/2027,29/12/2027\n",
+            filename="bookings.csv",
+            date_format="%d/%m/%Y",
+        )
+    )
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     reservation_id = rows(screen.db_path, "SELECT id FROM reservations")[0][0]
     base = f"/reservations/{reservation_id}"
     # Short, unconfirmed: refused by name, nothing checked out.
-    reply = assert_refused(screen.post(
-        f"{base}/checkout", {"deposit_held": "50.00", "at": "2027-12-27T09:00"}))
+    reply = assert_refused(
+        screen.post(f"{base}/checkout", {"deposit_held": "50.00", "at": "2027-12-27T09:00"})
+    )
     assert reply.status == 409
     assert "50.00 EGP short of the booking deposit of 100.00 EGP" in reply.text
     assert "nothing was checked out" in reply.text
     assert rows(screen.db_path, "SELECT COUNT(*) FROM rentals") == [(0,)]
     # Over, unconfirmed: refused the same way.
-    reply = assert_refused(screen.post(
-        f"{base}/checkout", {"deposit_held": "200.00", "at": "2027-12-27T09:00"}))
+    reply = assert_refused(
+        screen.post(f"{base}/checkout", {"deposit_held": "200.00", "at": "2027-12-27T09:00"})
+    )
     assert "100.00 EGP more than the booking deposit of 100.00 EGP" in reply.text
     assert rows(screen.db_path, "SELECT COUNT(*) FROM rentals") == [(0,)]
     # Confirmed short: recorded, named in the reply, and flagged on
     # the booking until the deposit is settled.
-    reply = assert_ok(screen.post(
-        f"{base}/checkout",
-        {"deposit_held": "50.00", "at": "2027-12-27T09:00",
-         "deposit_differs_ok": "true"}))
+    reply = assert_ok(
+        screen.post(
+            f"{base}/checkout",
+            {"deposit_held": "50.00", "at": "2027-12-27T09:00", "deposit_differs_ok": "true"},
+        )
+    )
     assert "50.00 EGP short of the 100.00 EGP booking deposit" in reply.text
     home = screen.get()
-    assert "Deposit shortfall: held 50.00 EGP is 50.00 EGP short of the " \
-           "100.00 EGP booking deposit" in home.text
+    assert (
+        "Deposit shortfall: held 50.00 EGP is 50.00 EGP short of the "
+        "100.00 EGP booking deposit" in home.text
+    )
 
 
 def test_over_holding_deposit_needs_the_box_ticked(tmp_path: Path) -> None:
@@ -1034,20 +1094,42 @@ def test_over_holding_deposit_needs_the_box_ticked(tmp_path: Path) -> None:
     # liability the shop never took. The form is filled as rendered,
     # so the unticked box sends nothing, as a browser sends it.
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(screen.post("/setup", {
-        "name": "Harbor Hire", "timezone": "Africa/Cairo", "currency": "EGP",
-        "tax_percent": "14", "terms_days": "30"}))
+    assert_ok(
+        screen.post(
+            "/setup",
+            {
+                "name": "Harbor Hire",
+                "timezone": "Africa/Cairo",
+                "currency": "EGP",
+                "tax_percent": "14",
+                "terms_days": "30",
+            },
+        )
+    )
     add_registry(screen)
-    assert_ok(screen.post("/asset", {
-        "code": "SAW-1", "name": "Saw", "category_code": "TOOLS",
-        "depot_code": "MAIN", "daily_rate": "40.00", "deposit": "150.00",
-        "replacement": "800.00"}))
+    assert_ok(
+        screen.post(
+            "/asset",
+            {
+                "code": "SAW-1",
+                "name": "Saw",
+                "category_code": "TOOLS",
+                "depot_code": "MAIN",
+                "daily_rate": "40.00",
+                "deposit": "150.00",
+                "replacement": "800.00",
+            },
+        )
+    )
     import_customers(screen, GOOD_CUSTOMER)
-    preview = assert_ok(screen.preview(
-        "bookings",
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,SAW-1,28/12/2027,29/12/2027\n",
-        filename="bookings.csv", date_format="%d/%m/%Y"))
+    preview = assert_ok(
+        screen.preview(
+            "bookings",
+            b"customer_code,asset_code,starts_on,ends_on\nCUST-1,SAW-1,28/12/2027,29/12/2027\n",
+            filename="bookings.csv",
+            date_format="%d/%m/%Y",
+        )
+    )
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     reservation_id = rows(screen.db_path, "SELECT id FROM reservations")[0][0]
@@ -1055,17 +1137,19 @@ def test_over_holding_deposit_needs_the_box_ticked(tmp_path: Path) -> None:
     fields = form_fields(screen.get().text, f"{base}/checkout")
     assert "deposit_differs_ok" not in fields
     for held in ("200.00", "2000.00"):
-        reply = assert_refused(screen.post(
-            f"{base}/checkout", {"deposit_held": held, "at": "2027-12-28T10:00"}))
+        reply = assert_refused(
+            screen.post(f"{base}/checkout", {"deposit_held": held, "at": "2027-12-28T10:00"})
+        )
         assert reply.status == 409
         assert "more than the booking deposit of 150.00 EGP" in reply.text
         assert "nothing was checked out" in reply.text
         assert rows(screen.db_path, "SELECT COUNT(*) FROM rentals") == [(0,)]
     # Ticked, the same 200.00 is recorded deliberately and named.
-    reply = assert_ok(screen.post(
-        f"{base}/checkout",
-        {"deposit_held": "200.00", "at": "2027-12-28T10:00",
-         "deposit_differs_ok": "true"}))
+    reply = assert_ok(
+        screen.post(
+            f"{base}/checkout",
+            {"deposit_held": "200.00", "at": "2027-12-28T10:00", "deposit_differs_ok": "true"},
+        )
+    )
     assert "50.00 EGP more than the 150.00 EGP booking deposit" in reply.text
-    assert rows(screen.db_path,
-                "SELECT deposit_held_cents FROM rentals") == [(20000,)]
+    assert rows(screen.db_path, "SELECT deposit_held_cents FROM rentals") == [(20000,)]

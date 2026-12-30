@@ -26,9 +26,7 @@ def _import_customers(
         path.write_bytes(content)
     else:
         path.write_text(content, encoding="utf-8")
-    return run_cli_json(
-        str(tmp_path / "kitward.db"), capsys, "import", "customers", str(path)
-    )
+    return run_cli_json(str(tmp_path / "kitward.db"), capsys, "import", "customers", str(path))
 
 
 def _one_row_error(
@@ -92,8 +90,9 @@ def test_windows_1256_bookings_file_is_a_named_refusal(
 ) -> None:
     path = tmp_path / "bookings.csv"
     path.write_bytes(
-        "customer_code,asset_code,starts_on,ends_on\n"
-        "CUST-9,DRILL-1,2027-12-27,2027-12-29\n".encode("windows-1256")
+        "customer_code,asset_code,starts_on,ends_on\nCUST-9,DRILL-1,2027-12-27,2027-12-29\n".encode(
+            "windows-1256"
+        )
         + "أ".encode("windows-1256")
     )
     code, document = run_cli_json(
@@ -124,9 +123,7 @@ def test_empty_credit_limit_is_refused_not_guessed_as_no_limit(
 def test_header_only_customer_file_warns_nothing_imported(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, document = _import_customers(
-        tmp_path, capsys, "code,name,contact,credit_limit\n"
-    )
+    code, document = _import_customers(tmp_path, capsys, "code,name,contact,credit_limit\n")
     assert code == 1
     assert document["imported"] == 0
     assert document["errors"] == []
@@ -153,9 +150,7 @@ def test_semicolon_file_decimal_comma_refusal_names_the_cause(
     code, document = _import_customers(
         tmp_path,
         capsys,
-        "code;name;contact;credit_limit\n"
-        "CUST-20;Decimal Comma;;300,00\n"
-        "CUST-21;Good Row;;300.00\n",
+        "code;name;contact;credit_limit\nCUST-20;Decimal Comma;;300,00\nCUST-21;Good Row;;300.00\n",
     )
     message = _one_row_error(code, document, "bad_money")
     assert "decimal comma" in message
@@ -185,9 +180,7 @@ def test_replacement_character_in_name_is_refused_by_row(
     code, document = _import_customers(
         tmp_path,
         capsys,
-        "code,name,contact,credit_limit\n"
-        "CUST-40,Ahmed �,,300.00\n"
-        "CUST-41,Good Row,,300.00\n",
+        "code,name,contact,credit_limit\nCUST-40,Ahmed �,,300.00\nCUST-41,Good Row,,300.00\n",
     )
     message = _one_row_error(code, document, "bad_encoding")
     assert "name" in message
@@ -222,9 +215,7 @@ def test_double_encoded_arabic_name_is_refused_by_row(
     code, document = _import_customers(
         tmp_path,
         capsys,
-        "code,name,contact,credit_limit\n"
-        f"CUST-60,{garbled},,300.00\n"
-        "CUST-61,Good Row,,300.00\n",
+        f"code,name,contact,credit_limit\nCUST-60,{garbled},,300.00\nCUST-61,Good Row,,300.00\n",
     )
     message = _one_row_error(code, document, "bad_encoding")
     assert "name" in message
@@ -276,9 +267,7 @@ def test_good_arabic_name_lands_letter_exact(
     code, document = _import_customers(
         tmp_path,
         capsys,
-        "code,name,contact,credit_limit\n"
-        "CUST-62,ريم الحداد,,300.00\n"
-        "CUST-63,Øyvind,,300.00\n",
+        "code,name,contact,credit_limit\nCUST-62,ريم الحداد,,300.00\nCUST-63,Øyvind,,300.00\n",
     )
     assert code == 0
     assert document["imported"] == 2
@@ -306,9 +295,7 @@ def test_all_commas_empty_row_is_named_not_silently_skipped(
 def test_all_commas_row_alone_is_the_same_named_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, document = _import_customers(
-        tmp_path, capsys, "code,name,contact,credit_limit\n,,,\n"
-    )
+    code, document = _import_customers(tmp_path, capsys, "code,name,contact,credit_limit\n,,,\n")
     message = _one_row_error(code, document, "empty_row", imported=0)
     assert "empty" in message
 
@@ -317,17 +304,13 @@ def test_all_commas_bookings_row_is_named_not_silently_skipped(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "bookings.csv"
-    path.write_text(
-        "customer_code,asset_code,starts_on,ends_on\n,,,\n", encoding="utf-8"
-    )
+    path.write_text("customer_code,asset_code,starts_on,ends_on\n,,,\n", encoding="utf-8")
     code, document = run_cli_json(
         str(tmp_path / "kitward.db"), capsys, "bookings", "import", "--file", str(path)
     )
     assert code == 1
     assert document["booked"] == 0
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (2, "empty_row")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(2, "empty_row")]
     assert "empty" in document["errors"][0]["message"]
 
 
@@ -1037,9 +1020,7 @@ def test_lookalike_space_in_serial_is_refused_named_not_a_second_asset(
     code, document = run_cli_json(db, capsys, "import", "assets", str(path))
     assert code == 1
     assert document["imported"] == 2
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (3, "bad_serial")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(3, "bad_serial")]
     message = document["errors"][0]["message"]
     assert "serial" in message and named in message and "SN10-001" in message
     import sqlite3
@@ -1372,9 +1353,7 @@ def test_wider_lookalike_serial_is_refused_named_not_a_second_asset(
     code, document = run_cli_json(db, capsys, "import", "assets", str(path))
     assert code == 1
     assert document["imported"] == 1
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (3, "bad_serial")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(3, "bad_serial")]
     message = document["errors"][0]["message"]
     assert named in message and ("SN12-001" in message or "SN12 001" in message)
     import sqlite3
@@ -1430,9 +1409,7 @@ def test_cp720_double_encoded_arabic_name_is_refused_named(
     code, document = _import_customers(
         tmp_path,
         capsys,
-        "code,name,contact,credit_limit\n"
-        f"AR12-5,{garbled},,734.56\n"
-        "CUST-98,نورهان سامي,,10.00\n",
+        f"code,name,contact,credit_limit\nAR12-5,{garbled},,734.56\nCUST-98,نورهان سامي,,10.00\n",
     )
     message = _one_row_error(code, document, "bad_encoding")
     assert "double-encoded" in message and "سعاد" in message
@@ -1585,9 +1562,7 @@ def test_invisible_control_in_name_is_refused_named(
     code, document = _import_customers(
         tmp_path,
         capsys,
-        "code,name,contact,credit_limit\n"
-        f"AR13-2,ريم{char} حسن,,733.33\n"
-        "CUST-102,ريم حسن,,10.00\n",
+        f"code,name,contact,credit_limit\nAR13-2,ريم{char} حسن,,733.33\nCUST-102,ريم حسن,,10.00\n",
     )
     message = _one_row_error(code, document, "bad_encoding")
     assert named in message
@@ -1631,9 +1606,7 @@ def test_combining_and_fullwidth_stop_serials_are_refused_named(
     code, document = run_cli_json(db, capsys, "import", "assets", str(path))
     assert code == 1
     assert document["imported"] == 1
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (3, "bad_serial")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(3, "bad_serial")]
     message = document["errors"][0]["message"]
     assert named in message and cleaned in message
     import sqlite3
@@ -1771,7 +1744,7 @@ def test_exotic_delimiter_files_name_the_real_delimiter(
 def test_more_codec_double_encoded_arabic_is_refused_named(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], codec: str
 ) -> None:
-    garbled = "هالة مصطفى النجار".encode("utf-8").decode(codec)
+    garbled = "هالة مصطفى النجار".encode().decode(codec)
     path = tmp_path / "customers.csv"
     path.write_text(
         "code,name,contact,credit_limit\n"
@@ -1783,9 +1756,7 @@ def test_more_codec_double_encoded_arabic_is_refused_named(
     code, document = run_cli_json(str(db), capsys, "import", "customers", str(path))
     assert code == 1
     assert document["imported"] == 1
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (2, "bad_encoding")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(2, "bad_encoding")]
     message = document["errors"][0]["message"]
     assert "double-encoded" in message and "هالة" in message
     import sqlite3
@@ -1822,18 +1793,14 @@ def test_format_and_variation_controls_in_name_are_refused_named(
 ) -> None:
     path = tmp_path / "customers.csv"
     path.write_text(
-        "code,name,contact,credit_limit\n"
-        f"AR14-2,ريم{char} حسن,,733.33\n"
-        "CUST-105,ريم حسن,,10.00\n",
+        f"code,name,contact,credit_limit\nAR14-2,ريم{char} حسن,,733.33\nCUST-105,ريم حسن,,10.00\n",
         encoding="utf-8",
     )
     db = tmp_path / "kitward.db"
     code, document = run_cli_json(str(db), capsys, "import", "customers", str(path))
     assert code == 1
     assert document["imported"] == 1
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (2, "bad_encoding")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(2, "bad_encoding")]
     assert named in document["errors"][0]["message"]
     import sqlite3
 
@@ -1874,9 +1841,7 @@ def test_small_cap_and_cherokee_serials_are_refused_named(
     code, document = run_cli_json(db, capsys, "import", "assets", str(path))
     assert code == 1
     assert document["imported"] == 1
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (3, "bad_serial")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(3, "bad_serial")]
     message = document["errors"][0]["message"]
     assert named in message and "SN14-001" in message
     import sqlite3
@@ -1902,8 +1867,7 @@ def test_more_placeholder_names_are_refused_as_missing(
         "مجهول",
     ]
     rows = "".join(
-        f"EM14-{index},{marker},,10.00\n"
-        for index, marker in enumerate(markers, start=1)
+        f"EM14-{index},{marker},,10.00\n" for index, marker in enumerate(markers, start=1)
     )
     path = tmp_path / "customers.csv"
     path.write_text(
@@ -1935,8 +1899,7 @@ def test_more_placeholder_names_are_refused_as_missing(
         (b"\x1f\x8b\x08\x00" + b"\x00" * 64, "gzip"),
         (b"SQLite format 3\x00" + b"\x00" * 84, "SQLite database"),
         (
-            b'<?xml version="1.0"?><customers><customer>'
-            b"<code>MX14-X</code></customer></customers>",
+            b'<?xml version="1.0"?><customers><customer><code>MX14-X</code></customer></customers>',
             "XML document",
         ),
         (
@@ -2005,9 +1968,7 @@ def test_semicolon_amount_shapes_name_the_fault(
     code, document = run_cli_json(str(db), capsys, "import", "customers", str(path))
     assert code == 1
     assert document["imported"] == 1
-    assert [(error["row"], error["code"]) for error in document["errors"]] == [
-        (2, "bad_money")
-    ]
+    assert [(error["row"], error["code"]) for error in document["errors"]] == [(2, "bad_money")]
     message = document["errors"][0]["message"]
     assert named in message and corrected in message
     assert "plain decimal amount" not in message

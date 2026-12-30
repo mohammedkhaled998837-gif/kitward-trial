@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import stat
+
+import pytest
 
 from kitward.store import Store
 
@@ -32,6 +35,7 @@ def test_copy_schema_matches_fresh_database(store: Store) -> None:
         fresh.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
 def test_copy_is_a_real_owner_only_file(store: Store) -> None:
     assert store.path.is_file()
     assert store.path.stat().st_size > 0

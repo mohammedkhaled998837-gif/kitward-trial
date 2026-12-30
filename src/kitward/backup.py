@@ -84,7 +84,9 @@ def _publish_copy(
         finally:
             copy.close()
         _verify_copy(temp)
-        descriptor = os.open(temp, os.O_RDONLY)
+        # O_RDWR, not O_RDONLY: Windows refuses fsync on a read-only
+        # handle (Errno 9), which broke backup and restore outright.
+        descriptor = os.open(temp, os.O_RDWR)
         try:
             os.fsync(descriptor)
         finally:

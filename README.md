@@ -698,7 +698,9 @@ same information as JSON on stderr when `--json` is given.
 The database file is the business. Kitward creates it owner-only (`0600`),
 keeps backups and restores at the same permissions, and never sends data
 anywhere. Treat the file itself as the security boundary: anyone who can
-read it can read customer names, contacts and balances.
+read it can read customer names, contacts and balances. On Windows the
+permission bits always read `0666`, so file permissions are not checked
+there and `health` says so instead of reporting degraded.
 
 ```sh
 kitward --db kitward.db backup /backups/kitward-2026-01-05.db

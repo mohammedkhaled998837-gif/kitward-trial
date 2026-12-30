@@ -47,8 +47,12 @@ def test_maintenance_close_below_issued_parts_refused(store: Store, actor: str) 
     depot, category = ensure_depot_category(store)
     insert_asset(store, "EXC-1", depot, category)
     order = schedule_maintenance(
-        store, actor, "EXC-1", "service",
-        datetime(2026, 1, 10, 9, tzinfo=UTC), datetime(2026, 1, 10, 17, tzinfo=UTC),
+        store,
+        actor,
+        "EXC-1",
+        "service",
+        datetime(2026, 1, 10, 9, tzinfo=UTC),
+        datetime(2026, 1, 10, 17, tzinfo=UTC),
         cost_cents=0,
     )
     add_spare_part(store, actor, "FILTER-1", "Oil filter", stock=5, unit_cost_cents=7500)
@@ -65,16 +69,21 @@ def test_maintenance_close_below_issued_parts_refused(store: Store, actor: str) 
 
 def _seed_pickup(store: Store, actor: str) -> int:
     depot, category = ensure_depot_category(store)
-    asset_id = insert_asset(store, "GEN-1", depot, category,
-                            daily_rate_cents=3750, deposit_cents=20000)
+    asset_id = insert_asset(
+        store, "GEN-1", depot, category, daily_rate_cents=3750, deposit_cents=20000
+    )
     customer_id = insert_customer(store, "CUST-1")
     authorized_pickup.add_pickup_person(
         store, actor, "CUST-1", "Sam Driver", "national_id", "2027-03-01"
     )
     return insert_reservation(
-        store, customer_id, [(asset_id, 3750)],
-        starts_at="2026-01-05T09:00:00Z", ends_at="2026-01-07T09:00:00Z",
-        quoted_cents=7500, deposit_cents=20000,
+        store,
+        customer_id,
+        [(asset_id, 3750)],
+        starts_at="2026-01-05T09:00:00Z",
+        ends_at="2026-01-07T09:00:00Z",
+        quoted_cents=7500,
+        deposit_cents=20000,
     )
 
 
@@ -93,29 +102,44 @@ def test_scan_checkout_takes_pickup_name(store: Store, actor: str) -> None:
 
 def test_screen_checkout_form_takes_pickup_name(tmp_path: Path) -> None:
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(screen.post("/setup", {
-        "name": "Harbor Hire", "timezone": "Africa/Cairo", "currency": "EGP",
-        "tax_percent": "10", "terms_days": "14"}))
+    assert_ok(
+        screen.post(
+            "/setup",
+            {
+                "name": "Harbor Hire",
+                "timezone": "Africa/Cairo",
+                "currency": "EGP",
+                "tax_percent": "10",
+                "terms_days": "14",
+            },
+        )
+    )
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
     with Store.open(screen.db_path) as store:
         authorized_pickup.add_pickup_person(
             store, "clerk", "CUST-1", "Sam Driver", "national_id", "2028-03-01"
         )
-    preview = assert_ok(screen.preview(
-        "bookings",
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,DRILL-1,27/12/2027,29/12/2027\n",
-        filename="bookings.csv", date_format="%d/%m/%Y"))
+    preview = assert_ok(
+        screen.preview(
+            "bookings",
+            b"customer_code,asset_code,starts_on,ends_on\nCUST-1,DRILL-1,27/12/2027,29/12/2027\n",
+            filename="bookings.csv",
+            date_format="%d/%m/%Y",
+        )
+    )
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     reservation_id = rows(screen.db_path, "SELECT id FROM reservations")[0][0]
     base = f"/reservations/{reservation_id}"
     fields = form_fields(screen.get().text, f"{base}/checkout")
     assert "pickup_name" in fields
-    assert_ok(screen.post(f"{base}/checkout", {
-        "deposit_held": "100.00", "at": "2027-12-27T09:00",
-        "pickup_name": "Sam Driver"}))
+    assert_ok(
+        screen.post(
+            f"{base}/checkout",
+            {"deposit_held": "100.00", "at": "2027-12-27T09:00", "pickup_name": "Sam Driver"},
+        )
+    )
     assert rows(screen.db_path, "SELECT status FROM rentals") == [("out",)]
 
 

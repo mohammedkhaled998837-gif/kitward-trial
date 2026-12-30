@@ -442,9 +442,7 @@ class Store:
                 raise EnvironmentError_(f"migration {version}: {exc}", code="db_schema") from exc
             applied.add(version)
 
-    def _refuse_lost_tables(
-        self, version: int, script: str, originally_applied: set[int]
-    ) -> None:
+    def _refuse_lost_tables(self, version: int, script: str, originally_applied: set[int]) -> None:
         """A table an applied migration created must still be there.
 
         Recreating it empty would silently read as "paid 0". The one
@@ -458,14 +456,15 @@ class Store:
         tables = [
             match.group(1)
             for statement in _migration_statements(script)
-            if (match := re.match(
-                r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)",
-                " ".join(statement.split()), re.I))
+            if (
+                match := re.match(
+                    r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", " ".join(statement.split()), re.I
+                )
+            )
         ]
         existing = {
             row[0]
-            for row in self._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'")
+            for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         missing = [name for name in tables if name not in existing]
         if not missing:
@@ -481,22 +480,31 @@ class Store:
     def _run_migration_statement(self, statement: str) -> None:
         text = " ".join(statement.split())
         table = re.match(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", text, re.I)
-        if table and self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (table.group(1),),
-        ).fetchone():
+        if (
+            table
+            and self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (table.group(1),),
+            ).fetchone()
+        ):
             return
         index = re.match(r"CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?(\w+)", text, re.I)
-        if index and self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
-            (index.group(1),),
-        ).fetchone():
+        if (
+            index
+            and self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+                (index.group(1),),
+            ).fetchone()
+        ):
             return
         column = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", text, re.I)
-        if column and not self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (column.group(1),),
-        ).fetchone():
+        if (
+            column
+            and not self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (column.group(1),),
+            ).fetchone()
+        ):
             raise EnvironmentError_(
                 f"database could not be read: table {column.group(1)} is missing",
                 code="db_schema",

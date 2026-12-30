@@ -38,8 +38,8 @@ from kitward import (
 from kitward.cli_dispatch_commerce import dispatch_invoice as dispatch_invoice
 from kitward.cli_dispatch_commerce import dispatch_procurement as dispatch_procurement
 from kitward.cli_dispatch_ops import _json_mapping_file
-from kitward.cli_dispatch_registers import dispatch_cash_drawer as dispatch_cash_drawer
 from kitward.cli_dispatch_registers import dispatch_accessory as dispatch_accessory
+from kitward.cli_dispatch_registers import dispatch_cash_drawer as dispatch_cash_drawer
 from kitward.cli_dispatch_registers import dispatch_customer_group as dispatch_customer_group
 from kitward.cli_dispatch_registers import dispatch_document as dispatch_document
 from kitward.cli_dispatch_registers import dispatch_handover as dispatch_handover

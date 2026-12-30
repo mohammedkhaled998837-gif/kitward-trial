@@ -35,11 +35,10 @@ _READ_ACTIONS: dict[str, frozenset[str]] = {
             "location-at",
         }
     ),
-    "customer": frozenset({"list", "show", "balance", "trade-show", "trade-list"}),
     # pickup-list is deliberately not a read: it shows id_reference, the
     # identity document reference, so viewers fail closed on it and use
     # pickup-check, which never exposes the reference.
-    "customer": frozenset({"list", "show", "balance", "pickup-check"}),
+    "customer": frozenset({"list", "show", "balance", "trade-show", "trade-list", "pickup-check"}),
     "kit": frozenset(
         {
             "list",
@@ -53,8 +52,9 @@ _READ_ACTIONS: dict[str, frozenset[str]] = {
         }
     ),
     "reservation": frozenset({"series-preview", "quote", "show", "list"}),
-    "rental": frozenset({"show", "list", "handover", "extend-quote", "scan", "partial-returns"}),
-    "rental": frozenset({"show", "list", "handover", "extend-quote", "fuel-list"}),
+    "rental": frozenset(
+        {"show", "list", "handover", "extend-quote", "scan", "partial-returns", "fuel-list"}
+    ),
     "stocktake": frozenset({"show", "fleet"}),
     "consumable": frozenset({"list", "show", "sales"}),
     "turnaround": frozenset({"list"}),

@@ -26,10 +26,7 @@ def test_screen_shows_shop_time_and_storage_stays_utc(tmp_path: Path) -> None:
     screen = make_screen(tmp_path)  # Africa/Cairo, UTC+2 in December
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
-    bookings = (
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,DRILL-1,27/12/2027,29/12/2027\n"
-    )
+    bookings = b"customer_code,asset_code,starts_on,ends_on\nCUST-1,DRILL-1,27/12/2027,29/12/2027\n"
     preview = assert_ok(
         screen.preview("bookings", bookings, filename="bookings.csv", date_format="%d/%m/%Y")
     )
@@ -62,9 +59,7 @@ def test_screen_shows_shop_time_and_storage_stays_utc(tmp_path: Path) -> None:
     # Checkout typed 09:00 shop time is stored 07:00Z and shown back
     # as 09:00 shop time, labelled with the timezone.
     assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2027-12-27T09:00"}))
-    assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [
-        ("2027-12-27T07:00:00Z",)
-    ]
+    assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [("2027-12-27T07:00:00Z",)]
     home = screen.get().text
     assert "out 2027-12-27 09:00 Africa/Cairo" in home
     assert "2027-12-27T07:00:00Z" not in home
@@ -107,6 +102,4 @@ def test_screen_shows_shop_time_and_storage_stays_utc(tmp_path: Path) -> None:
     )
     home = screen.get().text
     assert "out 2027-12-27 02:00 America/New_York" in home
-    assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [
-        ("2027-12-27T07:00:00Z",)
-    ]
+    assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [("2027-12-27T07:00:00Z",)]

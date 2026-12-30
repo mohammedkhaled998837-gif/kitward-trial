@@ -37,45 +37,55 @@ def cash_movements(store: Store) -> list[dict[str, Any]]:
         "SELECT id, customer_id, rental_id, kind, amount_cents, method, note,"
         " created_at FROM payments ORDER BY id"
     ):
-        movements.append({**row, "source": "payments", "at": row["created_at"],
-                          "charge_id": None})
+        movements.append({**row, "source": "payments", "at": row["created_at"], "charge_id": None})
     for row in store.fetch_all(
         "SELECT id, customer_id, rental_id, total_cents, settlement, charge_id,"
         " method, note, created_at FROM consumable_sales ORDER BY id"
     ):
-        movements.append({
-            "id": row["id"], "customer_id": row["customer_id"],
-            "rental_id": row["rental_id"],
-            "kind": f"consumable_{row['settlement']}",
-            "amount_cents": row["total_cents"], "method": row["method"],
-            "note": row["note"], "created_at": row["created_at"],
-            "source": "consumable_sales", "at": row["created_at"],
-            "charge_id": row["charge_id"],
-        })
+        movements.append(
+            {
+                "id": row["id"],
+                "customer_id": row["customer_id"],
+                "rental_id": row["rental_id"],
+                "kind": f"consumable_{row['settlement']}",
+                "amount_cents": row["total_cents"],
+                "method": row["method"],
+                "note": row["note"],
+                "created_at": row["created_at"],
+                "source": "consumable_sales",
+                "at": row["created_at"],
+                "charge_id": row["charge_id"],
+            }
+        )
     for row in store.fetch_all(
         "SELECT p.id, r.customer_id AS customer_id, p.amount_cents, p.method,"
         " p.note, p.paid_at, p.created_at FROM deposit_instalment_payments p"
         " JOIN deposit_instalment_plans pl ON pl.id = p.plan_id"
         " JOIN reservations r ON r.id = pl.reservation_id ORDER BY p.id"
     ):
-        movements.append({
-            "id": row["id"], "customer_id": row["customer_id"],
-            "rental_id": None, "kind": "instalment",
-            "amount_cents": row["amount_cents"], "method": row["method"],
-            "note": row["note"], "created_at": row["created_at"],
-            "source": "deposit_instalment_payments", "at": row["paid_at"],
-            "charge_id": None,
-        })
+        movements.append(
+            {
+                "id": row["id"],
+                "customer_id": row["customer_id"],
+                "rental_id": None,
+                "kind": "instalment",
+                "amount_cents": row["amount_cents"],
+                "method": row["method"],
+                "note": row["note"],
+                "created_at": row["created_at"],
+                "source": "deposit_instalment_payments",
+                "at": row["paid_at"],
+                "charge_id": None,
+            }
+        )
     movements.sort(key=lambda m: (str(m["at"]), str(m["source"]), int(m["id"])))
     return movements
 
 
 def is_internal_deposit(movement: dict[str, Any]) -> bool:
     """Deposit kept against the balance: no counter cash moves."""
-    return (
-        movement["source"] == "payments"
-        and str(movement["method"]).strip().lower() == "deposit"
-    )
+    return movement["source"] == "payments" and str(movement["method"]).strip().lower() == "deposit"
+
 
 Instant = datetime | str
 

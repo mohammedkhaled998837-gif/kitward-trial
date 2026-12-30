@@ -49,9 +49,7 @@ _US_THOUSANDS_COMMA = re.compile(r"^-?[0-9]{1,3}(,[0-9]{3})+\.[0-9]{1,2}$")
 # be a decimal comma with three places, so that shape is named as
 # ambiguous below instead of corrected to one reading.
 _US_GROUPED_INTEGER = re.compile(r"^-?[0-9]{1,3}(,[0-9]{3}){2,}$")
-_SPACE_THOUSANDS = re.compile(
-    rf"^-?[0-9]{{1,3}}({_GROUP_SEPARATORS}[0-9]{{3}})+(\.[0-9]{{1,2}})?$"
-)
+_SPACE_THOUSANDS = re.compile(rf"^-?[0-9]{{1,3}}({_GROUP_SEPARATORS}[0-9]{{3}})+(\.[0-9]{{1,2}})?$")
 # Indian (lakh/crore) grouping: the last group has three digits and
 # every group before it has two (6,00,000.85, 12,34,567.89), as an
 # Indian spreadsheet export writes it. At least two commas, so the
@@ -104,7 +102,6 @@ _INVISIBLE_SEPARATORS = {
 def _refuse(message: str, code: str = "bad_money") -> ValidationError:
     """Build the typed refusal every money check raises; wording stays local."""
     return ValidationError(message, code=code)
-
 
 
 def _corrected(western: str) -> str | None:
@@ -354,9 +351,9 @@ def _other_digit_amount(cleaned: str) -> tuple[str, str, str] | None:
                 f"fractional cents"
             )
         return " and ".join(named), advice, readings
-    extra_places = _EXTRA_DECIMAL_PLACES.match(
+    extra_places = _EXTRA_DECIMAL_PLACES.match(western_text) or _EXTRA_DECIMAL_COMMA_PLACES.match(
         western_text
-    ) or _EXTRA_DECIMAL_COMMA_PLACES.match(western_text)
+    )
     if extra_places is not None:
         plain, extra = extra_places.groups()
         places = 2 + len(extra)
@@ -451,9 +448,9 @@ def parse_money(text: str, *, field: str = "amount") -> int:
                 f"you mean without grouping and with at most two places "
                 f"instead"
             )
-        extra_places = _EXTRA_DECIMAL_PLACES.match(
+        extra_places = _EXTRA_DECIMAL_PLACES.match(cleaned) or _EXTRA_DECIMAL_COMMA_PLACES.match(
             cleaned
-        ) or _EXTRA_DECIMAL_COMMA_PLACES.match(cleaned)
+        )
         if extra_places is not None:
             plain, extra = extra_places.groups()
             places = 2 + len(extra)

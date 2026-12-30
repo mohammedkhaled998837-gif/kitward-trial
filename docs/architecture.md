@@ -75,6 +75,7 @@ whole package; if a module is not named here it does not exist.
 | `cli_dispatch_report_core` | Dispatch for the core report actions, called from `cli_dispatch_backoffice` first |
 | `cli_dispatch_growth` | Dispatch for warranty claims, seasonal pricing, credit control, fuel, surveys, depot hours, quote follow-up, photos, tiers, insurance claims, payment reminders and contract rates |
 | `render` | Formatting only: `render_text`, `render_table`, `render_json`, `render_csv`; no derivations; CSV text cells are neutralised against spreadsheet formula injection |
+| `csv_rows` | One CSV row written identically on every Python; neutral ground shared by domain CSV producers and the CLI renderer |
 | `webui` | Local counter screen server over the same services as the CLI |
 | `webui_pages` | Counter screen page rendering |
 | `cash_drawer` | End-of-day cash drawer reconciliation against recorded cash movements |

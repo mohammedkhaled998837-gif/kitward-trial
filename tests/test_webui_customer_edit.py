@@ -16,8 +16,7 @@ from test_webui import (
 )
 
 CUSTOMER_75 = (
-    b"code,name,contact,credit_limit\n"
-    b"CUST-1,Harbor Build Ltd,ops@harborbuild.example,75\n"
+    b"code,name,contact,credit_limit\nCUST-1,Harbor Build Ltd,ops@harborbuild.example,75\n"
 )
 
 
@@ -48,16 +47,25 @@ def test_customer_edit_and_block_from_screen(tmp_path: Path) -> None:
     assert "Registered" in home.text and "Africa/Cairo" in home.text
     assert "/customers/CUST-1/block" in home.text
 
-    saved = assert_ok(screen.post(
-        "/customers/CUST-1/edit",
-        {"name": "Harbor Build Group", "contact": "yard@harborbuild.example",
-         "credit_limit": "80.50"},
-    ))
+    saved = assert_ok(
+        screen.post(
+            "/customers/CUST-1/edit",
+            {
+                "name": "Harbor Build Group",
+                "contact": "yard@harborbuild.example",
+                "credit_limit": "80.50",
+            },
+        )
+    )
     assert "80.50 EGP" in saved.text
     assert customer_row(screen) == (
-        "CUST-1", "Harbor Build Group", "yard@harborbuild.example", 8050, 0)
-    assert rows(screen.db_path,
-                "SELECT action FROM audit_log WHERE action = 'customer.update'")
+        "CUST-1",
+        "Harbor Build Group",
+        "yard@harborbuild.example",
+        8050,
+        0,
+    )
+    assert rows(screen.db_path, "SELECT action FROM audit_log WHERE action = 'customer.update'")
 
     blocked = assert_ok(screen.post("/customers/CUST-1/block"))
     assert "blocked" in blocked.text
@@ -74,15 +82,22 @@ def test_customer_edit_and_block_from_screen(tmp_path: Path) -> None:
 
 def test_refused_edit_keeps_typed_values_and_changes_nothing(tmp_path: Path) -> None:
     screen = screen_with_customer(tmp_path)
-    refused = assert_refused(screen.post(
-        "/customers/CUST-1/edit",
-        {"name": "Typed Name", "contact": "typed@example", "credit_limit": "abc"},
-    ))
+    refused = assert_refused(
+        screen.post(
+            "/customers/CUST-1/edit",
+            {"name": "Typed Name", "contact": "typed@example", "credit_limit": "abc"},
+        )
+    )
     assert 'value="Typed Name"' in refused.text
     assert 'value="typed@example"' in refused.text
     assert 'value="abc"' in refused.text
     assert customer_row(screen) == (
-        "CUST-1", "Harbor Build Ltd", "ops@harborbuild.example", 7500, 0)
+        "CUST-1",
+        "Harbor Build Ltd",
+        "ops@harborbuild.example",
+        7500,
+        0,
+    )
 
     blank = assert_refused(screen.post("/customers/CUST-1/edit", {"name": "  "}))
     assert "customer name" in blank.text
@@ -99,11 +114,15 @@ def test_unknown_customer_and_csrf_refusals(tmp_path: Path) -> None:
     forged = dict(fields, name="Forged")
     forged["token"] = fields["token"] + "x"
     assert screen.submit("/customers/CUST-1/edit", forged).status == 403
-    foreign = screen.submit("/customers/CUST-1/block", fields,
-                            origin="http://evil.example")
+    foreign = screen.submit("/customers/CUST-1/block", fields, origin="http://evil.example")
     assert foreign.status == 403
     assert customer_row(screen) == (
-        "CUST-1", "Harbor Build Ltd", "ops@harborbuild.example", 7500, 0)
+        "CUST-1",
+        "Harbor Build Ltd",
+        "ops@harborbuild.example",
+        7500,
+        0,
+    )
 
 
 def test_unreadable_customers_are_an_error_not_an_empty_shop(tmp_path: Path) -> None:

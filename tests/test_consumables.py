@@ -26,9 +26,7 @@ def seed_item(store: Store, actor: str, *, stock: int = 10, price: int = 3750) -
     )
 
 
-def test_cash_sale_takes_stock_down_and_needs_no_customer(
-    store: Store, actor: str
-) -> None:
+def test_cash_sale_takes_stock_down_and_needs_no_customer(store: Store, actor: str) -> None:
     seed_item(store, actor)
     sale = consumables.sell_consumable(store, actor, "DISC-115", 2)
     # 2 x 37.50 = 75.00, paid at the counter.
@@ -41,9 +39,7 @@ def test_cash_sale_takes_stock_down_and_needs_no_customer(
     assert [s["total_cents"] for s in consumables.list_sales(store)] == [7500]
 
 
-def test_selling_past_stock_refuses_whole_and_writes_nothing(
-    store: Store, actor: str
-) -> None:
+def test_selling_past_stock_refuses_whole_and_writes_nothing(store: Store, actor: str) -> None:
     seed_item(store, actor, stock=3)
     with raises_code(ConflictError, "insufficient_stock"):
         consumables.sell_consumable(store, actor, "DISC-115", 4)
@@ -51,9 +47,7 @@ def test_selling_past_stock_refuses_whole_and_writes_nothing(
     assert consumables.list_sales(store) == []
 
 
-def test_account_sale_counts_once_in_balance_statement_and_report(
-    store: Store, actor: str
-) -> None:
+def test_account_sale_counts_once_in_balance_statement_and_report(store: Store, actor: str) -> None:
     insert_customer(store, "CUST-1")
     seed_item(store, actor)
     sale = consumables.sell_consumable(
@@ -72,9 +66,7 @@ def test_account_sale_counts_once_in_balance_statement_and_report(
     assert row["balance_cents"] == 7500
 
 
-def test_account_sale_on_rental_posts_one_charge_only(
-    store: Store, actor: str
-) -> None:
+def test_account_sale_on_rental_posts_one_charge_only(store: Store, actor: str) -> None:
     customer = insert_customer(store, "CUST-1")
     depot = insert_depot(store, "MAIN")
     category = insert_category(store, "TOOLS")
@@ -103,9 +95,7 @@ def test_account_sale_on_rental_posts_one_charge_only(
     assert statement["closing_balance_cents"] == 7500
 
 
-def test_account_sale_refuses_blocked_and_over_credit_limit(
-    store: Store, actor: str
-) -> None:
+def test_account_sale_refuses_blocked_and_over_credit_limit(store: Store, actor: str) -> None:
     insert_customer(store, "BLOCKED", blocked=1)
     insert_customer(store, "CUST-1", credit_limit_cents=5000)
     seed_item(store, actor)

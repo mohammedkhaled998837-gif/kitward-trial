@@ -18,7 +18,8 @@ from kitward.store import Store
 def _branch_database(path: Path) -> None:
     with Store.open(path) as store:
         store.connection.execute(
-            "INSERT INTO depots(code, name, created_at) VALUES ('MAIN', 'Main', '2026-01-01T00:00:00Z')"
+            "INSERT INTO depots(code, name, created_at) "
+            "VALUES ('MAIN', 'Main', '2026-01-01T00:00:00Z')"
         )
     # Rewind to a branch build: version 11 recorded, waiver columns
     # present, main's later tables absent.

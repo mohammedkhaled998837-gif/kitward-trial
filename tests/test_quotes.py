@@ -113,9 +113,7 @@ def test_quote_without_entered_validity_reads_not_set(seeded: Store) -> None:
 
 
 @pytest.mark.parametrize("validity_hours", [0, -1, 24 * 365 + 1, True, "48"])
-def test_quote_refuses_an_unusable_validity_period(
-    seeded: Store, validity_hours: object
-) -> None:
+def test_quote_refuses_an_unusable_validity_period(seeded: Store, validity_hours: object) -> None:
     with pytest.raises(ValidationError) as raised:
         quote(seeded, validity_hours=validity_hours)
     assert raised.value.code == "bad_int"

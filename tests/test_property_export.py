@@ -71,8 +71,10 @@ def _read_csv(text: str, *, as_dict: bool = False) -> list[Any]:
     if sentinel:
         if as_dict:
             rows = [
-                {k: v.replace(sentinel, "\x00") if isinstance(v, str) else v
-                 for k, v in row.items()}
+                {
+                    k: v.replace(sentinel, "\x00") if isinstance(v, str) else v
+                    for k, v in row.items()
+                }
                 for row in rows
             ]
         else:

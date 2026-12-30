@@ -35,9 +35,7 @@ def confirmed_reservation(store: Store, actor: str) -> int:
     return int(draft["id"])
 
 
-def test_plan_defaults_to_reservation_deposit_and_splits_exactly(
-    store: Store, actor: str
-) -> None:
+def test_plan_defaults_to_reservation_deposit_and_splits_exactly(store: Store, actor: str) -> None:
     reservation_id = confirmed_reservation(store, actor)
     plan = deposit_instalments.create_plan(
         store, actor, reservation_id, 3, START + timedelta(days=365), interval_days=7
@@ -53,9 +51,7 @@ def test_plan_defaults_to_reservation_deposit_and_splits_exactly(
     assert caught.value.code == "deposit_plan_exists"
 
 
-def test_payments_are_on_account_not_held_and_never_overpay(
-    store: Store, actor: str
-) -> None:
+def test_payments_are_on_account_not_held_and_never_overpay(store: Store, actor: str) -> None:
     reservation_id = confirmed_reservation(store, actor)
     deposit_instalments.create_plan(
         store, actor, reservation_id, 2, START - timedelta(days=1), interval_days=7
@@ -109,9 +105,7 @@ def test_checkout_blocked_until_plan_covered_then_converts_to_held(
     assert refunded["deposit_remaining_cents"] == 0
 
 
-def test_counter_completion_leaves_no_instalment_outstanding(
-    store: Store, actor: str
-) -> None:
+def test_counter_completion_leaves_no_instalment_outstanding(store: Store, actor: str) -> None:
     reservation_id = confirmed_reservation(store, actor)
     deposit_instalments.create_plan(
         store, actor, reservation_id, 3, START - timedelta(days=14), interval_days=7
@@ -136,13 +130,9 @@ def test_counter_completion_leaves_no_instalment_outstanding(
     assert status["instalments"][2]["counter_cents"] == 16_666
 
 
-def test_fully_paid_plan_checks_out_with_no_counter_deposit(
-    store: Store, actor: str
-) -> None:
+def test_fully_paid_plan_checks_out_with_no_counter_deposit(store: Store, actor: str) -> None:
     reservation_id = confirmed_reservation(store, actor)
-    deposit_instalments.create_plan(
-        store, actor, reservation_id, 1, START - timedelta(days=1)
-    )
+    deposit_instalments.create_plan(store, actor, reservation_id, 1, START - timedelta(days=1))
     deposit_instalments.record_payment(store, actor, reservation_id, 50_000, method="card")
     rental = rentals.checkout(store, actor, reservation_id, START)
     assert rental["deposit_held_cents"] == 50_000

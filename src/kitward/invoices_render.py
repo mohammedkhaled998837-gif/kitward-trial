@@ -12,9 +12,9 @@ import io
 import textwrap
 from typing import Any
 
+from kitward.csv_rows import write_csv_row
 from kitward.errors import ValidationError
 from kitward.money import format_money
-from kitward.render import write_csv_row
 
 TEXT_WIDTH = 72
 AMOUNT_WIDTH = 16
@@ -194,8 +194,7 @@ def render_invoice_text(invoice: dict[str, Any]) -> str:
     out.append(amount_row("Subtotal", int(invoice["subtotal_cents"])))
     if invoice["tax_percent"] is None:
         out.append(
-            f"{'Tax (not set — enter your country rate)':<{LABEL_WIDTH}}"
-            f"{'not set':>{AMOUNT_WIDTH}}"
+            f"{'Tax (not set — enter your country rate)':<{LABEL_WIDTH}}{'not set':>{AMOUNT_WIDTH}}"
         )
     else:
         out.append(amount_row(f"Tax ({invoice['tax_percent']}%)", int(invoice["tax_cents"])))
@@ -236,7 +235,7 @@ def render_invoice_csv(invoice: dict[str, Any]) -> str:
                 csv_safe(description),
                 cents,
                 format_money(cents),
-            ]
+            ],
         )
 
     for line in invoice["lines"]:

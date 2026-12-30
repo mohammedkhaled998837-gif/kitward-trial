@@ -125,8 +125,7 @@ def register_booking(
         "note=",
     )
     add(rental, "scan", "@code")
-    add(rental, "scan-checkout", "@code", "at", ("deposit-held", "money", 0),
-        "pickup", "timezone")
+    add(rental, "scan-checkout", "@code", "at", ("deposit-held", "money", 0), "pickup", "timezone")
     add(
         rental,
         "scan-return",
@@ -236,13 +235,21 @@ def register_booking(
 
     spare_part = group("spare-part", "workshop spare-parts stock")
     add(
-        spare_part, "add", "code!", "name!", ("stock", 0), ("reorder-level", 0),
+        spare_part,
+        "add",
+        "code!",
+        "name!",
+        ("stock", 0),
+        ("reorder-level", 0),
         ("unit-cost", "money", 0),
     )
     add(spare_part, "list", "flag:low")
     add(spare_part, "restock", "@code", ("quantity", "required-int"), ("unit-cost", "money", None))
     add(
-        spare_part, "issue", ("order", "required-int"), "part!",
+        spare_part,
+        "issue",
+        ("order", "required-int"),
+        "part!",
         ("quantity", "required-int"),
     )
     add(spare_part, "issues", ("order", "required-int"))

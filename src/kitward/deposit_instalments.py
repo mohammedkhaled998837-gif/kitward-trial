@@ -48,8 +48,13 @@ from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import optional_text, require_actor
 
-__all__ = ["checkout_position", "create_plan", "plan_status",
-           "record_payment", "settle_cancelled_plan"]
+__all__ = [
+    "checkout_position",
+    "create_plan",
+    "plan_status",
+    "record_payment",
+    "settle_cancelled_plan",
+]
 
 _READ_FAILED = "deposit instalment records could not be read; this is not an empty plan"
 
@@ -343,7 +348,8 @@ def settle_cancelled_plan(
                 code="not_found",
             )
         _total, _entries, paid = _validated(
-            plan, _schedule_rows(store, int(plan["id"])),
+            plan,
+            _schedule_rows(store, int(plan["id"])),
             _payment_rows(store, int(plan["id"])),
         )
         refundable = paid - _settled_cents(store, reservation_id)
@@ -363,15 +369,16 @@ def settle_cancelled_plan(
             "refund",
             amount_cents,
             method,
-            f"{_SETTLE_NOTE} reservation {reservation_id}"
-            + (f": {note}" if note else ""),
+            f"{_SETTLE_NOTE} reservation {reservation_id}" + (f": {note}" if note else ""),
         )
         store.audit(
-            actor, "deposit_plan.settle", "reservation", reservation_id,
+            actor,
+            "deposit_plan.settle",
+            "reservation",
+            reservation_id,
             f"amount {amount_cents} of {paid} paid on account",
         )
     return plan_status(store, reservation_id)
-
 
 
 def plan_status(
@@ -425,8 +432,7 @@ def plan_status(
     if cancelled:
         status = "cancelled"
     else:
-        status = "complete" if remaining == 0 else (
-            "in_arrears" if arrears > 0 else "on_track")
+        status = "complete" if remaining == 0 else ("in_arrears" if arrears > 0 else "on_track")
 
     instalments: list[dict[str, Any]] = []
     allocated = paid

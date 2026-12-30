@@ -255,6 +255,35 @@ def test_check_cli_access_viewer_reads_only(store: Store) -> None:
         assert caught.value.code == "operator_readonly", (command, action)
 
 
+def test_check_cli_access_customer_and_rental_reads_all_visible(store: Store) -> None:
+    # Every read action named for customer and rental must stay visible
+    # to a viewer; none may be silently dropped from the table.
+    seed_people(store)
+    reads = [
+        ("customer", "list"),
+        ("customer", "show"),
+        ("customer", "balance"),
+        ("customer", "trade-show"),
+        ("customer", "trade-list"),
+        ("customer", "pickup-check"),
+        ("rental", "show"),
+        ("rental", "list"),
+        ("rental", "handover"),
+        ("rental", "extend-quote"),
+        ("rental", "scan"),
+        ("rental", "partial-returns"),
+        ("rental", "fuel-list"),
+    ]
+    for command, action in reads:
+        row = operators.check_cli_access(store, "VIC", command, action, environ=STRICT)
+        assert row is not None and row["code"] == "VIC", (command, action)
+    # pickup-list exposes the identity document reference, so it stays
+    # a write for viewers even though pickup-check is a read.
+    with pytest.raises(StateError) as caught:
+        operators.check_cli_access(store, "VIC", "customer", "pickup-list", environ=STRICT)
+    assert caught.value.code == "operator_readonly"
+
+
 def test_check_cli_access_unclassified_commands_fail_closed(store: Store) -> None:
     seed_people(store)
     # A command or action nobody classified yet counts as a write.

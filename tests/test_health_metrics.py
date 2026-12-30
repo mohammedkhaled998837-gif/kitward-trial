@@ -76,6 +76,7 @@ def test_health_degrades_when_journal_mode_is_not_wal(store: Store) -> None:
     assert "journal mode is delete, not wal" in report["reasons"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
 def test_health_degrades_when_database_file_is_group_or_world_accessible(
     store: Store,
 ) -> None:
@@ -88,6 +89,7 @@ def test_health_degrades_when_database_file_is_group_or_world_accessible(
     assert f"database file is group/world accessible (mode 0644): {store.path}" in report["reasons"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
 def test_health_degrades_when_wal_sidecar_is_group_or_world_accessible(
     store: Store,
 ) -> None:

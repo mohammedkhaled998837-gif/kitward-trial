@@ -52,9 +52,7 @@ def applied_from_rows(rows: list[dict[str, Any]]) -> tuple[int, int]:
         amount = int(row["amount_cents"])
         if row["kind"] == "payment" and str(row["method"]).strip().lower() == "deposit":
             applied += amount
-        elif row["kind"] == "refund" and str(row["note"]).lower().startswith(
-            APPLIED_CUSTODY_NOTE
-        ):
+        elif row["kind"] == "refund" and str(row["note"]).lower().startswith(APPLIED_CUSTODY_NOTE):
             linked += amount
         elif row["kind"] == "refund" and str(row["note"]).strip().lower().startswith(
             _CORRECTION_NOTE
@@ -118,15 +116,13 @@ def deposit_balance(store: Store, rental_id: int) -> dict[str, Any]:
     held = int(rental["deposit_held_cents"])
     custody_marker = deposit_refunded_cents(store, rental_id)
     rows = store.fetch_all(
-        "SELECT kind, method, note, amount_cents FROM payments "
-        "WHERE rental_id = ? ORDER BY id",
+        "SELECT kind, method, note, amount_cents FROM payments WHERE rental_id = ? ORDER BY id",
         (rental_id,),
     )
     linked = sum(
         int(row["amount_cents"])
         for row in rows
-        if row["kind"] == "refund"
-        and str(row["note"]).lower().startswith(APPLIED_CUSTODY_NOTE)
+        if row["kind"] == "refund" and str(row["note"]).lower().startswith(APPLIED_CUSTODY_NOTE)
     )
     applied, adjustment = applied_from_rows(rows)
     custody_out = custody_marker + adjustment
@@ -170,9 +166,7 @@ def customer_deposit_held(store: Store, customer_id: int) -> int:
         "WHERE r.customer_id = ?",
         (customer_id,),
     ):
-        held += int(
-            deposit_balance(store, int(rental["rental_id"]))["custody_remaining_cents"]
-        )
+        held += int(deposit_balance(store, int(rental["rental_id"]))["custody_remaining_cents"])
     for row in store.fetch_all(
         "SELECT note, amount_cents FROM payments "
         "WHERE customer_id = ? AND rental_id IS NULL AND kind = 'refund'",
@@ -194,9 +188,7 @@ def checkout_deposit_position(store: Store, reservation_id: int) -> dict[str, An
     """
     from kitward import deposit_instalments
 
-    row = store.fetch_one(
-        "SELECT deposit_cents FROM reservations WHERE id = ?", (reservation_id,)
-    )
+    row = store.fetch_one("SELECT deposit_cents FROM reservations WHERE id = ?", (reservation_id,))
     booking_deposit = int(row["deposit_cents"]) if row is not None else 0
     plan = deposit_instalments.checkout_position(store, reservation_id)
     if plan is None:

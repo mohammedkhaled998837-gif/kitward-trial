@@ -56,8 +56,15 @@ from kitward.timeparse import format_instant, parse_date, parse_instant
 
 __all__ = ["parse_count_specs", "reconcile_cash_drawer"]
 
-_KINDS = ("payment", "deposit", "refund", "writeoff",
-          "consumable_cash", "consumable_account", "instalment")
+_KINDS = (
+    "payment",
+    "deposit",
+    "refund",
+    "writeoff",
+    "consumable_cash",
+    "consumable_account",
+    "instalment",
+)
 _CORRECTION_NOTE = "payment correction"
 _COUNT_SPEC = re.compile(r"^(.+?)[xX=]([0-9]+)$")
 
@@ -106,8 +113,9 @@ def _checked_counts(counts: Mapping[int, int] | None) -> dict[int, int]:
     for denomination, quantity in (counts or {}).items():
         denomination = require_cents(denomination, field="denomination", minimum=1)
         if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 0:
-            raise ValidationError("count quantity must be a whole number, zero or more",
-                                  code="bad_count")
+            raise ValidationError(
+                "count quantity must be a whole number, zero or more", code="bad_count"
+            )
         checked[denomination] = checked.get(denomination, 0) + quantity
     return checked
 
@@ -158,9 +166,7 @@ def _released_by_correction(store: Store, row: Mapping[str, Any]) -> int:
             or not isinstance(method, str)
             or not isinstance(note, str)
         ):
-            raise _read_failure(
-                f"payment row {earlier['id']!r} is not a readable movement"
-            )
+            raise _read_failure(f"payment row {earlier['id']!r} is not a readable movement")
         if kind == "payment" and method.strip().lower() == "deposit":
             applied += amount
         elif _is_correction(kind, note):
@@ -168,9 +174,7 @@ def _released_by_correction(store: Store, row: Mapping[str, Any]) -> int:
     return min(applied, int(row["amount_cents"]))
 
 
-def _window_rows(
-    store: Store, start: datetime, end: datetime
-) -> list[dict[str, Any]]:
+def _window_rows(store: Store, start: datetime, end: datetime) -> list[dict[str, Any]]:
     """Payment rows recorded in [start, end), every stamp checked.
 
     Every row's ``created_at`` is parsed, not only the day's: a stamp
@@ -226,9 +230,7 @@ def reconcile_cash_drawer(
     start_utc, end_utc = format_instant(start), format_instant(end)
     rows = _window_rows(store, start, end)
 
-    totals = dict.fromkeys(
-        ("payments_in", "deposits_in", "refunds_out", "deposit_refunds_out"), 0
-    )
+    totals = dict.fromkeys(("payments_in", "deposits_in", "refunds_out", "deposit_refunds_out"), 0)
     movements = unrecorded_count = unrecorded_net = 0
     non_cash_count = non_cash_net = writeoff = internal = 0
     deposit_method_count = deposit_method_net = 0
@@ -265,11 +267,7 @@ def reconcile_cash_drawer(
             # A correction first releases deposit kept against the
             # balance back to refundable custody; that part crosses no
             # counter and is not cash out. Only the remainder moves.
-            released = (
-                _released_by_correction(store, row)
-                if _is_correction(kind, note)
-                else 0
-            )
+            released = _released_by_correction(store, row) if _is_correction(kind, note) else 0
             if _is_correction(kind, note):
                 correction_count += 1
                 correction_released += released

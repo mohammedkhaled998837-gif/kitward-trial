@@ -204,10 +204,11 @@ def _read_secret_file(path: Path, description: str) -> SecretValue:
 
     A symlink to the file is fine, as Kubernetes secret mounts are;
     the target must be a regular file with no group or other
-    permission bits, owned by the effective user where the platform
-    reports one (Windows Python has no ``os.geteuid``; there the
-    permission bits are still checked and ownership is left to the
-    directory's access controls). The content is never echoed in an
+    permission bits, owned by the effective user, where the
+    platform reports one. Windows Python has no ``os.geteuid`` and
+    its permission bits always read 0666, so there neither owner
+    nor mode can be checked and both are left to the directory's
+    access controls. The content is never echoed in an
     error.
     """
     try:
@@ -218,7 +219,8 @@ def _read_secret_file(path: Path, description: str) -> SecretValue:
         raise SecretError(f"{description} does not name a regular secret file")
     geteuid = getattr(os, "geteuid", None)
     wrong_owner = geteuid is not None and info.st_uid != geteuid()
-    if wrong_owner or stat.S_IMODE(info.st_mode) & 0o077:
+    exposed = geteuid is not None and bool(stat.S_IMODE(info.st_mode) & 0o077)
+    if wrong_owner or exposed:
         raise SecretError(f"{description} secret file must be owner-only (0600 or stricter)")
     try:
         with open(path, "rb") as handle:

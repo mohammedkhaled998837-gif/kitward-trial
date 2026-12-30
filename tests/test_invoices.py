@@ -115,9 +115,7 @@ def seed_simple_rental(store: Store, rental_id: int, charges: list[tuple[str, in
 
 def test_invoice_totals_grouping_and_custody(store: Store) -> None:
     seed(store)
-    invoice = build_invoice(
-        store, 7, tax_percent=10, issued_at=ISSUED, payment_terms_days=14
-    )
+    invoice = build_invoice(store, 7, tax_percent=10, issued_at=ISSUED, payment_terms_days=14)
 
     assert invoice["invoice_number"] == "INV-2026-000007"
     assert invoice["issued_at"] == "2026-01-10T09:30:00Z"

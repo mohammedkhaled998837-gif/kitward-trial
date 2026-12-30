@@ -225,7 +225,7 @@ def invisible_name_control(char: str) -> str | None:
         # on screen or on a label and export it raw.
         name = unicodedata.name(char, "format character").lower()
         return f"U+{ord(char):04X} {name}"
-    if "\U000e0001" == char or "\U000e0020" <= char <= "\U000e007f":
+    if char == "\U000e0001" or "\U000e0020" <= char <= "\U000e007f":
         name = unicodedata.name(char, "tag character").lower()
         return f"U+{ord(char):04X} {name}"
     return None

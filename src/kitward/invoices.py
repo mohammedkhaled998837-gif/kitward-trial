@@ -184,7 +184,9 @@ def build_invoice(
     tax_cents = (
         None
         if tax_percent is None
-        else percent_of(subtotal_cents, tax_percent) if subtotal_cents > 0 else 0
+        else percent_of(subtotal_cents, tax_percent)
+        if subtotal_cents > 0
+        else 0
     )
     total_cents = subtotal_cents + (tax_cents or 0)
     payments_applied_cents = int(statement["payments_cents"])

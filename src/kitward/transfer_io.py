@@ -13,9 +13,9 @@ import io
 import json
 from typing import Any
 
+from kitward.csv_rows import write_csv_row
 from kitward.errors import ValidationError
 from kitward.importing_parse import formula_like as _formula_like
-from kitward.render import write_csv_row
 from kitward.store import Store
 
 # The export allowlist: table -> columns, in output order.

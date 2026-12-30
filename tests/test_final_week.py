@@ -27,6 +27,7 @@ must all read these same numbers.
 
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from conftest import START, at, confirm_ok, seed_fleet
@@ -53,8 +54,13 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
 
     # Reservation with waiver: quoted 980.00, waiver 98.00, cap 700.00.
     reservation = bookings.create_reservation(
-        store, actor, "CUST-1", START, at(days=7),
-        asset_codes=["GEN-1", "DRILL-1"], damage_waiver_percent=10,
+        store,
+        actor,
+        "CUST-1",
+        START,
+        at(days=7),
+        asset_codes=["GEN-1", "DRILL-1"],
+        damage_waiver_percent=10,
     )
     assert reservation["quoted_cents"] == 98_000
     assert reservation["damage_waiver_cents"] == 9_800
@@ -64,7 +70,11 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
 
     # Deposit plan 700.00 in two; first 350.00 paid cash on account.
     plan = deposit_instalments.create_plan(
-        store, actor, reservation["id"], 2, START - timedelta(days=7),
+        store,
+        actor,
+        reservation["id"],
+        2,
+        START - timedelta(days=7),
         interval_days=7,
     )
     assert [row["amount_cents"] for row in plan["instalments"]] == [35_000, 35_000]
@@ -74,25 +84,19 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
 
     # Checkout completes the deposit at the counter: 350.00 more,
     # held 700.00 in total, the instalment not counted twice.
-    rental = rentals.checkout(
-        store, actor, reservation["id"], START, deposit_held_cents=35_000
-    )
+    rental = rentals.checkout(store, actor, reservation["id"], START, deposit_held_cents=35_000)
     rental_id = int(rental["id"])
     assert rental["deposit_held_cents"] == 70_000
 
     # Day 3: DRILL-1 back early; its share of the held deposit is
     # 200/700 x 700.00 = 200.00 releasable, 500.00 still held back.
-    partial = partial_returns.partial_return(
-        store, actor, rental_id, ["DRILL-1"], at(days=3)
-    )
+    partial = partial_returns.partial_return(store, actor, rental_id, ["DRILL-1"], at(days=3))
     assert partial["deposit_releasable_cents"] == 20_000
     assert partial["deposit_not_yet_releasable_cents"] == 50_000
 
     # Day 4: GEN-1 breaks, swaps to dearer GEN-2; no explicit charge,
     # so the agreed price stands and no extra deposit is taken.
-    swapped = rental_swap.swap_asset(
-        store, actor, rental_id, "GEN-1", "GEN-2", at(days=4)
-    )
+    swapped = rental_swap.swap_asset(store, actor, rental_id, "GEN-1", "GEN-2", at(days=4))
     assert swapped["swap"]["rate_adjustment_cents"] == 0
     assert swapped["swap"]["deposit_held_cents"] == 70_000
 
@@ -112,9 +116,7 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
 
     # Keep 115.50 of the deposit against the balance, refund the
     # remaining 584.50 in cash. Custody ends at exactly zero.
-    ledger.record_payment(
-        store, actor, "CUST-1", 11_550, rental_id=rental_id, method="deposit"
-    )
+    ledger.record_payment(store, actor, "CUST-1", 11_550, rental_id=rental_id, method="deposit")
     refund = ledger.refund_deposit(store, actor, rental_id, 58_450, method="cash")
     assert refund["deposit_remaining_cents"] == 0
 
@@ -142,5 +144,5 @@ def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
     assert row["deposit_held_cents"] == 0
 
     # 5. The web page shows the same balance figure.
-    page = render_day(store, token="test-token")
+    page = render_day(store, token=secrets.token_urlsafe(16))
     assert "1000.00" in page

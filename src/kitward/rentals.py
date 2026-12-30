@@ -16,8 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from kitward import damage_waiver
-from kitward import deposit_instalments
+from kitward import damage_waiver, deposit_instalments
 from kitward.authorized_pickup import require_pickup_for_checkout
 from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.ledger import (

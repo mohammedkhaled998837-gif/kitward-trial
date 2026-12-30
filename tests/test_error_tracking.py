@@ -181,6 +181,7 @@ def test_init_error_tracking_refuses_both_dsn_sources(
     assert "envkey" not in str(caught.value)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows mode bits always read 0666")
 @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o777])
 def test_init_error_tracking_refuses_secret_file_open_to_others(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: int

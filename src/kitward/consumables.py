@@ -206,8 +206,7 @@ def sell_consumable(
             raise StateError(f"consumable {item['code']!r} is inactive", code="inactive")
         if quantity > int(item["stock_qty"]):
             raise ConflictError(
-                f"only {item['stock_qty']} of {item['code']!r} in stock, "
-                f"cannot sell {quantity}",
+                f"only {item['stock_qty']} of {item['code']!r} in stock, cannot sell {quantity}",
                 code="insufficient_stock",
             )
         customer: dict[str, Any] | None = None
@@ -245,8 +244,7 @@ def sell_consumable(
                         code="credit_limit",
                     )
         cursor = store.connection.execute(
-            "UPDATE consumables SET stock_qty = stock_qty - ? "
-            "WHERE id = ? AND stock_qty >= ?",
+            "UPDATE consumables SET stock_qty = stock_qty - ? WHERE id = ? AND stock_qty >= ?",
             (quantity, item["id"], quantity),
         )
         if cursor.rowcount != 1:  # pragma: no cover - checked above in this transaction

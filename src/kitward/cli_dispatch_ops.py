@@ -86,8 +86,12 @@ def dispatch_deposit_plan(store: Store, actor: str, args: argparse.Namespace) ->
         ), 0
     if action == "settle":
         return deposit_instalments.settle_cancelled_plan(
-            store, actor, args.reservation_id, args.amount,
-            method=args.method, note=args.note,
+            store,
+            actor,
+            args.reservation_id,
+            args.amount,
+            method=args.method,
+            note=args.note,
         ), 0
     result = deposit_instalments.plan_status(
         store, args.reservation_id, as_of=args.as_of, timezone_name=args.timezone
@@ -177,6 +181,8 @@ def dispatch_consumable(store: Store, actor: str, args: argparse.Namespace) -> R
     return consumables.list_sales(
         store, code=args.code, customer_code=args.customer, limit=args.limit
     ), 0
+
+
 def dispatch_turnaround(store: Store, actor: str, args: argparse.Namespace) -> Result:
     action: str = getattr(args, "action", "")
     if action == "list":

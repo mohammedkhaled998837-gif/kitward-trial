@@ -34,19 +34,19 @@ def _checked_out_screen(tmp_path: Path) -> tuple[Screen, int]:
     screen = make_screen(tmp_path)
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
-    bookings = (
-        b"customer_code,asset_code,starts_on,ends_on\n"
-        b"CUST-1,DRILL-1,01/01/2027,02/01/2027\n"
-    )
+    bookings = b"customer_code,asset_code,starts_on,ends_on\nCUST-1,DRILL-1,01/01/2027,02/01/2027\n"
     preview = assert_ok(
-        screen.preview("bookings", bookings, filename="bookings.csv",
-                       date_format="%d/%m/%Y")
+        screen.preview("bookings", bookings, filename="bookings.csv", date_format="%d/%m/%Y")
     )
     applied, _fields = screen.apply("bookings", preview)
     assert_ok(applied)
     reservation_id = int(rows(screen.db_path, "SELECT id FROM reservations")[0][0])
-    assert_ok(screen.post(f"/reservations/{reservation_id}/checkout",
-                          {"deposit_held": "100.00", "at": "2027-01-01T00:30"}))
+    assert_ok(
+        screen.post(
+            f"/reservations/{reservation_id}/checkout",
+            {"deposit_held": "100.00", "at": "2027-01-01T00:30"},
+        )
+    )
     return screen, reservation_id
 
 
@@ -64,11 +64,20 @@ def test_money_75_is_shown_as_75_00(tmp_path: Path) -> None:
     screen = make_screen(tmp_path)
     assert_ok(screen.post("/depot", {"code": "MAIN", "name": "Main depot"}))
     assert_ok(screen.post("/category", {"code": "TOOLS", "name": "Power tools"}))
-    reply = assert_ok(screen.post("/asset", {
-        "code": "DRILL-1", "name": "Rotary drill", "category_code": "TOOLS",
-        "depot_code": "MAIN", "daily_rate": "75", "deposit": "75",
-        "replacement": "450",
-    }))
+    reply = assert_ok(
+        screen.post(
+            "/asset",
+            {
+                "code": "DRILL-1",
+                "name": "Rotary drill",
+                "category_code": "TOOLS",
+                "depot_code": "MAIN",
+                "daily_rate": "75",
+                "deposit": "75",
+                "replacement": "450",
+            },
+        )
+    )
     assert "daily rate 75.00 EGP" in reply.text
     assert " 75 EGP" not in reply.text
     assert "7500" not in reply.text
@@ -78,9 +87,7 @@ def test_near_midnight_checkout_shows_shop_time(tmp_path: Path) -> None:
     screen, _reservation_id = _checked_out_screen(tmp_path)
     # 00:30 in Africa/Cairo is 22:30 UTC the day before; storage keeps
     # UTC, the screen shows the shop time the clerk typed, labelled.
-    assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [
-        ("2026-12-31T22:30:00Z",)
-    ]
+    assert rows(screen.db_path, "SELECT checked_out_at FROM rentals") == [("2026-12-31T22:30:00Z",)]
     home = screen.get().text
     assert "out 2027-01-01 00:30 Africa/Cairo" in home
     assert "2026-12-31T22:30:00Z" not in home
@@ -108,8 +115,7 @@ def test_missing_table_is_a_read_error_not_an_empty_shop(tmp_path: Path) -> None
 
 def test_unreadable_rental_tax_is_a_read_error(tmp_path: Path) -> None:
     screen, _reservation_id = _checked_out_screen(tmp_path)
-    _corrupt(screen.db_path,
-             "ALTER TABLE rental_tax RENAME COLUMN tax_percent TO tax_pct")
+    _corrupt(screen.db_path, "ALTER TABLE rental_tax RENAME COLUMN tax_percent TO tax_pct")
     status, page = screen.app.handle("GET", "/", {"host": HOST}, b"")
     # Not silently taxed at today's rate as if nothing were pinned.
     assert status == 500
@@ -118,22 +124,19 @@ def test_unreadable_rental_tax_is_a_read_error(tmp_path: Path) -> None:
 
 def test_unreadable_timezone_and_instant_are_labelled(tmp_path: Path) -> None:
     screen, _reservation_id = _checked_out_screen(tmp_path)
-    _corrupt(screen.db_path,
-             "UPDATE shop_settings SET timezone = 'Not/AZone'")
+    _corrupt(screen.db_path, "UPDATE shop_settings SET timezone = 'Not/AZone'")
     home = screen.get().text
-    assert "2026-12-31T22:30:00Z (stored UTC; shop timezone not set " \
-           "or unreadable)" in home
-    _corrupt(screen.db_path,
-             "UPDATE shop_settings SET timezone = 'Africa/Cairo'")
-    _corrupt(screen.db_path,
-             "UPDATE rentals SET checked_out_at = 'garbage'")
+    assert "2026-12-31T22:30:00Z (stored UTC; shop timezone not set or unreadable)" in home
+    _corrupt(screen.db_path, "UPDATE shop_settings SET timezone = 'Africa/Cairo'")
+    _corrupt(screen.db_path, "UPDATE rentals SET checked_out_at = 'garbage'")
     home = screen.get().text
     assert "unreadable stored time: garbage" in home
     assert "out garbage," not in home
 
 
 def test_unreadable_invoice_is_shown_and_payment_withheld(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     screen, _reservation_id = _checked_out_screen(tmp_path)
 
     def broken_invoice(*_args: object, **_kwargs: object) -> dict[str, object]:
