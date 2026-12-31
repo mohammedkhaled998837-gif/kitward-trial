@@ -3,6 +3,7 @@
 # ruff: noqa: S311 -- seeded generators produce test cases, not secrets
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import random
@@ -410,7 +411,14 @@ def test_destination_laws(store: Store, tmp_path: Path) -> None:
                 ),
             ),
         )
-    spellings = [store.path, Path(os.path.relpath(store.path))]
+    spellings = [store.path]
+    # Windows: the working directory and the database may sit on
+    # different drives (C: against D:), where relpath raises
+    # ValueError and no relative spelling exists. The absolute
+    # spelling above still names the live file, and the guard must
+    # refuse it typed, never crash.
+    with contextlib.suppress(ValueError):
+        spellings.append(Path(os.path.relpath(store.path)))
     spellings.append(tmp_path / ".." / tmp_path.name / store.path.name)
     for spelling in spellings:  # the live file, under every spelling
         with raises_code(EnvironmentError_, "bad_destination"):

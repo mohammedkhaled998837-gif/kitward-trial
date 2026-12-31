@@ -228,6 +228,12 @@ def test_init_error_tracking_refuses_missing_or_directory_secret_file(
     assert "init" not in calls
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid"),
+    reason="Windows Python has no os.geteuid, so a secret file's owner "
+    "cannot be checked there and is left to the directory's access "
+    "controls; the simulated-Windows test below pins that behaviour",
+)
 def test_init_error_tracking_refuses_secret_file_owned_by_someone_else(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -252,6 +258,40 @@ def test_init_error_tracking_refuses_secret_file_owned_by_someone_else(
         init_error_tracking()
     assert "init" not in calls
     assert "otherkey" not in str(caught.value)
+
+
+def test_secret_file_owner_not_checked_without_geteuid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Simulated Windows: no os.geteuid, so neither the owner nor the
+    # mode bits can be checked and both are left to the directory's
+    # access controls. The same foreign-owned file the test above
+    # refuses on POSIX is read here, plainly by design.
+    calls = _fake_sentry(monkeypatch)
+    path = _secret_file(tmp_path, "https://otherkey@example.invalid/5\n")
+    real_stat = os.stat
+
+    class ForeignStat:
+        def __init__(self, info: os.stat_result) -> None:
+            self._info = info
+            self.st_mode = info.st_mode
+            self.st_uid = info.st_uid + 1
+            self.st_size = info.st_size
+
+    def foreign_stat(target: object, *args: object, **kwargs: object) -> ForeignStat:
+        return ForeignStat(real_stat(target, *args, **kwargs))  # type: ignore[arg-type]
+
+    monkeypatch.setattr("kitward.secrets._stat", foreign_stat)
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
+    monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
+    try:
+        assert init_error_tracking() is True
+    finally:
+        init_error_tracking("")
+    init = calls["init"]
+    assert isinstance(init, dict)
+    assert init["dsn"] == "https://otherkey@example.invalid/5"
 
 
 def test_explicit_dsn_argument_ignores_secret_file_environment(

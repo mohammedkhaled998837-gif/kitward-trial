@@ -192,6 +192,7 @@ def scan_checkout(
     deposit_held_cents: int = 0,
     pickup_name: str | None = None,
     pickup_timezone: str | None = None,
+    deposit_method: str = "",
 ) -> dict[str, Any]:
     """Check out the one confirmed reservation holding the scanned asset.
 
@@ -222,6 +223,7 @@ def scan_checkout(
         deposit_held_cents=deposit_held_cents,
         pickup_name=pickup_name,
         pickup_timezone=pickup_timezone,
+        deposit_method=deposit_method,
     )
     result = _summary(asset)
     result["rental"] = rental

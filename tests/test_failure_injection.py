@@ -25,6 +25,7 @@ import pytest
 from conftest import UTC, Capsys
 from kitward import bookings, claims, customers, ledger, recurring, registry, rentals, transfers
 from kitward.cli import main
+from kitward.errors import EnvironmentError_
 from kitward.store import Store
 
 START = datetime(2026, 2, 2, 9, 0, tzinfo=UTC)
@@ -103,7 +104,7 @@ def test_checkout_abort_rolls_back_rental_charge_deposit_and_status(seeded: Stor
     reservation_id = confirmed_reservation(seeded)
     before = counts(seeded)
     abort_on_audit(seeded, "rental.checkout")
-    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+    with pytest.raises(EnvironmentError_, match="injected failure"):
         rentals.checkout(seeded, "tester", reservation_id, START, deposit_held_cents=50000)
     # No rental, no quoted charge, no deposit payment, no audit row,
     # and the reservation is still confirmed rather than fulfilled.
@@ -124,7 +125,7 @@ def test_payment_abort_rolls_back_payment_and_balance(seeded: Store) -> None:
     before = counts(seeded)
     balance_before = ledger.customer_balance_cents(seeded, "CUST-1")
     abort_on_audit(seeded, "payment.record")
-    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+    with pytest.raises(EnvironmentError_, match="injected failure"):
         ledger.record_payment(seeded, "tester", "CUST-1", 20000)
     assert counts(seeded) == before
     assert ledger.customer_balance_cents(seeded, "CUST-1") == balance_before
@@ -140,7 +141,7 @@ def test_transfer_receive_abort_keeps_asset_at_origin(seeded: Store) -> None:
     transfers.dispatch_transfer(seeded, "tester", int(planned["id"]))
     before = counts(seeded)
     abort_on_audit(seeded, "transfer.receive")
-    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+    with pytest.raises(EnvironmentError_, match="injected failure"):
         transfers.receive_transfer(seeded, "tester", int(planned["id"]))
     assert counts(seeded) == before
     assert transfers.list_transfers(seeded)[0]["status"] == "in_transit"
@@ -159,7 +160,7 @@ def test_claim_settle_abort_rolls_back_credit_and_status(seeded: Store) -> None:
     before = counts(seeded)
     balance_before = ledger.customer_balance_cents(seeded, "CUST-1")
     abort_on_audit(seeded, "claim.settle")
-    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+    with pytest.raises(EnvironmentError_, match="injected failure"):
         claims.settle_claim(seeded, "tester", int(claim["id"]))
     # The negative damage credit was inserted before the audit row;
     # it must not survive the abort, and the claim stays approved.
@@ -183,7 +184,7 @@ def test_series_expand_abort_on_third_occurrence_rolls_back_all(seeded: Store) -
         "WHEN NEW.note LIKE '%occurrence 3 of 4%' "
         "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
     )
-    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+    with pytest.raises(EnvironmentError_, match="injected failure"):
         recurring.expand_series(
             seeded,
             "tester",
@@ -269,3 +270,53 @@ def test_read_only_database_file_is_a_typed_error_not_a_traceback(
             path.chmod(0o644)
     assert code == 2
     assert "error [" in capsys.readouterr().err
+
+
+def test_write_refused_mid_transaction_is_a_typed_error_not_a_traceback(
+    tmp_path: Path, capsys: Capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows shape of the read-only database above: the directory
+    # stays writable (its chmod is a no-op there), so the database
+    # opens and only the write itself is refused, mid-transaction.
+    # Simulate that refusal with an authorizer denying the INSERT;
+    # the user must see the program's typed error, not a raw
+    # sqlite3.OperationalError traceback.
+    db = tmp_path / "kitward.db"
+    with Store.open(db) as store:
+        registry.add_depot(store, "tester", "MAIN", "Main depot")
+    real_open = Store.open.__func__  # type: ignore[attr-defined]
+
+    def windows_open(cls: type[Store], path: str | Path) -> Store:
+        store = real_open(cls, path)
+
+        def deny_insert(
+            action: int,
+            table: str | None,
+            _column: str | None,
+            _db: str | None,
+            _trigger: str | None,
+        ) -> int:
+            if action == sqlite3.SQLITE_INSERT and table == "depots":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        store.connection.set_authorizer(deny_insert)
+        return store
+
+    monkeypatch.setattr(Store, "open", classmethod(windows_open))
+    code = main(
+        [
+            "--db",
+            str(db),
+            "--actor",
+            "tester",
+            "depot",
+            "add",
+            "--code",
+            "EAST",
+            "--name",
+            "East depot",
+        ]
+    )
+    assert code == 2
+    assert "error [db_transaction]" in capsys.readouterr().err

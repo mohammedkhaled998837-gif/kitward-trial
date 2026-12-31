@@ -2,6 +2,7 @@
 """Deep property tests for rate-change elasticity, exact-model throughout."""
 # ruff: noqa: S311 -- seeded generators produce test cases, not secrets
 from __future__ import annotations  # noqa: I001
+import desk_day
 import json
 import random
 from collections import Counter
@@ -418,7 +419,7 @@ def test_rows_single_filters_and_current_register(store: Store) -> None:
         ("MAIN", "PLANT")
     default = price_elasticity.elasticity_report(store)
     assert default["window_days"] == 30
-    assert abs((dt(default["as_of"]) - datetime.now(UTC)).total_seconds()) < 120
+    assert abs((dt(default["as_of"]) - desk_day.now()).total_seconds()) < 120
 def test_drift_unreadable_and_empty(store: Store) -> None:
     empty = price_elasticity.elasticity_report(store, window_days=28, as_of="2026-03-15T00:00:00Z")
     assert empty == {"as_of": "2026-03-15T00:00:00Z", "window_days": 28, "asset_code": None,

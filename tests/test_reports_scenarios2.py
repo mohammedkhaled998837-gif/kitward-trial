@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
 
+import desk_day
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
@@ -167,7 +168,7 @@ def test_waterfall_concentration_and_capital_agree(db: str, capsys: Capsys) -> N
     # Working capital just after recording: 200.00 receivable against
     # 300.00 of deposit custody owed back — strained, and custody is
     # a liability here, never netted against the receivable.
-    as_of = stamp(datetime.now(timezone.utc) + timedelta(days=1))
+    as_of = stamp(desk_day.now() + timedelta(days=1))
     capital = report_cli(db, capsys, "working-capital", "--at", as_of)
     totals = capital["totals"]
     assert totals["receivables_cents"] == 20_000
@@ -195,7 +196,7 @@ def test_demand_fleet_mix_and_service_compliance(db: str, capsys: Capsys) -> Non
 
     # The next Monday at least a week out, so the fleet is registered
     # before the window and capacity is the whole fortnight.
-    today = datetime.now(timezone.utc).date()
+    today = desk_day.now().date()
     monday = today + timedelta(days=(7 - today.weekday()) % 7 + 7)
     start = datetime.combine(monday, time.min, tzinfo=timezone.utc)
     nine = start + timedelta(hours=9)
@@ -262,7 +263,7 @@ def test_demand_fleet_mix_and_service_compliance(db: str, capsys: Capsys) -> Non
 
     # Service plans judged tomorrow: the generator is ten days past
     # its thirty-day interval, the drill has twenty days in hand.
-    as_of = datetime.now(timezone.utc) + timedelta(days=1)
+    as_of = desk_day.now() + timedelta(days=1)
     for asset, last_done in (
         ("GEN-1", as_of - timedelta(days=40)),
         ("DRILL-1", as_of - timedelta(days=10)),

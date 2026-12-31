@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from conftest import START, UTC, raises_code, seed_registry_fleet
 from kitward import bookings, recurring, registry
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
+from kitward.errors import (
+    ConflictError,
+    EnvironmentError_,
+    NotFoundError,
+    StateError,
+    ValidationError,
+)
 from kitward.store import Store
 
 # A Monday, so weekly occurrences stay on Mondays.
@@ -320,7 +325,7 @@ def test_expand_rolls_back_earlier_occurrences_on_mid_series_failure(
             "WHEN NEW.starts_at = '2026-02-16T09:00:00Z' "
             "BEGIN SELECT RAISE(ABORT, 'simulated mid-series failure'); END"
         )
-    with pytest.raises(sqlite3.Error):
+    with pytest.raises(EnvironmentError_):
         expand(seeded, actor, assets=["GEN-1"], occurrences=4)
     assert reservation_count(seeded) == 0
     assert seeded.fetch_all("SELECT * FROM reservation_lines") == []

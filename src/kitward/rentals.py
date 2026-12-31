@@ -26,6 +26,7 @@ from kitward.ledger import (
     rental_row,
     reservation_lines,
 )
+from kitward.ledger_rows import is_deposit_method
 from kitward.money import format_money
 from kitward.rentals_availability import require_assets_available as _require_assets_available
 from kitward.rentals_availability import (
@@ -54,17 +55,29 @@ def checkout(
     pickup_name: str | None = None,
     pickup_timezone: str | None = None,
     deposit_excess_ok: bool = False,
+    deposit_method: str = "",
 ) -> dict[str, Any]:
     """Check out a confirmed reservation, creating its rental and first charge.
 
     The quoted amount is charged immediately. A deposit held at the counter
     offsets the customer's projected balance for the credit-limit check,
-    because that cash is already in hand.
+    because that money is already in hand. ``deposit_method`` records how
+    the counter deposit was taken (cash, card, ...), so the cash drawer
+    can prove a cash deposit and exclude a card one; left blank it stays
+    unrecorded, exactly as deposits taken before the field existed.
     """
     actor = require_actor(actor)
     reservation_id = _checked_id(reservation_id, field="reservation_id")
     checked_out_at = _require_aware(checked_out_at, field="checked_out_at")
     deposit_held_cents = _checked_nonnegative_cents(deposit_held_cents, field="deposit_held_cents")
+    deposit_method = optional_text(deposit_method, field="deposit_method", max_length=60)
+    if is_deposit_method(deposit_method):
+        raise ValidationError(
+            "deposit_method names how the counter deposit was taken "
+            "(cash, card, ...); 'deposit' is the internal method for "
+            "deposit kept against a balance",
+            code="bad_choice",
+        )
     refuse_future_money_event(store, checked_out_at, event="checkout")
     with store.transaction():
         reservation = _reservation_row(store, reservation_id)
@@ -192,7 +205,7 @@ def checkout(
                 rental_id,
                 "deposit",
                 deposit_held_cents,
-                "",
+                deposit_method,
                 "deposit held at checkout",
                 event_at=checked_out_at,
             )

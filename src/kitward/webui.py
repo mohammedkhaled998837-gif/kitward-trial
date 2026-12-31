@@ -784,6 +784,7 @@ class WebApp:
                 deposit_excess_ok=confirmed,
                 pickup_name=form.get("pickup_name", "").strip() or None,
                 pickup_timezone=str(settings["timezone"]) or None,
+                deposit_method=form.get("deposit_method", "").strip(),
             )
             freeze_rental_tax(store, int(rental["id"]), int(settings["tax_percent"]))
             note = ""

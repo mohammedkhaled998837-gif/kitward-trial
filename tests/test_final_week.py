@@ -33,8 +33,9 @@ from the scenario week to today to see every movement once.
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
+import desk_day
 from conftest import START, at, confirm_ok, seed_fleet
 from kitward import (
     bookings,
@@ -55,7 +56,7 @@ from kitward.webui_pages import render_day
 
 def test_full_week_every_money_surface_agrees(store: Store, actor: str) -> None:
     seed_fleet(store)
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = desk_day.now().replace(microsecond=0)
 
     # Reservation with waiver: quoted 980.00, waiver 98.00, cap 700.00.
     reservation = bookings.create_reservation(

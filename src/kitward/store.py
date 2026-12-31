@@ -585,6 +585,12 @@ class Store:
             self._depth += 1
             try:
                 yield self._conn
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    with suppress(sqlite3.Error):
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                raise _transaction_error(exc) from exc
             except BaseException:
                 if self._conn.in_transaction:
                     with suppress(sqlite3.Error):
@@ -601,6 +607,14 @@ class Store:
         self._depth = 1
         try:
             yield self._conn
+        except sqlite3.Error as exc:
+            # A write the database refuses mid-transaction -- a
+            # read-only file on Windows, where the directory stays
+            # writable so the open succeeded -- is the same typed
+            # environment error as a refused BEGIN or COMMIT, never a
+            # raw sqlite3 traceback for the user.
+            self._rollback_quietly()
+            raise _transaction_error(exc) from exc
         except BaseException:
             # Never let a rollback failure mask the original error.
             self._rollback_quietly()

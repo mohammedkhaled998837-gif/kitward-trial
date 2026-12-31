@@ -240,6 +240,22 @@ def _read_secret_file(path: Path, description: str) -> SecretValue:
     return SecretValue(value)
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    """Whether two spellings name one file, as on Windows and macOS.
+
+    Their filesystems do not distinguish case, so a mount holding a
+    single ``kitward_sentry_dsn`` also answers to ``KITWARD_SENTRY_DSN``
+    and the two spellings are one secret, not two. Two genuinely
+    different files stay ambiguous and are refused by the caller; a
+    pair that cannot be compared (a dangling symlink) is not the
+    same file either, so the refusal stands.
+    """
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _from_file_dir(name: str, environ: Mapping[str, str]) -> SecretValue | None:
     directory = _setting(environ, SECRETS_DIR_ENV)
     if not directory:
@@ -250,7 +266,7 @@ def _from_file_dir(name: str, environ: Mapping[str, str]) -> SecretValue | None:
     upper = base / name
     lower = base / name.lower()
     present = [path for path in (upper, lower) if path.exists() or path.is_symlink()]
-    if len(present) > 1:
+    if len(present) > 1 and not _same_file(upper, lower):
         raise SecretError(
             f"{SECRETS_DIR_ENV} holds both {name} and {name.lower()}; "
             "keep only one so the current secret is unambiguous"

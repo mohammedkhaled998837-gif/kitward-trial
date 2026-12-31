@@ -19,8 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from conftest import raises_code
 from kitward import secrets
-from kitward.backup import backup_database
+from kitward.backup import backup_database, restore_database
+from kitward.errors import EnvironmentError_
 from kitward.health_metrics_checks import health_check
 from kitward.private_file import create_private_file
 from kitward.store import Store
@@ -114,5 +116,32 @@ def test_backup_fsync_never_on_read_only_handle(
     with Store.open(tmp_path / "kitward.db") as store:
         result = backup_database(store, destination)
     assert result["bytes"] == destination.stat().st_size > 0
+    with Store.open(destination) as copy:
+        assert copy.connection.execute("SELECT 1").fetchone() is not None
+
+
+def test_backup_destination_on_another_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows: relpath and commonpath between two drives (C: against
+    # D:) raise ValueError. A backup destination on another drive is
+    # ordinary operator work and must be accepted, and the live file
+    # under any spelling must be refused with the program's typed
+    # message, never a raw ValueError. Simulate the cross-drive
+    # refusal here; the destination guard compares resolved paths,
+    # so it never needs a relative spelling.
+    def cross_drive(*args: object, **kwargs: object) -> str:
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", cross_drive)
+    monkeypatch.setattr(os.path, "commonpath", cross_drive)
+    destination = tmp_path / "other-drive" / "kitward.bak"
+    with Store.open(tmp_path / "kitward.db") as store:
+        result = backup_database(store, destination)
+        assert result["bytes"] == destination.stat().st_size > 0
+        with raises_code(EnvironmentError_, "bad_destination"):
+            backup_database(store, store.path, overwrite=True)
+        with raises_code(EnvironmentError_, "bad_destination"):
+            restore_database(destination, destination, overwrite=True)
     with Store.open(destination) as copy:
         assert copy.connection.execute("SELECT 1").fetchone() is not None

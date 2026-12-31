@@ -654,9 +654,11 @@ The date is a calendar day in `--timezone` (your local timezone when
 omitted), movements are taken by the instant they were recorded, and
 the result shows expected, counted and the variance (counted minus
 expected, so a shortage is negative; exit `1` when it is not zero).
-Only rows whose method is `cash` are proven drawer cash. A blank method
-— which is how a deposit held at checkout is recorded — is counted but
-reported separately as method-unrecorded, never silently; card and
+Only rows whose method is `cash` are proven drawer cash. Record how a
+counter deposit was taken with `rental checkout --deposit-method cash`
+(or the check-out form's deposit-method field); a blank method — a
+deposit taken without recording how — is counted but reported
+separately as method-unrecorded, never silently; card and
 other methods, writeoffs and every `deposit`-method row (a deposit
 kept against the balance and its custody twin) move no counter cash
 and are totalled as excluded. A payment correction that releases

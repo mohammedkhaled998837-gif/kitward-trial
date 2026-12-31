@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+import desk_day
 from conftest import (
     UTC,
     BrokenTz,
@@ -371,7 +372,7 @@ def test_spellings_past_instant_and_default(store: Store) -> None:
     assert row["spend_cents"] == 20000
     default = churn_report(store)
     assert default["totals"]["customer_count"] == len(world.customers)
-    assert abs((datetime.now(UTC) - datetime.strptime(
+    assert abs((desk_day.now() - datetime.strptime(
         default["as_of"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds()) < 120
 
 def test_cli_churn_exact_and_refusals(db: str, capsys: pytest.CaptureFixture[str]) -> None:

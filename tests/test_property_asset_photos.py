@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import desk_day
 from conftest import UTC, audit_count, raises_code, run_cli_json, seed_fleet, unchanged
 from conftest import photo_marker_row as marker
 from conftest import photo_rental_row as rent
@@ -157,9 +158,9 @@ def test_whole_dict_marker_and_default_instant(store: Store) -> None:
     assert photos.list_photos(store, "GEN-1", kind="return", rental_id=returned) == []
     assert photos.list_photos(store, "GEN-2", kind="checkout") == []
     # No taken-at instant means now, whole seconds, registered then too.
-    lo = datetime.now(UTC).replace(microsecond=0)
+    lo = desk_day.now().replace(microsecond=0)
     now_photo = photos.register_photo(store, "sam", "GEN-2", "now.jpg", "inspection")
-    hi = datetime.now(UTC).replace(microsecond=0)
+    hi = desk_day.now().replace(microsecond=0)
     for field in ("taken_at", "registered_at"):
         stamp = datetime.strptime(now_photo[field], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
         assert lo <= stamp <= hi, field

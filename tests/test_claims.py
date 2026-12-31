@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime
 
 import pytest
@@ -16,7 +15,13 @@ from kitward.claims import (
     reject_claim,
     settle_claim,
 )
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
+from kitward.errors import (
+    ConflictError,
+    EnvironmentError_,
+    NotFoundError,
+    StateError,
+    ValidationError,
+)
 from kitward.store import Store
 
 NOW = "2026-01-01T00:00:00Z"
@@ -84,7 +89,7 @@ def test_migration_four_creates_claims_with_constraints(store: Store) -> None:
         int(row["version"]) for row in store.fetch_all("SELECT version FROM schema_migrations")
     }
     assert 4 in versions
-    with pytest.raises(sqlite3.IntegrityError), store.transaction():
+    with pytest.raises(EnvironmentError_), store.transaction():
         store.connection.execute(
             "INSERT INTO claims(rental_id, asset_id, status, claimed_cents, "
             "created_at) VALUES (1, 1, 'pending', 100, ?)",

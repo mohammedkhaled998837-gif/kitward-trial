@@ -2,6 +2,7 @@
 
 from __future__ import annotations  # noqa: I001
 
+import desk_day
 import json
 import random
 from datetime import datetime, timedelta, timezone
@@ -464,7 +465,7 @@ def test_matching_greedy_and_current_register(store: Store) -> None:
     assert by_id(at(days=1))[blocked["id"]]["status"] == "open"
 def test_cli_quote_followup_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys)
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = desk_day.now().replace(microsecond=0)
     sent, start, end = now - timedelta(hours=25), now + timedelta(days=10), now + timedelta(days=12)
     code, quote = run_cli_json(db, capsys, "quote-followup", "record", "CUST-1", "DRILL-1",
         "--from", stamp(start), "--to", stamp(end), "--total", "40.00",

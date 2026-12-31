@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime
 
 import pytest
@@ -16,7 +15,7 @@ from conftest import (
     set_asset_status,
 )
 from kitward import price_history, registry
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
 REGISTERED = "2026-01-01T00:00:00Z"
@@ -277,7 +276,7 @@ def test_failed_marker_write_rolls_back_the_rate(fleet: Store, actor: str) -> No
             "WHEN NEW.action = 'asset.rate_change' "
             "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
         )
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(EnvironmentError_):
         price_history.record_rate_change(fleet, actor, "GEN-1", 12000, "spring uplift", at=MARCH)
     assert registry.get_asset(fleet, "GEN-1")["daily_rate_cents"] == 10000
     assert price_history.rate_history(fleet, "GEN-1")["change_count"] == 0

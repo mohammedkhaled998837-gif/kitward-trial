@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
 
+import desk_day
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
@@ -106,7 +107,7 @@ def test_margin_quality_and_rental_profitability_agree(db: str, capsys: Capsys) 
 
     # Revenue quality: 240.00 core, 25.00 friction, 165.00 collected
     # of 265.00 net, custody memoised and never counted as cash.
-    as_of = stamp(datetime.now(timezone.utc) + timedelta(days=1))
+    as_of = stamp(desk_day.now() + timedelta(days=1))
     quality = report_cli(db, capsys, "revenue-quality", *WIDE_REPORT_WINDOW, "--at", as_of)
     totals = quality["totals"]
     assert totals["gross_cents"] == 26_500
@@ -234,7 +235,7 @@ def test_ageing_utilisation_gap_and_load_balance(db: str, capsys: Capsys) -> Non
     # A future fortnight with three booked asset-days: both assets
     # sit far under the 70% target, and the single depot carries
     # exactly its fair share of the load.
-    today = datetime.now(timezone.utc).date()
+    today = desk_day.now().date()
     monday = today + timedelta(days=(7 - today.weekday()) % 7 + 7)
     start = datetime.combine(monday, time.min, tzinfo=timezone.utc)
     nine = start + timedelta(hours=9)

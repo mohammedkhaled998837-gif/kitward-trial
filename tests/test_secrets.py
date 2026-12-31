@@ -125,6 +125,37 @@ def test_file_dir_backend_both_spellings(tmp_path: Path) -> None:
     env[NAME] = "https://env@example.invalid/3"
     assert secrets.get_secret("OTHER_SECRET", environ=env) is None
     _write_secret(tmp_path / NAME, "https://upper@example.invalid/4")
+    if os.path.samefile(tmp_path / NAME, tmp_path / NAME.lower()):
+        # Windows and macOS filesystems do not distinguish case: the
+        # second write replaced the one mounted file, so there is
+        # still a single secret and it is the upper value.
+        value = secrets.get_secret(NAME, environ=env)
+        assert value is not None
+        assert value.reveal() == "https://upper@example.invalid/4"
+    else:
+        # Two genuinely different files stay ambiguous.
+        with raises_code(ValidationError, "bad_secret"):
+            secrets.get_secret(NAME, environ=env)
+
+
+def test_file_dir_case_insensitive_spellings_are_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate Windows/macOS on Linux: both spellings exist as paths
+    # but name one file, so the mount holds one secret, not two.
+    _write_secret(tmp_path / NAME.lower(), DSN)
+    _write_secret(tmp_path / NAME, DSN)
+    monkeypatch.setattr(os.path, "samefile", lambda first, second: True)
+    env = {"KITWARD_SECRETS_DIR": str(tmp_path)}
+    value = secrets.get_secret(NAME, environ=env)
+    assert value is not None and value.reveal() == DSN
+
+    # A pair that cannot be compared is not one file: the ambiguity
+    # refusal stands instead of guessing.
+    def uncomparable(first: object, second: object) -> bool:
+        raise OSError("cannot compare")
+
+    monkeypatch.setattr(os.path, "samefile", uncomparable)
     with raises_code(ValidationError, "bad_secret"):
         secrets.get_secret(NAME, environ=env)
 

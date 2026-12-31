@@ -13,8 +13,9 @@ the figures are the ledger's, whenever the test runs.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
+import desk_day
 from conftest import (
     Capsys,
     confirm_reservation_cli,
@@ -227,7 +228,7 @@ def test_failed_inspection_drops_condition_score(db: str, capsys: Capsys) -> Non
     seed_cli(db, capsys, assets=FLEET)
     # Inspections are stamped when recorded, so judge condition from
     # tomorrow, when the failure is inside the trailing window.
-    as_of = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    as_of = (desk_day.now() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # No inspection and no inspection photo: 100 - 15 - 5 = 80, fair.
     before = ok(db, capsys, "asset", "condition", "GEN-1", "--at", as_of)

@@ -9,8 +9,9 @@ Charges stamp at recording time, so revenue windows are wide.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
+import desk_day
 from conftest import (
     WIDE_REPORT_WINDOW,
     Capsys,
@@ -176,7 +177,7 @@ def test_customer_wallet_exposure_credit_and_custody(db: str, capsys: Capsys) ->
     # held against future hires, with custody already handed back.
     # CUST-3 never moved. Custody sits beside the wallet, never
     # inside it: owed less wallet credit is the summed balance.
-    as_of = stamp(datetime.now(timezone.utc) + timedelta(days=1))
+    as_of = stamp(desk_day.now() + timedelta(days=1))
     wallet = report_cli(db, capsys, "customer-wallet", "--at", as_of)
     totals = wallet["totals"]
     assert totals["customer_count"] == 3

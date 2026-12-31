@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+import desk_day
 from conftest import (
     UTC,
     BrokenTz,
@@ -438,7 +439,7 @@ def test_empty_excluded_register_and_default(store: Store) -> None:
     with unchanged(store, audit_count):
         now = rep.replacement_report(store, life_years=5, min_score=25)
         reported = moment(now["as_of"])
-        assert abs((datetime.now(UTC) - reported).total_seconds()) < 120
+        assert abs((desk_day.now() - reported).total_seconds()) < 120
         assert now == model_report(world, reported, 5, 25)
 
 def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> None:

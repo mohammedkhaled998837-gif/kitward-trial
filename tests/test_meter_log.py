@@ -9,7 +9,7 @@ import pytest
 
 from conftest import START, at, audit_actions, raises_code, seed_fleet, seeded_fleet_store, stamp
 from kitward import meter_log
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
 from kitward.store import Store
 
 seeded = seeded_fleet_store
@@ -163,7 +163,7 @@ def test_record_reading_is_atomic(seeded: Store, actor: str) -> None:
         "CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log "
         "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
     )
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(EnvironmentError_):
         meter_log.record_reading(seeded, actor, "GEN-1", 120, at=at(days=1))
     seeded.connection.execute("DROP TRIGGER fail_audit")
     assert meter_log.list_readings(seeded, "GEN-1") == []

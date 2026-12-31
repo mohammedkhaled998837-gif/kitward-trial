@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+import desk_day
 from conftest import (
     UTC,
     BrokenTz,
@@ -360,9 +361,9 @@ def test_marker_and_register_land_together(store: Store, actor: str) -> None:
     assert ph.rate_history(store, "GEN-1")["consistent"] is True
     ph.record_rate_change(store, actor, "GEN-1", 13000, "workshop rate", at="2026-04-01T09:00:00Z")
     # Default instant is now: the change is in force from its own stamp.
-    before = datetime.now(UTC).replace(microsecond=0)
+    before = desk_day.now().replace(microsecond=0)
     now_result = ph.record_rate_change(store, actor, "GEN-2", 16_000, "today")
-    after = datetime.now(UTC).replace(microsecond=0)
+    after = desk_day.now().replace(microsecond=0)
     assert stamp(before) <= now_result["changed_at"] <= stamp(after)
     assert ph.rate_at(store, "GEN-2", now_result["changed_at"])["daily_rate_cents"] == 16_000
     assert ph.rate_history(store, "GEN-2")["consistent"] is True

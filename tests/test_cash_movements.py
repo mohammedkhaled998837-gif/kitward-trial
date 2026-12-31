@@ -10,8 +10,9 @@ the cash report's billed side.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
+import desk_day
 from conftest import (
     insert_asset,
     insert_category,
@@ -29,7 +30,7 @@ from kitward.webui_pages import render_day
 
 
 def _window() -> tuple[datetime, datetime]:
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = desk_day.now().replace(microsecond=0)
     return now - timedelta(days=1), now + timedelta(days=1)
 
 
@@ -43,7 +44,7 @@ def test_consumable_cash_and_instalment_reach_drawer_and_cash_report(
         store, actor, "DISC-115", "Cutting disc", price_cents=7500, stock_qty=10
     )
     consumables.sell_consumable(store, actor, "DISC-115", 1)
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = desk_day.now().strftime("%Y-%m-%dT%H:%M:%SZ")
     with store.transaction() as conn:
         conn.execute(
             "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status,"
@@ -82,7 +83,7 @@ def test_manual_deposit_application_net_cash_custody_and_invoice(store: Store, a
     depot = insert_depot(store, "MAIN")
     category = insert_category(store, "TOOLS")
     asset = insert_asset(store, "DRILL-1", depot, category)
-    now = datetime.now(timezone.utc)
+    now = desk_day.now()
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     insert_returned_rental(
         store,

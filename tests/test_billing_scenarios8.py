@@ -10,8 +10,7 @@ calendar; returns fall in December 2026, so that window is fixed.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
+import desk_day
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
@@ -115,7 +114,7 @@ def _shared_ledger(db: str, capsys: Capsys) -> None:
 
 def _creation_window() -> tuple[str, str, str, str]:
     """This month and the two before it, as --from/--to argv."""
-    now = datetime.now(timezone.utc)
+    now = desk_day.now()
     month_index = now.year * 12 + (now.month - 1)
 
     def month_start(index: int) -> str:

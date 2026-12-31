@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+import desk_day
 from conftest import Capsys, audit_count, raises_code, run_cli_json
 from kitward import customers, registry
 from kitward.cli import main as cli_main
@@ -345,4 +346,4 @@ def test_ids_and_stamps_are_monotonic(store: Store) -> None:
     latest = datetime.strptime(committed[-1]["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=timezone.utc
     )
-    assert abs((datetime.now(timezone.utc) - latest).total_seconds()) < 3600
+    assert abs((desk_day.now() - latest).total_seconds()) < 3600

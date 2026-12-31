@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
 
+import desk_day
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
@@ -114,7 +115,7 @@ def test_payment_risk_concentration_and_service_quality(db: str, capsys: Capsys)
     # cash landed within thirty days of a charge and settlement
     # speed takes its full points. CUST-2 owes nothing but paid
     # just as late, so settlement speed alone puts it on watch.
-    as_of = stamp(datetime.now(timezone.utc) + timedelta(days=91))
+    as_of = stamp(desk_day.now() + timedelta(days=91))
     risk = report_cli(db, capsys, "customer-payment-risk", "--at", as_of)
     rows = {row["customer_code"]: row for row in risk["customers"]}
     slow = rows["CUST-1"]
@@ -219,7 +220,7 @@ def test_availability_inventory_and_renewal_over_one_booking(db: str, capsys: Ca
 
     # The generator is confirmed out for the first two days of a
     # future week; the drill has nothing booked.
-    today = datetime.now(timezone.utc).date()
+    today = desk_day.now().date()
     monday = today + timedelta(days=(7 - today.weekday()) % 7 + 7)
     start = datetime.combine(monday, time(9), tzinfo=timezone.utc)
     reservation = create_reservation_cli(

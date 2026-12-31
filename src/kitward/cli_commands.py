@@ -172,6 +172,7 @@ def dispatch_rental(store: Store, actor: str, args: argparse.Namespace, *, now: 
             deposit_held_cents=args.deposit_held,
             pickup_name=args.pickup,
             pickup_timezone=args.timezone,
+            deposit_method=args.deposit_method,
         ), 0
     if action == "return":
         return rentals.return_rental(
@@ -195,6 +196,7 @@ def dispatch_rental(store: Store, actor: str, args: argparse.Namespace, *, now: 
             deposit_held_cents=args.deposit_held,
             pickup_name=args.pickup,
             pickup_timezone=args.timezone,
+            deposit_method=args.deposit_method,
         ), 0
     if action == "scan-return":
         return scan.scan_return(

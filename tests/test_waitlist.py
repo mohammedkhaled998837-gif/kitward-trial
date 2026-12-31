@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime, timedelta, timezone, tzinfo
 
 import pytest
@@ -17,7 +16,13 @@ from conftest import (
     stamp,
 )
 from kitward import bookings, pricing, waitlist
-from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
+from kitward.errors import (
+    ConflictError,
+    EnvironmentError_,
+    NotFoundError,
+    StateError,
+    ValidationError,
+)
 from kitward.store import Store
 
 NOW = CREATED
@@ -85,19 +90,19 @@ def test_migration_two_creates_tables_with_checks(seeded: Store) -> None:
     }
     assert {"waitlist_entries", "notifications"} <= tables
 
-    with pytest.raises(sqlite3.IntegrityError), seeded.transaction() as conn:
+    with pytest.raises(EnvironmentError_), seeded.transaction() as conn:
         conn.execute(
             "INSERT INTO waitlist_entries(customer_id, asset_id, starts_at, "
             "ends_at, created_at) VALUES (1, 1, ?, ?, ?)",
             (stamp(at(days=2)), stamp(START), NOW),
         )
-    with pytest.raises(sqlite3.IntegrityError), seeded.transaction() as conn:
+    with pytest.raises(EnvironmentError_), seeded.transaction() as conn:
         conn.execute(
             "INSERT INTO waitlist_entries(customer_id, asset_id, starts_at, "
             "ends_at, status, created_at) VALUES (1, 1, ?, ?, 'pending', ?)",
             (stamp(START), stamp(at(days=2)), NOW),
         )
-    with pytest.raises(sqlite3.IntegrityError), seeded.transaction() as conn:
+    with pytest.raises(EnvironmentError_), seeded.transaction() as conn:
         conn.execute(
             "INSERT INTO notifications(customer_id, kind, message, created_at) "
             "VALUES (999, 'waitlist_promoted', 'hello', ?)",

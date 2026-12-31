@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import random
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -16,7 +15,7 @@ import conftest
 from conftest import CLI_ACTOR, audit_count, raises_code, run_cli_json, tables_snapshot, unchanged
 from conftest import stamp_utc as stamp
 from kitward import credit_control as cc
-from kitward.errors import ValidationError
+from kitward.errors import EnvironmentError_, ValidationError
 from kitward.store import Store
 
 UTC, AS_OF = timezone.utc, datetime(2026, 3, 15, 9, 0, tzinfo=timezone.utc)
@@ -367,7 +366,7 @@ def test_apply_holds_lifecycle_and_atomicity(store: Store, actor: str) -> None:
         store.connection.execute(
             "CREATE TRIGGER boom BEFORE INSERT ON audit_log "
             f"WHEN NEW.entity_id = {old['id']} BEGIN SELECT RAISE(ABORT, 'boom'); END")
-    with pytest.raises(sqlite3.Error):
+    with pytest.raises(EnvironmentError_):
         cc.apply_holds(store, actor, 30, as_of=AS_OF)
     assert audit_count(store) == 0
     assert store.fetch_all("SELECT code FROM customers WHERE blocked = 1 ORDER BY code") == \

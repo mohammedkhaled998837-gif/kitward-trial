@@ -105,6 +105,7 @@ def register_booking(
         "@reservation_id:int",
         "at",
         ("deposit-held", "money", 0),
+        "deposit-method=",
         "pickup",
         "timezone",
     )
@@ -119,7 +120,16 @@ def register_booking(
         "note=",
     )
     add(rental, "scan", "@code")
-    add(rental, "scan-checkout", "@code", "at", ("deposit-held", "money", 0), "pickup", "timezone")
+    add(
+        rental,
+        "scan-checkout",
+        "@code",
+        "at",
+        ("deposit-held", "money", 0),
+        "deposit-method=",
+        "pickup",
+        "timezone",
+    )
     add(
         rental,
         "scan-return",

@@ -80,24 +80,25 @@ from trend_seeders import (  # noqa: F401  (re-exported for the test suite)
 # fmt: on
 
 
-@pytest.fixture(autouse=True)
-def pinned_shop_today(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the shop day far ahead for the whole suite.
+@pytest.fixture(scope="session", autouse=True)
+def desk_clock() -> None:
+    """Run the whole suite on the desk clock, any day it is run.
 
-    Test worlds record money events on fixed dates that are in the
-    future relative to the machine clock; the future-money-event rule
-    reads today only through ``kitward.store.shop_today``, so the test
-    base pins that one function by mock. There is no in-program
-    setting, environment variable or flag to bypass the rule; a test
-    of the rule itself overrides this pin with its own day.
+    ``tests/desk_day.py`` is the one mechanism: its clock starts on
+    2026-12-31 and runs at normal speed, and installing it points
+    the program's one time source (``utc_now``, the direct
+    ``datetime.now`` calls, and the pinned shop day) at that clock
+    for the session. A test of the future-refusal rule overrides
+    the shop-day pin with its own day by mock; the override is
+    applied after this install and restored to the pin.
     """
-    from datetime import date
+    import desk_day
 
-    monkeypatch.setattr("kitward.store.shop_today", lambda store: date(9999, 12, 31))
+    desk_day.install()
 
 
 @pytest.fixture(scope="session")
-def template_store() -> Iterator[Store]:
+def template_store(desk_clock: None) -> Iterator[Store]:
     """The fully migrated database, built once and only ever copied."""
     opened = Store.open(":memory:")
     yield opened

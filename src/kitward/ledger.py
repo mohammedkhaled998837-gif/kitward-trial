@@ -280,10 +280,20 @@ def record_payment(
                 received if note.strip().lower() == "payment correction" else min(received, credit)
             )
             if amount_cents > refundable:
+                # Name every blocker at once and the command that
+                # resolves it: a quantity correction after a paid
+                # invoice is recorded as a dated charge adjustment
+                # first, which creates the credit this refund returns.
                 raise ConflictError(
                     f"refund of {format_money(amount_cents)} exceeds the "
                     f"{format_money(refundable)} overpaid by "
-                    f"customer {customer['code']!r}",
+                    f"customer {customer['code']!r} "
+                    f"(credit {format_money(credit)}, net received "
+                    f"{format_money(received)}); nothing was recorded -- "
+                    "record the correction first with rental charge "
+                    "(a negative adjustment dated today), then refund, "
+                    "or note it 'payment correction' to undo a payment "
+                    "recorded by mistake",
                     code="refund_exceeds_payments",
                 )
         payment = insert_payment(

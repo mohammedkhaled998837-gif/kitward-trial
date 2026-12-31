@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+import desk_day
 from conftest import (
     UTC,
     BrokenTz,
@@ -350,7 +351,7 @@ def test_current_register_restatement_and_default(store: Store) -> None:
         # is exactly the model at its own reported instant.
         now = dep.book_value(store, "OLD-1", "straight_line", 5, 10)
         reported = moment(now["as_of"])
-        assert abs((datetime.now(UTC) - reported).total_seconds()) < 120
+        assert abs((desk_day.now() - reported).total_seconds()) < 120
         assert now == {k: v for k, v in model_schedule(
             world.by_code("OLD-1"), "straight_line", 5, 10, reported).items() if k != "periods"}
         fleet_now = dep.fleet_valuation(store, "straight_line", 5, 10)

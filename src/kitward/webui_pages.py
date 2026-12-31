@@ -789,6 +789,7 @@ def _reservation_actions(
             "quietly leave the shop under-secured and an extra "
             "digit cannot record money the shop never took.</p>"
             + _money_input("deposit_held", "Deposit held at the counter", format_money(counter_due))
+            + _input("deposit_method", "Deposit taken by (cash, card, ...)")
             + '<label><input type="checkbox" name="deposit_differs_ok" '
             'value="true"> Deposit held differs from the booking '
             "deposit — record the difference anyway</label>"

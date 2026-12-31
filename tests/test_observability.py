@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -500,7 +501,7 @@ def test_health_check_result_is_the_monitoring_contract(store: Store) -> None:
     }
     assert report["status"] == "ok"
     assert report["reasons"] == []
-    assert [check["name"] for check in report["checks"]] == [
+    expected_checks = [
         "integrity",
         "foreign_keys",
         "schema_version",
@@ -509,6 +510,16 @@ def test_health_check_result_is_the_monitoring_contract(store: Store) -> None:
         "overdue_rentals",
         "maintenance_due",
     ]
+    if not hasattr(os, "geteuid"):
+        # Windows reports no effective user and its mode bits always
+        # read 0666, so the permission check cannot run there; the
+        # contract names that plainly as one extra check instead of
+        # silently omitting it.
+        expected_checks.append("file_permissions")
+        permissions = report["checks"][-1]
+        assert permissions["status"] == "ok"
+        assert permissions["detail"] == "file permissions not checked on this platform"
+    assert [check["name"] for check in report["checks"]] == expected_checks
     assert all(set(check) == {"name", "status", "detail"} for check in report["checks"])
     assert "kitward_up 1\n" in metrics_prometheus(store)
 

@@ -10,8 +10,9 @@ holds the month's 265.00 of revenue beside its maintenance.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
+import desk_day
 from conftest import (
     DRILL_CLI_ASSET,
     GENERATOR_CLI_ASSET,
@@ -56,7 +57,7 @@ def test_revenue_growth_and_customer_wallet(db: str, capsys: Capsys) -> None:
     # owes 100.00 against 300.00 of custody still held, so the
     # balance is covered and net exposure is negative; CUST-2 is
     # settled. Custody sits beside the wallet, never inside it.
-    as_of = stamp(datetime.now(timezone.utc) + timedelta(days=1))
+    as_of = stamp(desk_day.now() + timedelta(days=1))
     wallet = report_cli(db, capsys, "customer-wallet", "--at", as_of)
     totals = wallet["totals"]
     assert totals["customer_count"] == 2

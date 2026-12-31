@@ -11,8 +11,7 @@ the calendar.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
+import desk_day
 from conftest import WIDE_REPORT_WINDOW, Capsys, report_cli, shared_ledger_cli
 
 
@@ -141,7 +140,7 @@ def test_booking_trends_count_the_order_book(db: str, capsys: Capsys) -> None:
     # hire's lines, so the generator carries 140.00 of quote and
     # the drill 180.00 with its solo day; the 20.00 damage, the
     # credit and the write-off are billing, not bookings.
-    now = datetime.now(timezone.utc)
+    now = desk_day.now()
     month_index = now.year * 12 + (now.month - 1)
 
     def month_start(index: int) -> str:
