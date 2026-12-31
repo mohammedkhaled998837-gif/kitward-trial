@@ -1,17 +1,17 @@
 """Property payment behaviour: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from collections import Counter
+from collections import Counter
 from datetime import datetime, timedelta
 from fractions import Fraction; from itertools import pairwise; from typing import Any
 import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
-    insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
-    UTC, fraction_2dp as rnd, stamp,
-    unchanged, md_h as M, percent_2dp as pct, ratio_2dp as mean,
+from conftest import (insert_asset,
+    insert_category, insert_customer, insert_depot, raises_code, run_cli_json, UTC, fraction_2dp as rnd, stamp,
+    md_h as M, percent_2dp as pct, ratio_2dp as mean,
 )
 from conftest import median_of
+from cli_law_helpers import assert_bad_limits_refused, assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, sweep_cases, assert_bad_instants_refused, seeded_unchanged, insert_reservation_lines, seed_cli_customer
 from kitward import payment_behaviour as pb; from kitward.store import Store
 from kitward.errors import NotFoundError, ValidationError
 BASE = datetime(2026, 1, 1, tzinfo=UTC); DAY = 86400
@@ -37,7 +37,7 @@ def world(store):
         out = stamp(returned - timedelta(days=3))
         with store.transaction() as conn:
             conn.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (?, ?, ?, ?, 'fulfilled', ?)", (rid, customers[cust], out, stamp(returned), out))
-            conn.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)", (rid, asset))
+            insert_reservation_lines(conn.execute, rid, [(asset, 10000, 50000)])
             conn.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 'returned', 50000, ?)", (rid, rid, out, stamp(returned), stamp(returned), out))
     for cust, rental, kind, cents, at, method, note in EVENTS:
         store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (customers[cust], rental, kind, cents, method, note, stamp(at)))
@@ -124,13 +124,14 @@ def model(start, end, customer=None, limit=None):
         "by_band": [{"band": band, "count": bands[band]} for band in ("regular", "sporadic", "occasional", "one_off", "no_payments")],
         "by_method": methods(payments, paid), "by_weekday": [{"weekday": n, "count": weekday[i]} for i, n in enumerate(WEEKDAYS)], "by_month": months}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):  # reads write nothing
-        rng = random.Random(20260214)
-        windows = [(M(1, 1, 0), M(4, 1, 0)), (BASE, M(6, 1, 0)), (M(2, 1, 0), M(3, 1, 0)), (M(3, 15, 0), M(3, 16, 0)), (M(4, 1, 0), M(4, 12, 0)),
-                   (M(1, 1, 0), M(1, 2, 0)), (datetime(2025, 12, 1, tzinfo=UTC), M(2, 1, 0)), (M(5, 1, 0), M(6, 1, 0))]
-        for _ in range(160):
-            start = BASE + timedelta(days=rng.randrange(150), hours=rng.choice((0, 9))); windows.append((start, start + timedelta(days=rng.randrange(1, 91))))
+    with seeded_unchanged(store, world):
+        windows, rng = sweep_cases([(M(1, 1, 0), M(4, 1, 0)), (BASE, M(6, 1, 0)),
+                (M(2, 1, 0), M(3, 1, 0)), (M(3, 15, 0), M(3, 16, 0)), (M(4, 1, 0), M(4, 12, 0)),
+                (M(1, 1, 0), M(1, 2, 0)), (datetime(2025, 12, 1, tzinfo=UTC), M(2, 1, 0)),
+                (M(5, 1, 0), M(6, 1, 0))],
+            lambda rng: ((start := BASE + timedelta(days=rng.randrange(150),
+                hours=rng.choice((0, 9)))), start + timedelta(days=rng.randrange(1, 91))),
+            seed=20260214)
         seen: dict[str, Any] = {key: 0 for key in ("truncated", "filtered", "quiet", "slow", "weekend", "unmeasured", "writeoff", "custody", "empty", "instalment")}
         seen["bands"] = set(); seen["reasons"] = set()
         for index, (start, end) in enumerate(windows):
@@ -178,8 +179,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     keys = ("rank customer_code band payment_count paid_cents mean_payment_cents median_payment_cents median_gap_days "
             "weekend_share_percent refunded_cents writeoff_cents deposit_refunded_cents net_cash_cents net_settlement_cents").split()
     assert pb.payment_behaviour_rows(report) == [{**{k: r[k] for k in keys}, "reasons": ",".join(r["reasons"])} for r in report["customers"]]
-    for foreign in ({}, [], None, {"customers": "x"}, {"customers": [{"nope": 1}]}, {"customers": [[]]}):
-        with raises_code(ValidationError, "bad_report"): pb.payment_behaviour_rows(foreign)  # type: ignore
+    assert_foreign_rows_refused(pb.payment_behaviour_rows, {}, [], None, {"customers": "x"}, {"customers": [{"nope": 1}]}, {"customers": [[]]})
     # precedence: start, end, window order, limit, month cap, customer shape, existence
     for args, kwargs, error, code in ((("junk", end), {"limit": 0}, ValidationError, "bad_time"), ((start, "junk"), {"limit": 0}, ValidationError, "bad_time"),
             ((end, start), {"limit": 0}, ValidationError, "bad_window"), ((start, datetime(2080, 1, 1, tzinfo=UTC)), {"limit": 0}, ValidationError, "bad_int"),
@@ -189,16 +189,10 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         with raises_code(error, code): pb.payment_behaviour_report(store, *args, **kwargs)  # type: ignore
     with raises_code(ValidationError, "bad_code"): pb.customer_payment_behaviour(store, "not a code!", end, start)  # single: code before window
     with raises_code(NotFoundError, "customer_not_found"): pb.customer_payment_behaviour(store, "NOPE", start, end)
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"): pb.payment_behaviour_report(store, start, end, limit=bad_limit)  # type: ignore
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, "2026.02.04", 20260201,
-                datetime(2026, 2, 1), datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC),
-                *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz))):
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True): pb.payment_behaviour_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: pb.payment_behaviour_report(store, start, end, limit=bad))
+    assert_bad_instants_refused(lambda s, e: pb.payment_behaviour_report(store, s, e), bad_instants(M(2, 1), "2026.02.04", *broken_tz_instants(M(2, 1))), (start, end))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); opened = Store.open(db)
-    cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
+    opened, cust = seed_cli_customer(db, capsys)
     for kind, cents, at, method, note in (("deposit", 50000, M(2, 2), "", ""), ("payment", 12345, M(2, 5), "Card", ""),
             ("payment", 7655, M(2, 12), "cash", ""), ("refund", 50000, M(2, 20), "", "deposit refund")):
         opened.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, note, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?)", (cust, kind, cents, method, note, stamp(at)))
@@ -208,11 +202,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, payload = run_cli_json(db, capsys, "report", "payment-behaviour", *window); assert code == 0 and payload == expected
     code, rows = run_cli_json(db, capsys, "report", "payment-behaviour-rows", *window, "--customer", "CUST-1", "--limit", "1")
     assert code == 0 and rows == pb.payment_behaviour_rows(expected)
-    for extra, error, status in ((("--limit", "0"), "bad_int", 2), (("--customer", "NOPE"), "customer_not_found", 1)):
-        code, payload = run_cli_json(db, capsys, "report", "payment-behaviour", *window, *extra)
-        assert code == status and payload["error"] == error
-    code, payload = run_cli_json(db, capsys, "report", "payment-behaviour", "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and payload["error"] == "bad_window"  # reversed window
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "payment-behaviour", "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "payment-behaviour", *window),
+        not_found=((("--customer", "NOPE"), "customer_not_found"),),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "payment-behaviour"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

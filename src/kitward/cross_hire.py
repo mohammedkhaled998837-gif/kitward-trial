@@ -14,7 +14,6 @@ margin; it is not posted to the rental ledger by this slice.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -28,7 +27,7 @@ from kitward.errors import (
 )
 from kitward.money import require_cents
 from kitward.scoped_trend_support import UTC as UTC
-from kitward.store import Store, utc_now
+from kitward.store import Store, read_fetchers, utc_now
 from kitward.timeparse import aware_instant, format_instant, parse_instant
 from kitward.validation import checked_optional_text, require_actor, require_text
 from kitward.vendors import _vendor_row
@@ -44,18 +43,7 @@ def _read_failed(exc: object) -> EnvironmentError_:
     )
 
 
-def _fetch_one(store: Store, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
-    try:
-        return store.fetch_one(sql, params)
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
-
-
-def _fetch_all(store: Store, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    try:
-        return store.fetch_all(sql, params)
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+_fetch_all, _fetch_one = read_fetchers(_read_failed)
 
 
 def _shop_zone(store: Store) -> tuple[ZoneInfo | timezone, str]:

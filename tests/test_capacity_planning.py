@@ -6,22 +6,21 @@ from datetime import datetime, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     OffsetlessTz,
     assert_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
-    insert_maintenance_order,
     insert_purchase_order,
     insert_reservation,
     insert_transfer,
     insert_vendor,
     raises_code,
+    seed_maintenance_orders,
     unchanged,
 )
 from kitward.capacity_planning import capacity_planning_report, capacity_rows, cell_capacity
@@ -33,9 +32,7 @@ DAY = 86_400
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", empty=True)
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power, replacement_cents=1_000_000)
     gen2 = insert_asset(store, "GEN-2", north, power, replacement_cents=500_000)
@@ -66,11 +63,12 @@ def _seed(store: Store) -> None:
             "status, created_at) VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z')",
             (customer, asset, starts, ends, status),
         )
-    insert_maintenance_order(
-        store, gen2, "2026-01-09T00:00:00Z", "scheduled", 0, ends_at="2026-01-12T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen1, "2026-01-05T00:00:00Z", "cancelled", 0, ends_at="2026-01-12T00:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen2, "2026-01-09T00:00:00Z", "scheduled", 0, "2026-01-12T00:00:00Z"),
+            (gen1, "2026-01-05T00:00:00Z", "cancelled", 0, "2026-01-12T00:00:00Z"),
+        ],
     )
     insert_transfer(
         store,

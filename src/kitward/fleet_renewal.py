@@ -39,6 +39,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.errors import NotFoundError, ValidationError
 from kitward.fleet_renewal_support import RENTABLE as _RENTABLE
@@ -52,6 +53,7 @@ from kitward.fleet_renewal_support import require_registered as _require_registe
 from kitward.fleet_renewal_support import rollup as _rollup
 from kitward.fleet_renewal_support import rounded as _rounded
 from kitward.fleet_renewal_support import schedule as _schedule
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_code
@@ -116,8 +118,7 @@ def renewal_report(
             str(entry["asset_code"]),
         )
     )
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
 
     fleet_cents = sum(int(entry["replacement_cents"]) for entry in entries)
     schedule = _schedule(entries, horizon, fleet_cents)
@@ -237,11 +238,9 @@ def asset_renewal(
 
 def renewal_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat schedule rows for CSV/table rendering."""
-    schedule = report.get("schedule") if isinstance(report, Mapping) else None
-    if not isinstance(schedule, list) or any(
-        not isinstance(row, Mapping) or "bucket" not in row for row in schedule
-    ):
-        raise ValidationError("report is not a fleet renewal report", code="bad_report")
+    schedule = _checked_report_entries(
+        report, "schedule", "report is not a fleet renewal report", ("bucket",)
+    )
     return [
         {
             "bucket": row["bucket"],

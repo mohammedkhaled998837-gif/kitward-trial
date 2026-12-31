@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from cli_law_helpers import assert_cli_law_tail, insert_asset_row, insert_reservation_lines
 from conftest import (
     UTC,
     BrokenTz,
@@ -65,12 +66,9 @@ class World:
             self.depots[depot] = insert_depot(self.store, depot)
         if category not in self.categories:
             self.categories[category] = insert_category(self.store, category)
-        asset_id = int(self.store.connection.execute(
-            "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-            "deposit_cents, replacement_cents, status, created_at) "
-            "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?)", (code, f"Asset {code}",
-            self.categories[category], self.depots[depot], replacement, status,
-            created)).lastrowid or 0)
+        asset_id = insert_asset_row(
+            self.store, code, f"Asset {code}", self.categories[category],
+            self.depots[depot], replacement, status, created)
         entry = {"id": asset_id, "code": code, "depot": depot, "category": category,
                  "status": status, "replacement": replacement, "created": created,
                  "inspections": [], "claims": [], "lines": [], "photos": []}
@@ -89,10 +87,8 @@ class World:
             "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
             "VALUES (?, '2026-03-01T00:00:00Z', '2026-03-10T00:00:00Z', ?, "
             "'2026-02-20T00:00:00Z')", (self.customer_id, reservation_status)).lastrowid or 0)
-        for code in codes:
-            self.run("INSERT INTO reservation_lines(reservation_id, asset_id, "
-                     "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)",
-                     (reservation_id, self.by_code(code)["id"]))
+        insert_reservation_lines(self.run, reservation_id,
+            [(self.by_code(code)["id"], 10000, 50000) for code in codes])
         rental_id = int(self.store.connection.execute(
             "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
             "created_at) VALUES (?, '2026-03-01T00:00:00Z', '2026-03-10T00:00:00Z', ?, ?, "
@@ -484,14 +480,12 @@ def test_cli_law(store: Store, tmp_path: Path,
         store, "GEN-1", as_of=AS_OF, window_days=30, compare_days=7,
         deterioration_threshold=5)
     assert code == (1 if windowed["deteriorating"] else 0)
-    for args, exit_code, error in [
+    assert_cli_law_tail(db, capsys, ("asset", "condition"),
+        refusals=[
             (("asset", "condition", "NOPE-1", "--at", AS_OF), 1, "asset_not_found"),
             (("asset", "condition", "FUTURE-1", "--at", AS_OF), 2, "bad_time"),
-            (("report", "condition", "--at", AS_OF, "--window-days", "0"), 2, "bad_int"),
-            (("report", "deterioration", "--at", AS_OF, "--deterioration-threshold",
-              "101"), 2, "bad_int")]:
-        code, doc = run_cli_json(db, capsys, *args)
-        assert code == exit_code and doc["error"] == error, (args, doc)
-    with pytest.raises(SystemExit) as caught:  # argparse refuses a garbage --at
-        run_cli_json(db, capsys, "asset", "condition", "GEN-1", "--at", "garbage")
-    assert caught.value.code == 2
+            (("report", "condition", "--at", AS_OF, "--window-days", "0"),
+             2, "bad_int"),
+            (("report", "deterioration", "--at", AS_OF,
+              "--deterioration-threshold", "101"), 2, "bad_int")],
+        junk=(("asset", "condition", "GEN-1", "--at", "garbage"),))

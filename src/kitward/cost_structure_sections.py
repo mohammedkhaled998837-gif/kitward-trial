@@ -11,6 +11,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.cost_structure_support import COMPONENTS, UNATTRIBUTED, percent, rounded
 
 
@@ -35,8 +36,7 @@ def components(
             }
         )
     result.sort(key=lambda entry: (-int(entry["amount_cents"]), str(entry["component"])))
-    for rank, entry in enumerate(result, start=1):
-        entry["rank"] = rank
+    _assign_ranks(result)
     hhi = (
         None
         if total_cost <= 0

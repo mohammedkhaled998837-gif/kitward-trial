@@ -6,6 +6,7 @@ from fractions import Fraction
 
 from kitward.timeparse import Instant as Instant
 from kitward.trend_support import as_of_moment as moment
+from kitward.trend_support import threshold_band
 from kitward.trend_support import two_decimals as two_decimals
 
 __all__ = ["Instant", "band", "moment", "ratio", "two_decimals"]
@@ -23,10 +24,5 @@ def band(assets: int, liabilities: int) -> str:
     if liabilities == 0:
         return "strong"
     exact = Fraction(assets, liabilities)
-    if exact >= Fraction(3, 2):
-        return "strong"
-    if exact >= 1:
-        return "adequate"
-    if exact >= Fraction(3, 4):
-        return "tight"
-    return "strained"
+    floors = ((Fraction(3, 2), "strong"), (1, "adequate"), (Fraction(3, 4), "tight"))
+    return threshold_band(exact, floors, "strained")

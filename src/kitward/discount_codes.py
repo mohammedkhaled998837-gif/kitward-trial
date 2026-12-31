@@ -55,9 +55,9 @@ from kitward.discount_codes_definitions import moment as _moment
 from kitward.discount_codes_definitions import validated as _validated
 from kitward.discount_codes_usage import DISCOUNT_ACTION, list_usage
 from kitward.discount_codes_usage import usage_count as _usage_count
-from kitward.errors import ConflictError, NotFoundError, StateError
+from kitward.errors import ConflictError, StateError
 from kitward.money import format_money, percent_of, require_cents
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import format_instant
 from kitward.validation import require_actor, require_code
 
@@ -169,9 +169,7 @@ def apply_discount(
     discount, total = _evaluate(definition, quoted, moment)
     cleaned_customer = require_code(customer_code, field="customer_code")
     with store.transaction():
-        row = store.fetch_one("SELECT id FROM customers WHERE code = ?", (cleaned_customer,))
-        if row is None:
-            raise NotFoundError(f"customer {cleaned_customer!r} does not exist", code="not_found")
+        customer_id = coded_id(store, "customers", cleaned_customer, exists_message=True)
         uses_before = _usage_count(store, definition.code)
         if definition.max_uses is not None and uses_before >= definition.max_uses:
             raise ConflictError(
@@ -183,7 +181,7 @@ def apply_discount(
             f"code {definition.code} customer {cleaned_customer} "
             f"quoted_cents {quoted} discount_cents {discount} total_cents {total}"
         )
-        store.audit(actor, DISCOUNT_ACTION, "customer", int(row["id"]), detail)
+        store.audit(actor, DISCOUNT_ACTION, "customer", customer_id, detail)
     result = _priced(definition, quoted, discount, moment)
     result["customer_code"] = cleaned_customer
     result["uses"] = uses_before + 1

@@ -10,7 +10,7 @@ from typing import Any
 
 from kitward import price_history
 from kitward.errors import NotFoundError
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.validation import require_code
 
 Row = dict[str, Any]
@@ -25,8 +25,7 @@ def _assets(store: Store, asset_code: str | None, category_code: str | None) -> 
         params.append(require_code(asset_code, field="asset_code"))
     if category_code is not None:
         code = require_code(category_code, field="category_code")
-        if store.fetch_one("SELECT id FROM categories WHERE code = ?", (code,)) is None:
-            raise NotFoundError(f"no category with code {code!r}", code="category_not_found")
+        coded_id(store, "categories", code)
         clauses.append("c.code = ?")
         params.append(code)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""

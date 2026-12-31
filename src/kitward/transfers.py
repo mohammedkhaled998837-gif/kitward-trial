@@ -194,6 +194,8 @@ def _run_transition(
     detail: Callable[[dict[str, Any]], str],
 ) -> dict[str, Any]:
     """One transfer transition: guard, movable check, updates, audit."""
+    actor = require_actor(actor)
+    transfer_id = _checked_id(transfer_id)
     with store.transaction():
         transfer = _transfer_row(store, transfer_id)
         if transfer["status"] not in allowed:
@@ -208,8 +210,6 @@ def _run_transition(
 
 def dispatch_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, Any]:
     """Mark a planned transfer as on the road."""
-    actor = require_actor(actor)
-    transfer_id = _checked_id(transfer_id)
     return _run_transition(
         store,
         actor,
@@ -229,8 +229,6 @@ def dispatch_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, A
 
 def receive_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, Any]:
     """Receive an in-transit transfer, moving the asset to its new depot."""
-    actor = require_actor(actor)
-    transfer_id = _checked_id(transfer_id)
     return _run_transition(
         store,
         actor,
@@ -254,8 +252,6 @@ def receive_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, An
 
 def cancel_transfer(store: Store, actor: str, transfer_id: int) -> dict[str, Any]:
     """Cancel a planned or in-transit transfer; the asset stays at its origin."""
-    actor = require_actor(actor)
-    transfer_id = _checked_id(transfer_id)
     return _run_transition(
         store,
         actor,

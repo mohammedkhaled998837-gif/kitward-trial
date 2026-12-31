@@ -14,6 +14,7 @@ from conftest import (
     OffsetlessTz,
     WideTz,
     audit_count,
+    fulfilled_rental_row,
     raises_code,
     UTC,
     unchanged,
@@ -95,20 +96,15 @@ def seed_world(store: Store) -> dict[str, list[dict[str, Any]]]:
             due = ts(rng.choice(due_hours)) if rid > 4 else ts([-1, 0, 5, 36][rid - 1])
             status = "out" if rid <= 10 or rng.random() < 0.7 else "returned"
             deposit = rng.choice([0, 1, 999, 50000, 123456789])
-            conn.execute(
-                "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, "
-                "quoted_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-                (rid, customer, ts(-240), due, rng.choice(
-                    ["draft", "confirmed", "fulfilled", "cancelled", "expired"]), CREATED))
-            for asset in assets:
-                conn.execute("INSERT INTO reservation_lines(reservation_id, asset_id, "
-                             "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)",
-                             (rid, asset))
-            conn.execute(
-                "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, "
-                "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (rid, rid, ts(-120 + rid), due, ts(-2) if status == "returned" else None,
-                 status, deposit, CREATED))
+            fulfilled_rental_row(
+                store, customer, starts_at=ts(-240), ends_at=due,
+                reservation_created_at=CREATED, checked_out_at=ts(-120 + rid),
+                due_at=due, returned_at=ts(-2) if status == "returned" else None,
+                status=status, deposit_held_cents=deposit, rental_created_at=CREATED,
+                reservation_status=rng.choice(
+                    ["draft", "confirmed", "fulfilled", "cancelled", "expired"]),
+                reservation_id=rid, rental_id=rid, asset_ids=assets,
+                line_deposit_cents=0)
             world["rentals"].append({
                 "id": rid, "reservation_id": rid, "customer_code": CUST[customer][0],
                 "customer_name": CUST[customer][1], "checked_out_at": ts(-120 + rid),
@@ -179,19 +175,13 @@ def seed_world(store: Store) -> dict[str, list[dict[str, Any]]]:
 
 def add_rental(store: Store, rid: int, customer: int, assets: list[int], due: str,
                *, status: str = "out", deposit: int = 0) -> None:
-    with store.transaction() as conn:
-        conn.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, "
-                     "quoted_cents, created_at) VALUES (?, ?, ?, ?, 'fulfilled', 0, ?)",
-                     (rid, customer, ts(-240), due, CREATED))
-        for asset in assets:
-            conn.execute("INSERT INTO reservation_lines(reservation_id, asset_id, "
-                         "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)",
-                         (rid, asset))
-        conn.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, "
-                     "returned_at, status, deposit_held_cents, created_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                     (rid, rid, ts(-120), due, ts(-1) if status == "returned" else None,
-                      status, deposit, CREATED))
+    with store.transaction():
+        fulfilled_rental_row(
+            store, customer, starts_at=ts(-240), ends_at=due,
+            reservation_created_at=CREATED, checked_out_at=ts(-120), due_at=due,
+            returned_at=ts(-1) if status == "returned" else None, status=status,
+            deposit_held_cents=deposit, rental_created_at=CREATED,
+            reservation_id=rid, rental_id=rid, asset_ids=assets, line_deposit_cents=0)
 
 def test_seeded_world_exact_model(store: Store) -> None:
     world = seed_world(store)

@@ -56,7 +56,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from kitward.errors import ValidationError
+from kitward.asset_report_support import window_fields
 from kitward.maintenance_costs_data import _assets as _assets
 from kitward.maintenance_costs_data import _done_orders as _done_orders
 from kitward.maintenance_costs_data import _meter_hours as _meter_hours
@@ -69,8 +69,10 @@ from kitward.maintenance_costs_support import blank as _blank
 from kitward.maintenance_costs_support import finish as _finish
 from kitward.maintenance_costs_support import instant as _instant
 from kitward.maintenance_costs_support import stored as _stored
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.validation import require_int
 
 __all__ = [
@@ -98,9 +100,7 @@ def maintenance_cost_report(
     maintenance cost descending, then code; categories likewise.
     Read-only.
     """
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _instant)
     repeat_days = require_int(
         repeat_window_days, field="repeat_window_days", minimum=1, maximum=3650
     )
@@ -196,9 +196,7 @@ def maintenance_cost_report(
     category_rows.sort(key=lambda row: (-row["maintenance_cost_cents"], row["category_code"]))
 
     return {
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "repeat_window_days": repeat_days,
         "asset_code": asset_code,
         "category_code": category_code,
@@ -218,15 +216,14 @@ def maintenance_cost_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     A mapping that did not come from :func:`maintenance_cost_report`
     is refused rather than guessed at.
     """
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list):
-        raise ValidationError("report must come from maintenance_cost_report", code="bad_report")
+    assets = _checked_report_entries(
+        report,
+        "assets",
+        "report must come from maintenance_cost_report",
+        ("maintenance_cost_cents",),
+    )
     rows: list[dict[str, Any]] = []
     for asset in assets:
-        if not isinstance(asset, Mapping) or "maintenance_cost_cents" not in asset:
-            raise ValidationError(
-                "report must come from maintenance_cost_report", code="bad_report"
-            )
         rows.append(
             {
                 "asset_code": asset["asset_code"],

@@ -187,29 +187,3 @@ def add_report_pair(
     """Register report commands sharing one argument shape."""
     for command in names:
         add_options(report.add_parser(command), instant, *options)
-
-
-def add_trend_pair(
-    report: SubParsers,
-    name: str,
-    instant: Callable[[str], datetime],
-    *filters: str,
-    tax: bool = False,
-    life_years: bool = False,
-    at: bool = False,
-) -> None:
-    """Register ``name`` and ``name-rows`` with one argument shape.
-
-    The window (or the single ``--at`` instant) comes first, then
-    the tax percent and life years when the report takes them, then
-    the named filters in the caller's order, and the row limit
-    last -- the order help output has always shown.
-    """
-    options: list[Option] = ["at" if at else "window"]
-    if tax:
-        options.append(("tax-percent", 0))
-    if life_years:
-        options.append(("life-years", 10))
-    options.extend(filters)
-    options.append("limit")
-    add_report_pair(report, (name, f"{name}-rows"), instant, *options)

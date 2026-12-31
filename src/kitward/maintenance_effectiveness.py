@@ -42,7 +42,8 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
-from kitward.asset_report_support import single_asset_entry
+from kitward.asset_report_support import asset_head, single_asset_entry
+from kitward.asset_report_support import limited_asset_fields as _limited_asset_fields
 from kitward.maintenance_effectiveness_cohort import load as _load
 from kitward.maintenance_effectiveness_scoring import (
     BANDS,
@@ -105,11 +106,7 @@ def maintenance_effectiveness_report(store: Store, starts_at: Instant, ends_at: 
         bucket["clipped_downtime_seconds"] = _merged_seconds(bucket["clipped_intervals"])
         entries.append(
             {
-                "asset_code": asset["code"],
-                "name": asset["name"],
-                "depot_code": asset["depot_code"],
-                "category_code": asset["category_code"],
-                "status": asset["status"],
+                **asset_head(asset),
                 **_finish(bucket),
             }
         )
@@ -154,12 +151,7 @@ def maintenance_effectiveness_report(store: Store, starts_at: Instant, ends_at: 
         "repeat_window_days": repeat_days,
         "depot_code": depot_filter,
         "category_code": category_filter,
-        "assets": entries[:limit] if limit is not None else entries,
-        "asset_count": len(entries),
-        "truncated": limit is not None and len(entries) > limit,
-        "by_band": {band: sum(1 for e in entries if e["band"] == band) for band in BANDS},
-        "by_depot": rollup("depot_code"),
-        "by_category": rollup("category_code"),
+        **_limited_asset_fields(entries, limit, BANDS, rollup),
         "by_kind": by_kind,
         "by_month": by_month,
         "totals": totals,

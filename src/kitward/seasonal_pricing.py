@@ -65,16 +65,12 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from kitward import ledger, pricing, selection
-from kitward.errors import ValidationError
+from kitward import selection
 from kitward.seasonal_calendar import Season as _Season
 from kitward.seasonal_calendar import checked_date as _checked_date
 from kitward.seasonal_calendar import validated as _validated
 from kitward.store import Store
-from kitward.trend_support import checked_asset_codes as _checked_asset_codes
-from kitward.validation import require_code
 
-_MAX_SELECTION = 1000
 _MAX_PREVIEW_DAYS = 3660
 
 
@@ -141,25 +137,14 @@ def price_preview(
     Nothing is written: no reservation, no audit row.
     """
     seasons = _validated(calendar)
-    checked_customer = require_code(customer_code, field="customer_code")
-    starts_text, ends_text = selection.checked_window(starts_at, ends_at)
-    wanted = _checked_asset_codes(asset_codes)
+    checked_customer, starts_text, ends_text, wanted = selection.preview_inputs(
+        customer_code, asset_codes, starts_at, ends_at
+    )
 
     customer = selection.customer_row(store, checked_customer)
-    selected = selection.expand_selection(store, wanted, [])
-
-    standard = pricing.quote_window(
-        starts_at,
-        ends_at,
-        [int(asset["daily_rate_cents"]) for asset in selected],
-        [int(asset["deposit_cents"]) for asset in selected],
+    selected, standard, days = selection.preview_standard(
+        store, wanted, starts_at, ends_at, max_days=_MAX_PREVIEW_DAYS
     )
-    days = standard["days"]
-    if days > _MAX_PREVIEW_DAYS:
-        raise ValidationError(
-            f"a preview covers at most {_MAX_PREVIEW_DAYS} billable days, got {days}",
-            code="bad_window",
-        )
     judged = _day_seasons(seasons, starts_at, days)
     season_days = sum(1 for _day, season in judged if season is not None)
 
@@ -184,32 +169,28 @@ def price_preview(
             }
         )
 
-    standard_rental = ledger.require_storable_cents(
-        standard["rental_cents"], field="standard_rental_cents"
+    return selection.preview_result(
+        checked_customer=checked_customer,
+        customer=customer,
+        starts_text=starts_text,
+        ends_text=ends_text,
+        days=days,
+        lines=lines,
+        standard=standard,
+        adjusted_name="seasonal",
+        adjusted_cents=seasonal_rental,
+        saving=False,
+        extra={
+            "season_days": season_days,
+            "standard_days": days - season_days,
+            "day_breakdown": [
+                {
+                    "date": day.isoformat(),
+                    "season": season.name if season else None,
+                    "percent": season.percent if season else None,
+                }
+                for day, season in judged
+            ],
+        },
+        extra_before_lines=True,
     )
-    seasonal_rental = ledger.require_storable_cents(seasonal_rental, field="seasonal_rental_cents")
-    deposit = standard["deposit_cents"]
-    return {
-        "customer_code": checked_customer,
-        "customer_blocked": bool(customer["blocked"]),
-        "starts_at": starts_text,
-        "ends_at": ends_text,
-        "days": days,
-        "season_days": season_days,
-        "standard_days": days - season_days,
-        "day_breakdown": [
-            {
-                "date": day.isoformat(),
-                "season": season.name if season else None,
-                "percent": season.percent if season else None,
-            }
-            for day, season in judged
-        ],
-        "lines": lines,
-        "standard_rental_cents": standard_rental,
-        "seasonal_rental_cents": seasonal_rental,
-        "difference_cents": seasonal_rental - standard_rental,
-        "deposit_cents": deposit,
-        "standard_upfront_cents": standard_rental + deposit,
-        "seasonal_upfront_cents": seasonal_rental + deposit,
-    }

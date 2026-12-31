@@ -1,14 +1,15 @@
 """Property deposit aging: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone; from typing import Any
+from datetime import datetime, timedelta, timezone; from typing import Any
 import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_customer,
+from conftest import (insert_customer,
     insert_payment, raises_code, run_cli_json, seed_cli,
     UTC,
-    unchanged, ymd_h as D, stamp_or_none as stamp,
+    ymd_h as D, stamp_or_none as stamp,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, assert_bad_instants_refused, seeded_unchanged, sweep_cases
 from kitward import deposit_aging as aging, reports
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 CUSTS = [("ACME", 0), ("BETA", 1), ("GAMMA", 0), ("QUIET", 0), ("delta", 0)]
@@ -139,16 +140,12 @@ def unrefunded_model(moment, min_days, code=None):
         "count": len(listed),
         "total_cents": sum(e["remaining_cents"] for e in listed), "deposits": listed}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):  # reads write nothing
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, world):
         fixed = [D(2025, 9, 1), D(2025, 12, 22), D(2026, 1, 20), D(2026, 2, 20),
                  D(2026, 3, 15), D(2026, 3, 21), D(2026, 4, 2), D(2026, 6, 1)]
-        cases = [(moment, None, 0) for moment in fixed]
-        for _ in range(160):
-            moment = D(2025, 9, 1, 0) + timedelta(seconds=rng.randrange(275 * 86400))
-            cases.append((moment, rng.choice([None] + [c for c, _b in CUSTS]),
-                          rng.choice((0, 1, 7, 8, 30, 61, 90, 365))))
+        cases, _ = sweep_cases([(moment, None, 0) for moment in fixed],
+            lambda rng: (D(2025, 9, 1, 0) + timedelta(seconds=rng.randrange(275 * 86400)), rng.choice([None] + [c for c, _b in CUSTS]),
+                rng.choice((0, 1, 7, 8, 30, 61, 90, 365))), seed=20261227)
         seen: dict[str, int] = {}
         for moment, code, min_days in cases:
             expected = model(moment, code)
@@ -200,23 +197,14 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         "remaining_cents": e["remaining_cents"], "over_refunded_cents": e["over_refunded_cents"]}
         for e in model(moment)["entries"]]
     assert aging.deposit_aging_rows({"entries": []}) == []
-    for foreign in ({}, {"entries": "nope"}, {"entries": ["nope"]}, {"entries": [{}]}, []):
-        with raises_code(ValidationError, "bad_report"):
-            aging.deposit_aging_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(aging.deposit_aging_rows, {}, {"entries": "nope"}, {"entries": ["nope"]}, {"entries": [{}]}, [])
     empty = Store.open(tmp_path / "empty.db")
     try:
         assert aging.deposit_aging(empty, moment)["totals"] == {
             key: 0 for key in model(moment)["totals"]}
         assert aging.unrefunded_deposits(empty, moment)["count"] == 0
     finally: empty.close()
-    for bad in ("2026-03-15T09:00:00.500Z", "2026-03-15T09:00:00", "2026-03-15", "",
-                "x" * 5000, 20260315, b"2026-03-15T09:00:00Z", ["2026-03-15"],
-                datetime(2026, 3, 15, 9), datetime(2026, 3, 15, 9, 0, 0, 500000, tzinfo=UTC),
-                datetime(2026, 3, 15, 9, tzinfo=OffsetlessTz()),
-                datetime(2026, 3, 15, 9, tzinfo=BrokenTz()),
-                datetime(2026, 3, 15, 9, tzinfo=WideTz())):
-        with raises_code(ValidationError, "bad_time", short=True):
-            aging.deposit_aging(store, bad, customer_code="NOPE")  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: aging.deposit_aging(store, bad, customer_code="NOPE"), bad_instants(moment, b"2026-03-15T09:00:00Z", ["2026-03-15"], *broken_tz_instants(moment)))
     for code, error, err_code in (("NOPE", NotFoundError, "customer_not_found"),
             ("acme", NotFoundError, "customer_not_found"), ("bad code!", ValidationError, "bad_code"),
             ("", ValidationError, "blank")):
@@ -260,10 +248,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert code == 1 and listed["count"] == 1 and listed["total_cents"] == 7500
     code, listed = run_cli_json(db, capsys, "report", "unrefunded-deposits", *at, "--min-days", "11")
     assert code == 0 and listed["count"] == 0 and listed["total_cents"] == 0
-    code, payload = run_cli_json(db, capsys, "report", "deposit-aging", *at, "--customer", "NOPE")
-    assert code == 1 and payload["error"] == "customer_not_found"
-    code, payload = run_cli_json(db, capsys, "report", "unrefunded-deposits", *at, "--min-days=-1")
-    assert code == 2 and payload["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "deposit-aging", "--at", "junk")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "deposit-aging", *at),
+        not_found=((("--customer", "NOPE"), "customer_not_found"),),
+        refusals=[(("report", "unrefunded-deposits", *at, "--min-days=-1"),
+                   2, "bad_int")],
+        junk=(("report", "deposit-aging", "--at", "junk"),))

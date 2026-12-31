@@ -38,7 +38,7 @@ from kitward.depot_benchmark_scoring import _COMPONENT_MAX as _COMPONENT_MAX
 from kitward.depot_benchmark_scoring import _RELATIVE_CAP as _RELATIVE_CAP
 from kitward.depot_benchmark_scoring import _present as _present
 from kitward.depot_benchmark_scoring import _relative_points as _relative_points
-from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
 from kitward.trend_support import TrendCall, depot_single_fn, trend_report
@@ -207,11 +207,12 @@ def depot_benchmark_entry(
 
 def benchmark_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a benchmark report to one scalar row per depot."""
-    depots = report.get("depots")
-    if not isinstance(depots, list) or not all(
-        isinstance(row, Mapping) and "depot_code" in row and "components" in row for row in depots
-    ):
-        raise ValidationError("benchmark_rows needs a depot_benchmark result", code="bad_report")
+    depots = _checked_report_entries(
+        report,
+        "depots",
+        "benchmark_rows needs a depot_benchmark result",
+        ("depot_code", "components"),
+    )
     rows: list[dict[str, Any]] = []
     for row in depots:
         flat = {key: value for key, value in row.items() if key not in {"components", "reasons"}}

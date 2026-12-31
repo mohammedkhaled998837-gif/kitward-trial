@@ -46,7 +46,6 @@ from datetime import timedelta
 from typing import Any
 
 from kitward.blocks import asset_by_code, require_serviceable
-from kitward.errors import ValidationError
 from kitward.maintenance_scheduling_support import (
     MAX_BUFFER_HOURS,
     MAX_DURATION_HOURS,
@@ -62,8 +61,10 @@ from kitward.maintenance_scheduling_support import free_gaps as _free_gaps
 from kitward.maintenance_scheduling_support import hold_dict as _hold_dict
 from kitward.maintenance_scheduling_support import holds as _holds
 from kitward.maintenance_scheduling_support import seconds as _seconds
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.validation import require_int
 
 __all__ = [
@@ -95,9 +96,9 @@ def check_maintenance_window(
     serviceable -- the same answer ``schedule_maintenance`` would give,
     with the reasons spelled out instead of the first clash only.
     """
-    start = _checked_instant(starts_at, field="starts_at")
-    end = _checked_instant(ends_at, field="ends_at")
-    require_window(start, end, field="maintenance window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, _checked_instant, window_field="maintenance window"
+    )
     buffer = _checked_buffer(buffer_hours)
     asset = asset_by_code(store, asset_code)
     excluded = _checked_exclusion(store, asset, exclude_order_id)
@@ -154,9 +155,14 @@ def propose_maintenance_windows(
     count = require_int(count, field="count", minimum=1, maximum=MAX_PROPOSALS)
     buffer = _checked_buffer(buffer_hours)
     workday = _checked_workday(workday_start_hour, workday_end_hour)
-    horizon_start = _checked_instant(earliest, field="earliest")
-    horizon_end = _checked_instant(latest, field="latest")
-    require_window(horizon_start, horizon_end, field="search horizon")
+    horizon_start, horizon_end = checked_window_pair(
+        earliest,
+        latest,
+        _checked_instant,
+        starts_field="earliest",
+        ends_field="latest",
+        window_field="search horizon",
+    )
     asset = asset_by_code(store, asset_code)
     require_serviceable(asset, "be scheduled for maintenance")
     excluded = _checked_exclusion(store, asset, exclude_order_id)
@@ -215,9 +221,9 @@ def propose_maintenance_windows(
 
 def proposal_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten proposals to one row each for CSV/table output."""
-    proposals = report.get("proposals")
-    if not isinstance(proposals, list) or not all(isinstance(row, Mapping) for row in proposals):
-        raise ValidationError("report is not a maintenance proposal report", code="bad_report")
+    proposals = _checked_report_entries(
+        report, "proposals", "report is not a maintenance proposal report"
+    )
     return [
         {
             "asset_code": report.get("asset_code"),

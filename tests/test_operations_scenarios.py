@@ -15,7 +15,7 @@ from conftest import (
     Capsys,
     balances_row_cli,
     customer_balance_cli,
-    hire_cli,
+    hire_february_cli,
     insurance_claim_summary_cli,
     maintenance_forecast_cli,
     missing_documents_cli,
@@ -40,15 +40,7 @@ FLEET = (
 
 def _hire_generator(db: str, capsys: Capsys) -> int:
     """Hire GEN-1 to CUST-1, 2-4 February, 500.00 deposit held."""
-    _, rental_id = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
+    _, rental_id = hire_february_cli(db, capsys, "GEN-1", "500.00")
     return rental_id
 
 

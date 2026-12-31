@@ -7,15 +7,15 @@ import json
 import random
 from collections import Counter
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 import pytest
 from conftest import (
     BrokenTz, OffsetlessTz, WideTz, ensure_depot_category, insert_asset, insert_category,
-    insert_customer, insert_depot, insert_reservation, raises_code, run_cli_json,
-    UTC, stamp,
+    charge_row, insert_customer, insert_depot, insert_reservation, raises_code,
+    rental_row, run_cli_json,
+    UTC, rounded_fraction as rounded, stamp,
 )
 from kitward import price_elasticity, price_history
 from kitward.errors import NotFoundError, StateError, ValidationError
@@ -25,9 +25,6 @@ DAY = timedelta(days=1)
 def dt(text: str) -> datetime:
     fmt = "%Y-%m-%dT%H:%M:%SZ" if "T" in text else "%Y-%m-%d"
     return datetime.strptime(text, fmt).replace(tzinfo=UTC)
-def rounded(value: Fraction) -> float:
-    quotient = Decimal(value.numerator) / Decimal(value.denominator)
-    return float(quotient.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 def percent(part: Fraction, whole: Fraction) -> float | None:
     return None if whole == 0 else rounded(part * 100 / whole)
 # code, depot, category, initial rate, [(changed date, new rate, reason, actor)]
@@ -77,16 +74,12 @@ def _seed(store: Store) -> dict[str, Any]:
                 starts_at=stamp(dt(starts)), ends_at=stamp(dt(ends)), status=status,
                 quoted_cents=sum(c[1] for c in charges))
             if charges:
-                cursor = store.connection.execute(
-                    "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at,"
-                    " status, created_at) VALUES (?, ?, ?, ?, 'returned', ?)",
-                    (reservation_id, stamp(dt(starts)), stamp(dt(ends)), stamp(dt(ends)),
-                     stamp(dt(starts))))
+                rental_id = rental_row(
+                    store, reservation_id, checked_out_at=stamp(dt(starts)),
+                    due_at=stamp(dt(ends)), returned_at=stamp(dt(ends)),
+                    status="returned", created_at=stamp(dt(starts)))
                 for kind, cents, created in charges:
-                    store.connection.execute(
-                        "INSERT INTO charges(rental_id, kind, amount_cents, created_at)"
-                        " VALUES (?, ?, ?, ?)",
-                        (int(cursor.lastrowid or 0), kind, cents, stamp(dt(created))))
+                    charge_row(store, rental_id, kind, cents, stamp(dt(created)))
     for code, _depot, _category, rate, changes in ASSETS:
         old = rate
         for changed, new, reason, actor in changes:

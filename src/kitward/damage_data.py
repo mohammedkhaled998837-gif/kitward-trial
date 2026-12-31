@@ -16,8 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.asset_report_support import scoped_assets as _scoped_assets
-from kitward.errors import NotFoundError
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.validation import require_code
 
 
@@ -27,14 +26,10 @@ def _scope(
     """Assets in scope; unknown filter codes are typed not-found."""
     if depot_code is not None:
         depot_code = require_code(depot_code, field="depot_code")
-        if store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_code,)) is None:
-            raise NotFoundError(f"depot {depot_code!r} does not exist", code="depot_not_found")
+        coded_id(store, "depots", depot_code, message="depot {code!r} does not exist")
     if category_code is not None:
         category_code = require_code(category_code, field="category_code")
-        if store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_code,)) is None:
-            raise NotFoundError(
-                f"category {category_code!r} does not exist", code="category_not_found"
-            )
+        coded_id(store, "categories", category_code, message="category {code!r} does not exist")
     assets = _scoped_assets(
         store,
         "a.id, a.code, a.status, d.code AS depot_code, c.code AS category_code",

@@ -870,9 +870,9 @@ The newer operations reports answer whether the work pays, when the
 fleet must be replaced, and whether the workshop is spending to
 plan:
 
-- `report depot-profitability`, `report category-profitability`,
-  `report kit-profitability` and `report asset-profitability-trend`
-  walk the same cents four ways: net revenue less maintenance is
+- `report depot-profitability`, `report category-profitability`
+  and `report kit-profitability`
+  walk the same cents three ways: net revenue less maintenance is
   operating profit, less modelled depreciation (replacement value
   straight-line over the life you pass, on exposure since
   registration) is economic profit. Charges are recognised when
@@ -950,26 +950,25 @@ percent is Kitward's own ranking convention for sorting inside one
 shop, not an accounting measure or industry standard. The customer
 read adds a trailing three-month rolling net and its annualised
 run rate — exactly four times the rolling net, a run rate, not a
-forecast — and `report customer-lifetime-trend` follows cumulative
-value instead, opening plus monthly increments equalling closing
-to the cent, with custody beside value, never inside it.
+forecast — and `report customer-lifetime` judges the cumulative
+value at one instant, with custody beside value, never inside it.
 
 Profit trends subtract costs month by month, each on its own
 basis, and the bases differ on purpose:
 
-- `report depot-profit-trend` is the recorded walk by month: net
+- `report trend --metric profit --scope depot` is the recorded walk by month: net
   revenue less done maintenance starting in the month less
   write-offs recorded in it is operating profit. No depreciation
   is modelled; write-offs, which name a customer and not a depot,
   sit on the unattributed row.
-- `report asset-profit-trend`, `report category-profit-trend` and
-  `report kit-profit-trend` go one step further to economic
+- `report trend --metric profit --scope asset`, `report trend --metric profit --scope category` and
+  `report trend --metric profit --scope kit` go one step further to economic
   profit, subtracting modelled straight-line depreciation on
   replacement value over the life you pass. A silent month still
   bears depreciation, so it can show a real loss; monthly rounding
   can differ by a cent from the whole-window profitability
   reports, which round once.
-- `report customer-profit-trend` is contribution, not full profit:
+- `report trend --metric profit --scope customer` is contribution, not full profit:
   billed net less the customer's write-offs and capital wear on
   the assets they had out. Maintenance is absent on purpose —
   orders hang off assets, not hires — and no payroll, rent or fuel
@@ -1000,7 +999,7 @@ time before it existed — splits exactly into booked, maintenance,
 transfer and idle seconds, overlaps attributed booked first, so
 utilisation never exceeds 100 percent. Retired and lost assets
 leave the fleet figures and are counted. The depot read is the
-same split per home depot, and `report category-utilization-trend`
+same split per home depot, and `report trend --metric utilization --scope category`
 the same split per category, empty categories answering `unrated`
 rather than a fabricated zero; the kit read is weekly instead,
 whole, partial and idle seconds partitioning each complete
@@ -1058,12 +1057,10 @@ confirmed and fulfilled over everything taken — and cancellation
 have an honest denominator, drafts included; only firm bookings
 carry booked time and quoted money, split across lines by the
 house rule. Direction is fitted on bookings per day, never raw
-counts. `report asset-cancellation-trend` and
-`report customer-cancellation-trend` judge the same creation
+counts. `report booking-cancellations` judges the same creation
 cohort by its loss rate: cancelled and expired over all bookings
-taken, a month with no bookings having no rate rather than a
-flattering zero, with released asset-days, lost quoted value and
-notice timing beside it — notice read from the audit trail, and
+taken, with released asset-days, lost quoted value and notice
+timing beside it — notice read from the audit trail, and
 `unknown_notice` where no audit row proves it, never invented.
 
 ## Month-end reconciliation

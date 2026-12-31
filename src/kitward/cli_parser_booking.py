@@ -99,47 +99,25 @@ def register_booking(
     add_options(availability, _instant, "window", "depot", money=_money)
 
     rental = group("rental", "checkouts, returns and billing")
-    add(
-        rental,
-        "checkout",
-        "@reservation_id:int",
+    checkout_tail: tuple[Option, ...] = (
         "at",
         ("deposit-held", "money", 0),
         "deposit-method=",
         "pickup",
         "timezone",
     )
-    add(
-        rental,
-        "return",
-        "@id:int",
+    return_tail: tuple[Option, ...] = (
         "at",
         ("damage", "money", 0),
         ("cleaning", "money", 0),
         ("meter-hours", None),
         "note=",
     )
+    add(rental, "checkout", "@reservation_id:int", *checkout_tail)
+    add(rental, "return", "@id:int", *return_tail)
     add(rental, "scan", "@code")
-    add(
-        rental,
-        "scan-checkout",
-        "@code",
-        "at",
-        ("deposit-held", "money", 0),
-        "deposit-method=",
-        "pickup",
-        "timezone",
-    )
-    add(
-        rental,
-        "scan-return",
-        "@code",
-        "at",
-        ("damage", "money", 0),
-        ("cleaning", "money", 0),
-        ("meter-hours", None),
-        "note=",
-    )
+    add(rental, "scan-checkout", "@code", *checkout_tail)
+    add(rental, "scan-return", "@code", *return_tail)
     add(
         rental,
         "return-partial",
@@ -176,6 +154,7 @@ def register_booking(
         "@id:int",
         ("kind", "choices", ["rental", "late", "damage", "cleaning", "delivery", "other"]),
         ("amount", "required-money"),
+        ("taxed", "choices", ["yes", "no"]),
         "instant:at",
         "note=",
     )

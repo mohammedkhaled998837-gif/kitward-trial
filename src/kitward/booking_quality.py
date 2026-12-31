@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.booking_quality_cohort import BANDS as _BANDS
 from kitward.booking_quality_cohort import COMPONENTS as _COMPONENTS
 from kitward.booking_quality_cohort import cohort as _cohort
@@ -85,7 +86,7 @@ def _summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
         mean_score=_points(mean) if mean is not None else None,
         median_score=_points(median) if median is not None else None,
         quoted_weighted_mean_score=_points(weighted) if weighted is not None else None,
-        band_counts={band: sum(1 for e in entries if e["band"] == band) for band in _BANDS},
+        band_counts=_band_counts(entries, _BANDS),
         perfect_count=sum(1 for e in entries if e["score"] == 100),
         provisional_count=sum(1 for e in entries if e["provisional"]),
         quoted_cents=quoted,

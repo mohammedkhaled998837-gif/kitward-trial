@@ -13,55 +13,77 @@ attribution, decoration, reasons and totals.
 from __future__ import annotations
 
 import math
-import re
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
-from functools import partial
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from kitward import markers
+from kitward.asset_report_support import RENTABLE, UNATTRIBUTED, WEEK, scoped_assets
+from kitward.damage_analytics_support import SEVERITY_BANDS
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import registered_code
+from kitward.kit_utilization_support import intersect
+from kitward.ledger_rows import CHARGE_KINDS
 from kitward.timeparse import format_instant, parse_instant, require_window
-from kitward.trend_support import MONTH_NAMES as MONTH_NAMES
-from kitward.trend_support import aware_moment as _moment
+from kitward.trend.sources import read_charges, read_maintenance, read_payments
 from kitward.trend_support import (
+    MAX_WINDOW_DAYS,
+    UTILIZATION_BANDS,
+    UTILIZATION_DIRECTIONS,
+    UTILIZATION_SPLIT_KEYS,
+    blank_month_fn,
     change_percent,
+    checked_limit,
     checked_window,
+    clipped_intervals,
     cumulative_change_walk,
+    flags,
+    moment_fn,
     month_segments,
     percent,
+    profit_band,
+    rate_series_trend_fn,
     require_window_cap,
+    returns_direction,
     rounded,
+    rounded_cents,
     rounded_places,
+    shown_percent,
+    slope_values,
+    threshold_band,
     trailing_streak,
-    trend_rows,
+    utilization_percent,
 )
-from kitward.trend_support import depot_filter as depot_filter
+from kitward.trend_support import MONTH_NAMES as MONTH_NAMES
+from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import direction_counts as direction_counts
 from kitward.trend_support import merged_intervals as merged_intervals
 from kitward.trend_support import month_ints as month_ints
 from kitward.trend_support import month_second_segments as _rate_month_segments
 from kitward.trend_support import ordered_window as ordered_window
 from kitward.trend_support import rank_entries as rank_entries
+from kitward.trend_support import rate_reasons_fn as asset_rate_reasons_fn
 from kitward.validation import require_code
 
 if TYPE_CHECKING:
     from kitward.store import Store
 
-require_registered_code = registered_code
 
 Entry = dict[str, Any]
 Month = dict[str, Any]
 Segment = Mapping[str, Any]
-GroupKey = TypeVar("GroupKey", bound=Hashable)
 Interval = tuple[datetime, datetime]
 
 UTC = timezone.utc
-_FRACTIONAL = re.compile(r"\.\d")
+
+
+def notice_seconds(starts_at: datetime, cancelled_at: Any) -> int | None:
+    """Hire start less the cancellation instant; None when unrecorded."""
+    if cancelled_at is None:
+        return None
+    return int((starts_at - parse_instant(str(cancelled_at))).total_seconds())
 
 
 def _full_month_seconds(year: int, month: int) -> int:
@@ -77,25 +99,6 @@ def _full_month_seconds(year: int, month: int) -> int:
 def per_unit(total: int, count: int) -> float | None:
     """Rounded mean per unit, or None when there are no units."""
     return rounded(Fraction(total, count)) if count else None
-
-
-def charge_entry_fields(
-    entry: dict[str, Any], total_extras: int, *, share_key: str, per_component: bool = False
-) -> None:
-    """Derived charge figures every scoped charge trend states, in order."""
-    gross, net = int(entry["gross_charges_cents"]), int(entry["net_charges_cents"])
-    extras = int(entry["extras_cents"])
-    entry[share_key] = percent(extras, total_extras)
-    entry["credit_rate_percent"] = percent(int(entry["credits_cents"]), gross)
-    entry["extras_share_of_net_percent"] = percent(extras, net)
-    entry["rental_share_of_net_percent"] = percent(int(entry["rental_cents"]), net)
-    rentals, charges = int(entry["rental_count"]), int(entry["charge_count"])
-    entry["net_per_rental_cents"] = per_unit(net, rentals)
-    entry["extras_per_rental_cents"] = per_unit(extras, rentals)
-    entry["net_per_charge_cents"] = per_unit(net, charges)
-    entry["charges_per_rental"] = per_unit(charges, rentals)
-    if per_component:
-        entry["extras_per_component_cents"] = per_unit(extras, int(entry["components"]))
 
 
 def interval_seconds(intervals: list[Interval]) -> int:
@@ -177,66 +180,6 @@ def kit_entry_head(kit: Mapping[str, Any], members: Sequence[Mapping[str, Any]])
             1 for member in members if str(member["status"]) in ("retired", "lost")
         ),
     )
-
-
-def kit_entry_fn(
-    *,
-    sum_keys: Sequence[str],
-    pre_ints: Sequence[tuple[str, str]] = (),
-    counts: Sequence[tuple[str, str]] = (),
-    whole: tuple[str, str] | None = None,
-    mid_ints: Sequence[tuple[str, str]] = (),
-    methods: bool = False,
-    kinds: tuple[Sequence[str], int] | None = None,
-) -> Callable[..., Entry]:
-    """One kit trend entry builder; each report passes its field spec.
-
-    Field order is the historical one: head, pre-counts, months, set
-    counts, whole/partial sums, opening or method fields, month sums,
-    then per-kind charge fields where the report has them.
-    """
-
-    def entry(
-        kit: Mapping[str, Any],
-        kit_id: Any,
-        months: list[Entry],
-        data: Entry,
-        components: Mapping[Any, Sequence[Mapping[str, Any]]],
-        _extra: Any,
-    ) -> Entry:
-        built = dict(kit_entry_head(kit, components[kit_id]))
-        for out_key, data_key in pre_ints:
-            built[out_key] = int(data[data_key].get(kit_id, 0))
-        built["months"] = months
-        for out_key, data_key in counts:
-            built[out_key] = len(data[data_key].get(kit_id, set()))
-        if whole is not None:
-            for key in whole:
-                built[key] = sum(int(month[key]) for month in months)
-        for out_key, data_key in mid_ints:
-            built[out_key] = int(data[data_key].get(kit_id, 0))
-        if methods:
-            built["methods"] = dict(sorted(data["methods"].get(kit_id, {}).items()))
-        built.update(month_sums(months, sum_keys))
-        if kinds is not None:
-            kind_names, cents_from = kinds
-            built.update(
-                kind_fields(
-                    data["kinds"].get(kit_id, dict.fromkeys(kind_names, 0)),
-                    kind_names[cents_from:],
-                    "cents",
-                )
-            )
-            built.update(
-                kind_fields(
-                    data["kind_counts"].get(kit_id, dict.fromkeys(kind_names, 0)),
-                    kind_names,
-                    "charge_count",
-                )
-            )
-        return built
-
-    return entry
 
 
 def revenue_reasons_fn(
@@ -328,29 +271,6 @@ def depot_register(store: Store, counts: Literal["asset_count", "fleet"]) -> lis
     )
 
 
-def category_register(store: Store) -> list[Entry]:
-    """Categories in code order with asset and depot counts."""
-    return store.fetch_all(
-        """
-        SELECT c.id, c.code, c.name,
-               (SELECT COUNT(*) FROM assets a WHERE a.category_id = c.id) AS asset_count,
-               (SELECT COUNT(DISTINCT a.depot_id) FROM assets a
-                WHERE a.category_id = c.id) AS depot_count
-        FROM categories c ORDER BY c.code
-        """
-    )
-
-
-def category_entry_head(category: Mapping[str, Any]) -> Entry:
-    """Shared opening fields of a category trend entry, in report order."""
-    return dict(
-        category_code=str(category["code"]),
-        name=str(category["name"]),
-        registered_asset_count=int(category["asset_count"]),
-        registered_depot_count=int(category["depot_count"]),
-    )
-
-
 def kit_register(store: Store, kit_code: str | None) -> tuple[list[Entry], set[int]]:
     """Kits in code order, narrowed to one known code when named."""
     kits = store.fetch_all("SELECT id, code, name FROM kits ORDER BY code")
@@ -416,50 +336,6 @@ def complete_flags(segments: Sequence[tuple[int, int, int]]) -> list[bool]:
     return [seconds == _full_month_seconds(year, month) for year, month, seconds in segments]
 
 
-def entry_months(
-    monthly: Mapping[tuple[Hashable, str], Month],
-    entity_id: Hashable,
-    segments: Sequence[Segment],
-    blank_month: BlankMonth,
-    defaults: Iterable[str] = (),
-) -> list[Month]:
-    """One entity's months in segment order, zero-filled where silent.
-
-    Cohort cells are copied so decoration never writes back into the
-    cohort mapping; ``defaults`` names counters a cell may not carry
-    yet, filled with zero only where absent.
-    """
-    months: list[Month] = []
-    for segment in segments:
-        month = dict(monthly.get((entity_id, str(segment["month"]))) or blank_month(segment))
-        for key in defaults:
-            month.setdefault(key, 0)
-        months.append(month)
-    return months
-
-
-def entity_month_rows(
-    entities: Iterable[Mapping[str, Any]],
-    data: Mapping[str, Any],
-    segments: Sequence[Segment],
-    blank_month: BlankMonth,
-    defaults: Iterable[str] = (),
-    *,
-    id_key: str = "id",
-) -> list[tuple[Mapping[str, Any], Any, list[Month]]]:
-    """Each entity with its id and zero-filled months, in register order.
-
-    The id is an integer unless ``id_key`` names the code, kept as text.
-    """
-    monthly: Mapping[tuple[Hashable, str], Month] = data["monthly"]
-    rows = []
-    for entity in entities:
-        entity_id = int(entity[id_key]) if id_key == "id" else str(entity[id_key])
-        months = entry_months(monthly, entity_id, segments, blank_month, defaults)
-        rows.append((entity, entity_id, months))
-    return rows
-
-
 def scoped_single_fn(
     report_fn: Callable[..., dict[str, Any]],
     scope: str,
@@ -505,61 +381,6 @@ def kind_totals(
     return month_sums(entries, (f"{kind}_{suffix}" for kind in kinds))
 
 
-def totals_sums(
-    fleet_months: Sequence[Mapping[str, Any]],
-    keys: Iterable[str],
-    *,
-    prefixes: Iterable[str] = (),
-    prefix_keys: Iterable[str] | None = None,
-    between: Mapping[str, Any] | None = None,
-    outside: Mapping[str, Any] | None = None,
-    window: Mapping[str, Any] | None = None,
-    window_keys: Iterable[str] | None = None,
-) -> dict[str, Any]:
-    """Fleet, beside, between, out-of-scope and window sums, in order.
-
-    ``prefix_keys``/``window_keys`` override the fleet counters for
-    the beside and whole-window readings where they differ.
-    """
-    named = tuple(keys)
-    beside = named if prefix_keys is None else tuple(prefix_keys)
-    whole = named if window_keys is None else tuple(window_keys)
-    return {
-        **month_sums(fleet_months, named),
-        **{
-            f"{prefix}_{key}": sum(int(month[f"{prefix}_{key}"]) for month in fleet_months)
-            for prefix in prefixes
-            for key in beside
-        },
-        **(between or {}),
-        **({f"out_of_scope_{key}": outside[key] for key in named} if outside else {}),
-        **({f"window_{key}": window[key] for key in whole} if window else {}),
-    }
-
-
-def totals_head(
-    scope: str,
-    entries: Sequence[Entry],
-    segments: Sequence[Segment],
-    *active_keys: str,
-    ranked: Sequence[Entry] | None = None,
-    top_key: str | None = None,
-    empty: bool = False,
-    middle: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Totals head scoped money reports open with, in key order: scope and
-    month counts, ``middle`` figures, active count, top code, empty kits."""
-    active = sum(1 for entry in entries if any(entry[key] for key in active_keys))
-    head: dict[str, Any] = {f"{scope}_count": len(entries), "month_count": len(segments)}
-    head.update(middle or {})
-    head[f"active_{scope}_count"] = active
-    if top_key is not None:
-        head[f"top_{scope}"] = ranked[0][f"{scope}_code"] if ranked and ranked[0][top_key] else None
-    if empty:
-        head["empty_kits"] = sum(1 for entry in entries if entry["empty"])
-    return head
-
-
 def fleet_months(
     entries: Sequence[Entry],
     segments: Sequence[Segment],
@@ -582,190 +403,6 @@ def fleet_months(
         if fill is not None:
             fill(month, index, segment)
         fleet.append(month)
-    return fleet
-
-
-def active_entry_count(entries: Sequence[Entry], index: int, *keys: str) -> int:
-    """Entries whose month carries any of the named counters."""
-    return sum(1 for entry in entries if any(entry["months"][index][key] for key in keys))
-
-
-def scope_month_count(data: Mapping[str, Any], field: str, segment: Segment) -> int:
-    """Distinct scope members recorded for the segment's month."""
-    return len(data[field][str(segment["month"])])
-
-
-def fill_unattributed_sums(
-    fleet: Month,
-    data: Mapping[str, Any],
-    segment: Segment,
-    sum_keys: Iterable[str],
-) -> None:
-    """Write the unattributed beside-totals onto a fleet month."""
-    stray = data["unattributed"][str(segment["month"])]
-    fleet.update({f"unattributed_{key}": int(stray[key]) for key in sum_keys})
-
-
-def fill_beside_sums(
-    fleet: Month,
-    beside: Mapping[str, Any],
-    segment: Segment,
-    prefixes: Iterable[str],
-    sum_keys: Iterable[str],
-    extra_keys: Iterable[str] = (),
-) -> None:
-    """Write each beside prefix's sums, then its extra counters."""
-    keys = tuple(sum_keys)
-    extras = tuple(extra_keys)
-    for prefix in prefixes:
-        month = beside[prefix][str(segment["month"])]
-        fleet.update({f"{prefix}_{key}": int(month[key]) for key in keys})
-        for key in extras:
-            fleet[f"{prefix}_{key}"] = int(month[key])
-
-
-def beside_distinct_count(distinct: Mapping[str, Any], segment: Segment, key: str) -> int:
-    """One distinct beside counter for the segment's month."""
-    return int(distinct[str(segment["month"])][key])
-
-
-def fleet_filler(
-    entries: Sequence[Entry],
-    data: Mapping[str, Any],
-    *,
-    active: tuple[str, tuple[str, ...]] | None = None,
-    scope_counts: Iterable[tuple[str, str]] = (),
-    entry_sum_keys: Iterable[str] = (),
-    unattributed_keys: Iterable[str] | None = None,
-    beside: Mapping[str, Any] | None = None,
-    beside_counts: Iterable[str] = (),
-    beside_prefixes: Iterable[str] = (),
-    beside_sum_keys: Iterable[str] = (),
-    beside_extra_keys: Iterable[str] = (),
-    beside_after_counts: Iterable[str] = (),
-    pop: tuple[str, str] | None = None,
-    active_first: bool = False,
-    exclude_entry: tuple[str, str] | None = None,
-) -> FleetFill:
-    """The fleet-month filler a money trend report declares, in key order.
-
-    Reports name their distinct scope counters, beside totals and the
-    active-entry counter; the writing order is the one every report
-    already used, so fleet month keys keep their places.
-    """
-    scopes = tuple(scope_counts)
-    entry_sums = tuple(entry_sum_keys)
-    beside_count_keys = tuple(beside_counts)
-    prefixes = tuple(beside_prefixes)
-    beside_sums = tuple(beside_sum_keys)
-    beside_extras = tuple(beside_extra_keys)
-    after_counts = tuple(beside_after_counts)
-    unattributed = None if unattributed_keys is None else tuple(unattributed_keys)
-
-    def fill(fleet: Month, index: int, segment: Segment) -> None:
-        def write_active() -> None:
-            if active is None:
-                return
-            out_key, counters = active
-            if exclude_entry is None:
-                fleet[out_key] = active_entry_count(entries, index, *counters)
-            else:
-                code_key, excluded = exclude_entry
-                fleet[out_key] = sum(
-                    1
-                    for entry in entries
-                    if entry[code_key] != excluded
-                    and any(entry["months"][index][key] for key in counters)
-                )
-
-        if pop is not None:
-            fleet[pop[0]] = fleet.pop(pop[1])
-        if active_first:
-            write_active()
-        for out_key, field in scopes:
-            fleet[out_key] = scope_month_count(data, field, segment)
-        if beside is not None:
-            for key in beside_count_keys:
-                fleet[key] = beside_distinct_count(beside["distinct"], segment, key)
-        for key in entry_sums:
-            fleet[key] = sum(int(entry["months"][index][key]) for entry in entries)
-        if unattributed is not None:
-            fill_unattributed_sums(fleet, data, segment, unattributed)
-        if beside is not None and prefixes:
-            fill_beside_sums(fleet, beside, segment, prefixes, beside_sums, beside_extras)
-            for key in after_counts:
-                fleet[key] = beside_distinct_count(beside["distinct"], segment, key)
-        if not active_first:
-            write_active()
-
-    return fill
-
-
-def scoped_fleet_months(
-    entries: Sequence[Entry],
-    data: Mapping[str, Any],
-    segments: Sequence[Segment],
-    blank_month: BlankMonth,
-    sum_keys: Iterable[str],
-    **filler: Any,
-) -> list[Month]:
-    """Fleet months with the report's declared filler applied: the
-    ``fleet_filler`` options pass through by name, key order kept."""
-    return fleet_months(
-        entries, segments, blank_month, sum_keys, fleet_filler(entries, data, **filler)
-    )
-
-
-def scoped_fleet_months_fn(
-    blank_month: BlankMonth,
-    sum_keys: Iterable[str],
-    scope: str,
-    active_keys: Iterable[str] = (),
-    bound_extra_keys: Iterable[str] = (),
-    **filler: Any,
-) -> Callable[..., list[Month]]:
-    """Bind a money report's fleet-month filler once, by scope.
-
-    The scope carries the filler every such report already declared:
-    customer and depot reports count scope rentals (depot and category
-    also sum their assets and fill unattributed sums), kit reports fill beside
-    rental/customer counts over the sum keys, and ``active_keys`` names
-    the counters behind ``active_<scope>_count``. A report whose
-    filler differs states that option outright and it wins, as do
-    call-time options; ``extra_sum_keys`` appends to the bound sum
-    keys for reports whose extra keys are only known at call time.
-    """
-    bound_keys = tuple(sum_keys)
-    defaults: dict[str, Any] = {}
-    if scope in ("customer", "depot", "category"):
-        defaults["scope_counts"] = (("rental_count", "scope_rentals_by_month"),)
-    if scope in ("depot", "category"):
-        defaults["entry_sum_keys"] = ("asset_count",)
-        defaults["unattributed_keys"] = bound_keys
-    if scope == "kit":
-        defaults["beside_counts"] = ("rental_count", "customer_count")
-        defaults["beside_sum_keys"] = bound_keys
-    if active_keys:
-        defaults["active"] = (f"active_{scope}_count", tuple(active_keys))
-    bound_filler = {**defaults, **filler}
-    bound_extra = tuple(bound_extra_keys)
-
-    def fleet(
-        entries: Sequence[Entry],
-        data: Mapping[str, Any],
-        segments: Sequence[Segment],
-        extra_sum_keys: Iterable[str] = (),
-        **overrides: Any,
-    ) -> list[Month]:
-        return scoped_fleet_months(
-            entries,
-            data,
-            segments,
-            blank_month,
-            (*bound_keys, *bound_extra, *extra_sum_keys),
-            **{**bound_filler, **overrides},
-        )
-
     return fleet
 
 
@@ -959,47 +596,6 @@ def trend_report(
     )
 
 
-def renamed_series_trend(
-    months: Iterable[Mapping[str, Any]],
-    *,
-    value_key: str,
-    count_key: str,
-    rename: str,
-    series_trend: Callable[[list[Month]], dict[str, Any]],
-) -> dict[str, Any]:
-    """Shared series fit over one value/count pair, keys renamed out.
-
-    The fit reads ``extras_cents`` and ``charge_count`` per month; a
-    report whose value and activity count are exactly that shape
-    adapts its months in and renames ``extras`` in the result keys.
-    """
-    adapted = [
-        dict(month=month["month"], extras_cents=month[value_key], charge_count=month[count_key])
-        for month in months
-    ]
-    return {key.replace("extras", rename): value for key, value in series_trend(adapted).items()}
-
-
-def renamed_trend_fn(
-    value_key: str,
-    count_key: str,
-    rename: str,
-    series_trend: Callable[[list[Month]], dict[str, Any]],
-) -> Callable[[list[Month]], dict[str, Any]]:
-    """Bind one report's renamed series trend: value, count, rename."""
-
-    def trend(months: list[Month]) -> dict[str, Any]:
-        return renamed_series_trend(
-            months,
-            value_key=value_key,
-            count_key=count_key,
-            rename=rename,
-            series_trend=series_trend,
-        )
-
-    return trend
-
-
 Line = TypeVar("Line")
 
 
@@ -1014,43 +610,6 @@ def split_parts(amount: int, lines: Sequence[Line]) -> Iterator[tuple[int, Line]
     remainder = amount - share * len(lines)
     for index, line in enumerate(lines):
         yield share + (remainder if index == 0 else 0), line
-
-
-MONEY_DIRECTIONS = ("growing", "stable", "declining", "insufficient_data")
-
-CHARGE_TREND_SUM_KEYS = (
-    "gross_charges_cents",
-    "credits_cents",
-    "net_charges_cents",
-    "rental_cents",
-    "extras_cents",
-    "charge_count",
-    "positive_count",
-    "negative_count",
-    "zero_count",
-)
-
-MAINTENANCE_FLEET_KEYS = ("orders", "done", "cancelled", "done_cost_cents", "downtime_seconds")
-
-MAINTENANCE_TOTAL_KEYS = (
-    "scheduled",
-    "in_progress",
-    "done",
-    "cancelled",
-    "resolved",
-    "open_orders",
-    "open_cost_cents",
-    "cancelled_cost_cents",
-    "downtime_seconds",
-    "open_overdue",
-)
-
-SEVERE_LATE_DAYS = 8
-
-
-def money_direction_counts(entries: Iterable[Entry]) -> dict[str, int]:
-    """Direction counts for a money trend, every direction named."""
-    return direction_counts(entries, MONEY_DIRECTIONS)
 
 
 def finish_exact(
@@ -1131,11 +690,6 @@ def exact_rounded(value: Fraction, places: str = "0.01") -> float:
     )
 
 
-def exact_change_percent(new: Fraction, old: Fraction) -> float | None:
-    """Percent change from a positive exact base, else no reading."""
-    return exact_rounded((new - old) * 100 / old) if old > 0 else None
-
-
 def exact_slope(rates: Sequence[Fraction]) -> tuple[Fraction, Fraction]:
     """Exact least-squares slope and intercept against month index."""
     mean_index = Fraction(len(rates) - 1, 2)
@@ -1175,134 +729,6 @@ def money_series_fit(
     return mean, mean_absolute, slope, intercept, direction
 
 
-def money_month_series(
-    months: Iterable[Mapping[str, Any]],
-    value_key: str,
-    scope_values: Sequence[int] | None = None,
-) -> list[tuple[int, int, int | None, int | None, Fraction | None, int | None]]:
-    """Per-month value, cumulative, change, previous, trailing, scope.
-
-    ``change`` and ``previous`` are ``None`` in the first month; the
-    trailing three-month average is an exact fraction from the third
-    month on; ``scope`` is the matching scope total, or ``None``
-    when the report has no scope series. Callers format and name the
-    figures in their own key order.
-    """
-    rows: list[tuple[int, int, int | None, int | None, Fraction | None, int | None]] = []
-    cumulative = 0
-    seen: list[int] = []
-    previous: int | None = None
-    for index, month in enumerate(months):
-        value = int(month[value_key])
-        seen.append(value)
-        cumulative += value
-        trailing = Fraction(sum(seen[-3:]), 3) if len(seen) >= 3 else None
-        scope = scope_values[index] if scope_values is not None else None
-        change = None if previous is None else value - previous
-        rows.append((value, cumulative, change, previous, trailing, scope))
-        previous = value
-    return rows
-
-
-def money_month_decoration(
-    months: list[Month],
-    scope_values: Sequence[int] | None,
-    stem: str,
-    *,
-    share_stem: str | None = None,
-    share_value_key: str | None = None,
-    share_always: bool = False,
-) -> Iterator[tuple[Month, int]]:
-    """Write the shared money decoration, yielding each month mid-write.
-
-    Keys derive from ``stem``: ``{stem}_cents`` walked, cumulative,
-    change, trailing average and scope share written around the yield
-    so a caller adding its own rates in the loop body keeps the
-    report's key order. The share is omitted without a scope series
-    unless ``share_always`` writes it as ``None``; ``share_stem`` and
-    ``share_value_key`` share a different figure than the walked one.
-    """
-    value_key = f"{stem}_cents"
-    series = money_month_series(months, value_key, scope_values)
-    for month, (value, cumulative, change, previous, trailing, scope) in zip(
-        months, series, strict=True
-    ):
-        month[f"cumulative_{stem}_cents"] = cumulative
-        month["change_cents"] = change
-        month["change_percent"] = (
-            None if change is None or previous is None else change_percent(change, previous)
-        )
-        yield month, value
-        month[f"trailing_3m_average_{stem}_cents"] = None if trailing is None else rounded(trailing)
-        if scope is not None or share_always:
-            shared = int(month[share_value_key or value_key])
-            month[f"share_of_scope_{share_stem or stem}_percent"] = (
-                None if scope is None else percent(shared, scope)
-            )
-
-
-def money_decorate_fn(
-    stem: str,
-    rates: Sequence[tuple[str, str | None, str | None]],
-    *,
-    share_stem: str | None = None,
-    share_value_key: str | None = None,
-    share_always: bool = False,
-) -> Callable[[list[Month], Sequence[int] | None], None]:
-    """Month decorator: shared money decoration plus the report's rates.
-
-    Each rate is ``(out_key, numerator_key, denominator_key)``; a
-    ``None`` key reads the walked ``{stem}_cents`` value. Keys ending
-    ``_percent`` take :func:`percent`, the rest :func:`per_unit`.
-    Rates are written in the given order, between the change and the
-    trailing average, exactly as a hand-written loop body would.
-    """
-
-    def decorate(months: list[Month], scope_values: Sequence[int] | None) -> None:
-        for month, value in money_month_decoration(
-            months,
-            scope_values,
-            stem,
-            share_stem=share_stem,
-            share_value_key=share_value_key,
-            share_always=share_always,
-        ):
-            for out_key, numerator_key, denominator_key in rates:
-                numerator = value if numerator_key is None else int(month[numerator_key])
-                denominator = value if denominator_key is None else int(month[denominator_key])
-                month[out_key] = (
-                    percent(numerator, denominator)
-                    if out_key.endswith("_percent")
-                    else per_unit(numerator, denominator)
-                )
-
-    return decorate
-
-
-def series_direction(
-    slope_rate: Fraction,
-    mean_rate: Fraction,
-    months: int,
-    total: int,
-    *,
-    empty_name: str,
-) -> str:
-    """Direction bands for an exposure-rated monthly series."""
-    if total <= 0:
-        return empty_name
-    if months < 3:
-        return "insufficient_data"
-    if slope_rate >= mean_rate / 20:
-        return "strong_growth"
-    if slope_rate >= mean_rate / 100:
-        return "growing"
-    if slope_rate <= -mean_rate / 20:
-        return "strong_decline"
-    if slope_rate <= -mean_rate / 100:
-        return "declining"
-    return "stable"
-
-
 def activity_streaks(values: Iterable[int]) -> tuple[int, int]:
     """Longest active and silent runs in a monthly count series."""
     best_active = best_silent = active = silent = 0
@@ -1317,14 +743,6 @@ def _half_positions(count: int) -> tuple[list[int], list[int]]:
     return list(range(half)), list(range(count - half, count))
 
 
-def _share_over(
-    values: Sequence[int], fleet: Sequence[int], positions: Sequence[int]
-) -> Fraction | None:
-    if sum(fleet[position] for position in positions) <= 0:
-        return None
-    return pooled_rate(list(fleet), list(values), list(positions))
-
-
 def _volatility(rates: Sequence[Fraction]) -> tuple[float, float | None]:
     monthly_mean = sum(rates, Fraction(0)) / len(rates) if rates else Fraction(0)
     variance = (
@@ -1333,116 +751,6 @@ def _volatility(rates: Sequence[Fraction]) -> tuple[float, float | None]:
     volatility = math.sqrt(float(variance))
     coefficient = round(volatility * 100 / float(monthly_mean), 2) if monthly_mean > 0 else None
     return volatility, coefficient
-
-
-def _peak_trough(
-    rates: Sequence[Fraction], positions: Sequence[int]
-) -> tuple[int | None, int | None]:
-    if not positions:
-        return None, None
-    peak = max(positions, key=lambda position: (rates[position], -position))
-    trough = min(positions, key=lambda position: (rates[position], position))
-    return peak, trough
-
-
-def demand_trend(
-    demand: list[int],
-    exposure: list[int],
-    fleet_demand: list[int],
-    labels: list[str],
-    *,
-    days_key: str,
-) -> dict[str, Any]:
-    """Slope, direction, halves, momentum and volatility for demand.
-
-    Demand seconds over exposure seconds is the exposure core at
-    scale one; only the presentation keys differ, in the same order
-    the report has always emitted them.
-    """
-    core = exposure_trend_core(
-        demand, exposure, fleet_demand, labels, scale=1, empty_name="no_demand"
-    )
-    total = core.pop("total")
-    slope_rate = core.pop("slope_rate")
-    return {
-        "demand_seconds": total,
-        days_key: exact_rounded(Fraction(total, 86400), "0.0001"),
-        "mean_rate": core.pop("mean_rate"),
-        "slope_rate_per_month": slope_rate,
-        **core,
-    }
-
-
-def exposure_trend_core(
-    counts: list[int],
-    exposure: list[int],
-    fleet: list[int],
-    labels: list[str],
-    *,
-    scale: int,
-    empty_name: str,
-) -> dict[str, Any]:
-    """Exact figures behind an exposure-rated booking series.
-
-    The caller names the presentation keys; every figure here is the
-    shared reading: slope, direction, halves, share shift, momentum,
-    volatility, peak and trough, in exact arithmetic until rounded.
-    """
-    total = sum(counts)
-    rates = [Fraction(count * scale, span) for count, span in zip(counts, exposure, strict=True)]
-    mean_rate = Fraction(total * scale, sum(exposure)) if exposure else Fraction(0)
-    fitted, intercept = exact_slope(rates) if rates else (Fraction(0), Fraction(0))
-    half = len(counts) // 2
-    first, second = _half_positions(len(counts))
-
-    def rate_over(positions: list[int]) -> Fraction:
-        span = sum(exposure[position] for position in positions)
-        if not span:
-            return Fraction(0)
-        return Fraction(sum(counts[position] for position in positions) * scale, span)
-
-    first_rate, second_rate = rate_over(first), rate_over(second)
-    first_share = _share_over(counts, fleet, first)
-    second_share = _share_over(counts, fleet, second)
-    share_shift = (
-        second_share - first_share if first_share is not None and second_share is not None else None
-    )
-    momentum = None
-    if len(counts) >= 6:
-        recent = rate_over(list(range(len(counts) - 3, len(counts))))
-        prior = rate_over(list(range(len(counts) - 6, len(counts) - 3)))
-        momentum = exact_change_percent(recent, prior)
-    volatility, coefficient = _volatility(rates)
-    peak, trough = _peak_trough(rates, list(range(len(rates))) if total > 0 else [])
-    active_streak, silent_streak = activity_streaks(counts)
-    return {
-        "total": total,
-        "mean_rate": exact_rounded(mean_rate, "0.0001"),
-        "slope_rate": exact_rounded(fitted, "0.0001"),
-        "intercept_rate": exact_rounded(intercept, "0.0001"),
-        "slope_percent_of_mean": exact_rounded(fitted * 100 / mean_rate) if mean_rate > 0 else None,
-        "direction": series_direction(fitted, mean_rate, len(counts), total, empty_name=empty_name),
-        "active_months": sum(1 for count in counts if count > 0),
-        "longest_active_streak": active_streak,
-        "longest_silent_streak": silent_streak,
-        "first_half_rate": exact_rounded(first_rate, "0.0001") if half else None,
-        "second_half_rate": exact_rounded(second_rate, "0.0001") if half else None,
-        "half_rate_change_percent": exact_change_percent(second_rate, first_rate) if half else None,
-        "first_half_share_percent": exact_rounded(first_share) if first_share is not None else None,
-        "second_half_share_percent": (
-            exact_rounded(second_share) if second_share is not None else None
-        ),
-        "share_shift_points": exact_rounded(share_shift) if share_shift is not None else None,
-        "recent_momentum_percent": momentum,
-        "volatility_rate": round(volatility, 4),
-        "coefficient_of_variation_percent": coefficient,
-        "peak_month": labels[peak] if peak is not None else None,
-        "peak_rate": exact_rounded(rates[peak], "0.0001") if peak is not None else None,
-        "trough_month": labels[trough] if trough is not None else None,
-        "trough_rate": exact_rounded(rates[trough], "0.0001") if trough is not None else None,
-        "_exact_slope_share": fitted / mean_rate if mean_rate > 0 else None,
-        "_exact_share_shift": share_shift,
-    }
 
 
 def maybe_rounded(value: Fraction | None) -> float | None:
@@ -1566,20 +874,6 @@ def pooled_rate_trend_core(
         "_exact_slope": slope if len(active) >= 3 and total_event > 0 else None,
         "_exact_share_shift": share_shift,
     }
-
-
-def series_direction_fn(empty_name: str) -> Callable[[Fraction, Fraction, int, int], str]:
-    """Bind one report's empty-series word to ``series_direction``."""
-    return partial(series_direction, empty_name=empty_name)
-
-
-def rate_direction_fn(
-    empty_base_name: str, empty_event_name: str
-) -> Callable[[Fraction, int, int, int], str]:
-    """Bind one report's empty words to ``rate_direction``."""
-    return partial(
-        rate_direction, empty_base_name=empty_base_name, empty_event_name=empty_event_name
-    )
 
 
 def pooled_rate_trend_fn(
@@ -1905,189 +1199,6 @@ class ChargeShareAccumulator:
             self.whole_rental_ids.add(rental_id)
 
 
-def maintenance_blank(statuses: Iterable[str]) -> dict[str, Any]:
-    """One maintenance month bucket in the shared depot shape."""
-    month: dict[str, Any] = {status: 0 for status in statuses}
-    keys: tuple[str, ...] = ("orders", "done_cost_cents", "open_cost_cents")
-    keys += ("cancelled_cost_cents", "downtime_seconds", "max_downtime_seconds")
-    month.update({key: 0 for key in keys}, assets=set(), kinds=set())
-    return month
-
-
-def checked_maintenance_order(
-    row: Mapping[str, Any], statuses: Sequence[str]
-) -> tuple[str, int, datetime, datetime]:
-    """Status, cost and window of one order, corrupt rows refused."""
-    status = row["status"]
-    if status not in statuses:
-        raise ValidationError(
-            f"maintenance status must be one of {', '.join(statuses)}",
-            code="bad_status",
-        )
-    cost = row["cost_cents"]
-    if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
-        raise ValidationError("maintenance cost_cents is corrupt", code="bad_maintenance")
-    order_start = parse_instant(str(row["starts_at"]))
-    order_end = parse_instant(str(row["ends_at"]))
-    if order_end <= order_start:
-        raise ValidationError("maintenance window is corrupt", code="bad_maintenance")
-    return str(status), cost, order_start, order_end
-
-
-def book_checked_maintenance_order(
-    month: dict[str, Any],
-    row: Mapping[str, Any],
-    checked: tuple[str, int, datetime, datetime],
-) -> None:
-    """Book one already-checked order into a month bucket."""
-    status, cost, order_start, order_end = checked
-    month["orders"] += 1
-    month[status] += 1
-    month["assets"].add(str(row["asset_code"]))
-    month["kinds"].add(str(row["kind"]))
-    if status == "done":
-        month["done_cost_cents"] += cost
-    elif status in ("scheduled", "in_progress"):
-        month["open_cost_cents"] += cost
-    else:
-        month["cancelled_cost_cents"] += cost
-    if status != "cancelled":
-        downtime = int((order_end - order_start).total_seconds())
-        month["downtime_seconds"] += downtime
-        month["max_downtime_seconds"] = max(int(month["max_downtime_seconds"]), downtime)
-
-
-def book_maintenance_order(
-    month: dict[str, Any], row: Mapping[str, Any], statuses: Sequence[str]
-) -> None:
-    """Check and book one order into a month bucket."""
-    book_checked_maintenance_order(month, row, checked_maintenance_order(row, statuses))
-
-
-def maintenance_month_entry(
-    month: Mapping[str, Any],
-    label: str,
-    *,
-    extra_keys: Iterable[str] = (),
-    set_keys: Iterable[str] = ("assets", "kinds"),
-    return_ratio: bool = False,
-) -> dict[str, Any]:
-    """One maintenance month as reported, sets counted."""
-    keys: tuple[str, ...] = ("orders", "scheduled", "in_progress", "done", "cancelled")
-    keys += ("done_cost_cents", "open_cost_cents", "cancelled_cost_cents")
-    keys += ("downtime_seconds", "max_downtime_seconds", *extra_keys)
-    entry: dict[str, Any] = {"label": label, **{key: int(month[key]) for key in keys}}
-    done, cancelled = int(month["done"]), int(month["cancelled"])
-    entry["completion_rate_percent"] = (
-        exact_rounded(Fraction(done * 100, done + cancelled)) if done + cancelled > 0 else None
-    )
-    if return_ratio:
-        returns = int(month["returns"])
-        entry["done_cost_per_return_cents"] = (
-            exact_rounded(Fraction(int(month["done_cost_cents"]), returns)) if returns else None
-        )
-    entry.update({key: len(month[key]) for key in set_keys})
-    return entry
-
-
-def record_open_overdue(entry: dict[str, int], ends: datetime, ends_at: Any) -> None:
-    """Count one open order past its booked end at the window end."""
-    overdue = int((ends - parse_instant(str(ends_at))).total_seconds())
-    entry["open_overdue"] += 1
-    entry["open_overdue_max_seconds"] = max(entry["open_overdue_max_seconds"], overdue)
-
-
-def segment_bounds(
-    segments: list[dict[str, Any]],
-) -> tuple[dict[str, tuple[datetime, datetime]], dict[str, dict[str, Any]]]:
-    """Month segments by label, with their parsed bounds."""
-    bounds = {
-        str(segment["month"]): (
-            parse_instant(str(segment["starts_at"]), field="starts_at"),
-            parse_instant(str(segment["ends_at"]), field="ends_at"),
-        )
-        for segment in segments
-    }
-    return bounds, {str(segment["month"]): segment for segment in segments}
-
-
-def insurance_contributions(
-    policy: Mapping[str, Any],
-    start: datetime,
-    end: datetime,
-    bounds: Mapping[str, tuple[datetime, datetime]],
-    by_month: Mapping[str, Any],
-) -> tuple[list[tuple[str, str, int]], list[str], str | None]:
-    """One policy's monthly contributions and covered months.
-
-    Attribution (depot scope or kit owners) stays with the caller;
-    the contribution arithmetic is the same either way.
-    """
-    policy_start: datetime = policy["_starts"]
-    policy_end: datetime = policy["_ends"]
-    contributions: list[tuple[str, str, int]] = []
-    start_month = None
-    if start <= policy_start < end:
-        start_month = format_instant(policy_start)[:7]
-        contributions.append((start_month, "policy_count", 1))
-        contributions.append((start_month, "premium_cents", int(policy["premium_cents"])))
-        contributions.append((start_month, "excess_cents", int(policy["excess_cents"])))
-        if not int(policy["premium_cents"]):
-            contributions.append((start_month, "zero_premium_count", 1))
-    if start < policy_end <= end:
-        end_month = format_instant(policy_end - timedelta(seconds=1))[:7]
-        if end_month in by_month:
-            contributions.append((end_month, "expiring_count", 1))
-    covered_months: list[str] = []
-    for month, (seg_start, seg_end) in bounds.items():
-        overlap = int((min(policy_end, seg_end) - max(policy_start, seg_start)).total_seconds())
-        if overlap > 0:
-            contributions.append((month, "covered_seconds", overlap))
-            covered_months.append(month)
-    return contributions, covered_months, start_month
-
-
-def finish_balance_entries(
-    entries: list[dict[str, Any]],
-    fleet_months: list[dict[str, Any]],
-    decorate: Callable[[list[dict[str, Any]], int, list[int] | None], None],
-    trend: Callable[[list[dict[str, Any]]], dict[str, Any]],
-    reasons: Callable[[Mapping[str, Any]], list[str]],
-    *,
-    share_key: str = "share_of_scope_closing_balance_percent",
-    extra_per_unit: Iterable[tuple[str, str]] = (),
-) -> tuple[int, int]:
-    """Decorate fleet then entries; closing, share, settlement, reasons.
-
-    Fleet closing balances come first: each entry's share is read off
-    them. ``share_key`` renames the share on months and entries alike;
-    ``extra_per_unit`` adds closing-per-count figures beside per-rental.
-    Returns ``(scope_opening, total_closing)``.
-    """
-    scope_opening = sum(int(entry["opening_balance_cents"]) for entry in entries)
-    decorate(fleet_months, scope_opening, None)
-    scope_closing = [int(fleet["closing_balance_cents"]) for fleet in fleet_months]
-    total_closing = scope_closing[-1] if scope_closing else scope_opening
-    for entry in entries:
-        decorate(entry["months"], int(entry["opening_balance_cents"]), scope_closing)
-        if share_key != "share_of_scope_closing_balance_percent":
-            for month in entry["months"]:
-                month[share_key] = month.pop("share_of_scope_closing_balance_percent")
-        entry.update(trend(entry["months"]))
-        closing = int(entry["opening_balance_cents"]) + int(entry["net_change_cents"])
-        entry["closing_balance_cents"] = closing
-        entry[share_key] = percent(closing, total_closing)
-        settled = int(entry["payments_cents"]) + int(entry["writeoffs_cents"])
-        entry["settlement_rate_percent"] = percent(
-            settled - int(entry["refunds_cents"]), int(entry["charges_cents"])
-        )
-        entry["closing_balance_per_rental_cents"] = per_unit(closing, int(entry["rental_count"]))
-        for out_key, count_key in extra_per_unit:
-            entry[out_key] = per_unit(closing, int(entry[count_key]))
-        entry["reasons"] = reasons(entry)
-    return scope_opening, total_closing
-
-
 def finish_seen_counts(
     cells: Mapping[Any, dict[str, Any]],
     seen: Mapping[str, Mapping[Any, set[Any]]],
@@ -2098,183 +1209,11 @@ def finish_seen_counts(
             cell[field] = len(by_key.get(key, set()))
 
 
-def finish_nested_seen_counts(
-    cells: Mapping[Any, dict[str, Any]],
-    seen: Mapping[Any, Mapping[str, set[Any]]],
-    names: Iterable[str],
-) -> None:
-    """Write per-cell nested seen counts (rental/customer/asset)."""
-    names = tuple(names)
-    for key, cell in cells.items():
-        cell_seen = seen.get(key, {})
-        for name in names:
-            cell[f"{name}_count"] = len(cell_seen.get(name, set()))
-
-
-def finish_beside_counts(
-    beside: Mapping[str, Mapping[str, dict[str, Any]]],
-    seen: Mapping[str, Mapping[str, Mapping[str, set[Any]]]],
-) -> None:
-    """Write distinct-seen counts onto each beside prefix's months."""
-    for prefix, cells in beside.items():
-        finish_seen_counts(cells, {field: by_prefix[prefix] for field, by_prefix in seen.items()})
-
-
-BESIDE_PREFIXES = ("distinct", "unkitted", "unattributed")
-
-
-def beside_months(
-    blank: Mapping[str, dict[str, Any]], blank_month: BlankMonth
-) -> dict[str, dict[str, dict[str, Any]]]:
-    """Blank distinct/unkitted/unattributed months beside kit figures."""
-    return {prefix: blank_month_cells(blank, blank_month) for prefix in BESIDE_PREFIXES}
-
-
-def beside_seen(
-    blank: Mapping[str, Any],
-) -> tuple[dict[str, dict[str, set[int]]], dict[str, dict[str, set[int]]]]:
-    """Empty beside rental/booking and customer seen-sets by month."""
-    return (
-        {prefix: month_seen_sets(blank) for prefix in BESIDE_PREFIXES},
-        {prefix: month_seen_sets(blank) for prefix in BESIDE_PREFIXES},
-    )
-
-
 def depot_bucket(blank_month: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """One depot-month bucket: the asset trend's, plus lines and assets."""
     month = blank_month()
     month.update(lines=0, assets=set())
     return month
-
-
-def grouped_rental_lines(
-    store: Store, query: str, params: tuple[str, ...]
-) -> dict[int, list[dict[str, Any]]]:
-    """Rental lines grouped per rental, split order depot then asset."""
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for row in store.fetch_all(query, params):
-        grouped.setdefault(int(row["rental_id"]), []).append(dict(row))
-    return grouped
-
-
-def _grouped_reservation_lines(
-    rows: Iterable[Mapping[str, Any]], fields: tuple[str, ...]
-) -> dict[int, list[tuple[Any, ...]]]:
-    grouped: dict[int, list[tuple[Any, ...]]] = {}
-    for row in rows:
-        line = tuple(row[field] for field in fields)
-        grouped.setdefault(int(row["reservation_id"]), []).append(line)
-    return grouped
-
-
-def _window_reservation_lines(
-    store: Store,
-    window: str,
-    params: tuple[Any, ...],
-    fields: tuple[str, ...],
-) -> dict[int, list[tuple[Any, ...]]]:
-    """Reservation lines for reservations picked by one window query.
-
-    ``window`` is the fixed subquery naming the reservations whose
-    rentals were charged, settled or returned in the window; the
-    line selection, joins and split order are shared.
-    """
-    # window is one of the three fixed subqueries below.
-    query = f"""
-        SELECT rl.reservation_id, rl.asset_id, a.depot_id,
-               d.code AS depot_code, c.code AS category_code
-        FROM reservation_lines rl
-        JOIN assets a ON a.id = rl.asset_id JOIN depots d ON d.id = a.depot_id
-        JOIN categories c ON c.id = a.category_id
-        WHERE rl.reservation_id IN ({window})
-        ORDER BY rl.reservation_id, d.code, a.code
-        """  # noqa: S608
-    return _grouped_reservation_lines(store.fetch_all(query, params), fields)
-
-
-def charge_reservation_lines(
-    store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
-) -> dict[int, list[tuple[Any, ...]]]:
-    """Reservation lines for rentals charged in the window, grouped."""
-    return _window_reservation_lines(
-        store,
-        "SELECT rt.reservation_id FROM charges ch "
-        "JOIN rentals rt ON rt.id = ch.rental_id "
-        "WHERE ch.created_at >= ? AND ch.created_at < ?",
-        (start_text, end_text),
-        fields,
-    )
-
-
-def settlement_reservation_lines(
-    store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
-) -> dict[int, list[tuple[Any, ...]]]:
-    """Reservation lines for rentals settled in the window, grouped."""
-    return _window_reservation_lines(
-        store,
-        "SELECT rt.reservation_id FROM payments p "
-        "JOIN rentals rt ON rt.id = p.rental_id "
-        "WHERE p.created_at >= ? AND p.created_at < ?",
-        (start_text, end_text),
-        fields,
-    )
-
-
-def settlement_rows(store: Store, start_text: str, end_text: str) -> list[dict[str, Any]]:
-    """Settlements in the window with customer, rental, month."""
-    return store.fetch_all(
-        """
-        SELECT p.customer_id, p.rental_id, rt.reservation_id, p.kind, p.amount_cents,
-               p.method, p.note, substr(p.created_at, 1, 7) AS month
-        FROM payments p LEFT JOIN rentals rt ON rt.id = p.rental_id
-        WHERE p.created_at >= ? AND p.created_at < ? ORDER BY p.id
-        """,
-        (start_text, end_text),
-    )
-
-
-def settlement_walk(
-    rows: Iterable[Mapping[str, Any]],
-    lines_by_reservation: Mapping[int, Sequence[Any]],
-    window: dict[str, int],
-    window_rentals: set[int],
-    *,
-    signed: Callable[[str, str, int], tuple[str, int]],
-    add_share: Callable[[dict[str, int], str, int], None],
-) -> Iterator[tuple[Mapping[str, Any], str, str, int, Any, Sequence[Any]]]:
-    """Settlement rows signed into the window, with their rental lines.
-
-    Each row yields ``(row, month, column, amount, rental_id, lines)``;
-    the window total and window rental set are updated on the way, and
-    a settlement with no rental has no lines.
-    """
-    for row in rows:
-        month = str(row["month"])
-        column, amount = signed(str(row["kind"]), str(row["note"]), int(row["amount_cents"]))
-        add_share(window, column, amount)
-        rental_id = row["rental_id"]
-        lines = (
-            lines_by_reservation.get(int(row["reservation_id"]), [])
-            if rental_id is not None
-            else []
-        )
-        if rental_id is not None:
-            window_rentals.add(int(rental_id))
-        yield row, month, column, amount, rental_id, lines
-
-
-def add_method_total(
-    methods: dict[GroupKey, dict[str, int]],
-    key: GroupKey,
-    method: Any,
-    column: str,
-    amount: int,
-) -> None:
-    """Net cash by method for one group; non-cash columns ignored."""
-    if column in ("payments_cents", "refunds_cents"):
-        signed = amount if column == "payments_cents" else -amount
-        by_method = methods.setdefault(key, {})
-        by_method[str(method)] = by_method.get(str(method), 0) + signed
 
 
 def returned_rentals(store: Store, start_text: str, end_text: str) -> list[dict[str, Any]]:
@@ -2291,47 +1230,6 @@ def returned_rentals(store: Store, start_text: str, end_text: str) -> list[dict[
     )
 
 
-def returned_reservation_lines(
-    store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
-) -> dict[int, list[tuple[Any, ...]]]:
-    """Reservation lines for rentals returned in the window, grouped."""
-    return _window_reservation_lines(
-        store,
-        "SELECT reservation_id FROM rentals "
-        "WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?",
-        (start_text, end_text),
-        fields,
-    )
-
-
-def invoice_reservation_lines(
-    store: Store, start_text: str, end_text: str, fields: tuple[str, ...]
-) -> dict[int, list[tuple[Any, ...]]]:
-    """Reservation lines for rentals invoiced or corrected in the window."""
-    from kitward.asset_invoice_trend_cohort import INVOICE_RESERVATIONS_SQL
-
-    return _window_reservation_lines(
-        store,
-        INVOICE_RESERVATIONS_SQL,
-        (start_text, end_text) * 3,
-        fields,
-    )
-
-
-def charge_rows(store: Store, start_text: str, end_text: str) -> list[dict[str, Any]]:
-    """Charges in the window with rental, reservation, customer, month."""
-    return store.fetch_all(
-        """
-        SELECT ch.rental_id, rt.reservation_id, rv.customer_id, ch.kind,
-               ch.amount_cents, substr(ch.created_at, 1, 7) AS month
-        FROM charges ch JOIN rentals rt ON rt.id = ch.rental_id
-        JOIN reservations rv ON rv.id = rt.reservation_id
-        WHERE ch.created_at >= ? AND ch.created_at < ? ORDER BY ch.id
-        """,
-        (start_text, end_text),
-    )
-
-
 def segments_by_month(segments: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Month segments keyed by their month label."""
     return {str(segment["month"]): segment for segment in segments}
@@ -2340,13 +1238,6 @@ def segments_by_month(segments: list[dict[str, Any]]) -> dict[str, dict[str, Any
 def month_seen_sets(blank: Mapping[str, Any]) -> dict[str, set[int]]:
     """Empty distinct-seen set per month segment."""
     return {month: set() for month in blank}
-
-
-def blank_month_cells(
-    blank: Mapping[str, dict[str, Any]], blank_month: BlankMonth
-) -> dict[str, dict[str, Any]]:
-    """One blank cell per month segment, beside the scoped figures."""
-    return {month: blank_month(segment) for month, segment in blank.items()}
 
 
 def aggregate_setup(
@@ -2436,136 +1327,12 @@ def cohort_blank_fn(
     return blank
 
 
-def money_head(
-    entry: Mapping[str, Any],
-    growing_name: str | None,
-    declining_name: str | None,
-    count_key: str | None,
-    empty_name: str,
-    *,
-    empty_check: tuple[bool, str] | None = None,
-    active: bool | None = None,
-) -> tuple[tuple[bool, str], ...]:
-    """Shared opening checks of a money trend's reasons, in order.
-
-    Direction first (either name may be omitted where only one
-    direction is flagged), then the empty check, then the
-    single-active-month check; the caller splices its own checks
-    after these. The empty and active readings default to the
-    named counter; a report whose emptiness or activity is wider
-    than one counter passes its own.
-    """
-    checks: list[tuple[bool, str]] = []
-    if growing_name is not None:
-        checks.append((entry["direction"] == "growing", growing_name))
-    if declining_name is not None:
-        checks.append((entry["direction"] == "declining", declining_name))
-    checks.append(empty_check or (not entry[str(count_key)], empty_name))
-    is_active = bool(entry[str(count_key)]) if active is None else active
-    checks.append((is_active and entry["active_month_count"] == 1, "single_active_month"))
-    return tuple(checks)
-
-
-def money_reasons(
-    entry: Mapping[str, Any],
-    head_names: tuple[str | None, str | None, str | None, str],
-    *extra: tuple[bool, str],
-    empty_check: tuple[bool, str] | None = None,
-    active: bool | None = None,
-) -> list[str]:
-    """A money trend's reason flags: shared head, then its own checks.
-
-    ``head_names`` is (growing, declining, count key, empty) as in
-    :func:`money_head`.
-    """
-    head = money_head(entry, *head_names, empty_check=empty_check, active=active)
-    return [name for applies, name in (*head, *extra) if applies]
-
-
 def _month_total(months: list[dict[str, Any]], key: str) -> int:
     return sum(int(month[key]) for month in months)
 
 
 def _union_len(months: list[dict[str, Any]], key: str) -> int:
     return len(set().union(*(month[key] for month in months)))
-
-
-def late_entry_fields(
-    months: list[dict[str, Any]],
-    trend: dict[str, Any],
-    attributed_late: int,
-    still_out: dict[str, Any],
-    *,
-    lines_first: bool,
-    with_assets: bool,
-) -> dict[str, Any]:
-    """The shared late figures of one category/depot entry, in order."""
-    late = int(trend["late"])
-    expected = _month_total(months, "expected_cents")
-    charged = _month_total(months, "charged_cents")
-    fields: dict[str, Any] = {}
-    if lines_first:
-        fields["lines"] = _month_total(months, "lines")
-    fields.update(
-        within_grace=_month_total(months, "within_grace"),
-        early=_month_total(months, "early"),
-        on_time=_month_total(months, "on_time"),
-        share_of_late_percent=percent(late, attributed_late),
-        late_days=_month_total(months, "late_days"),
-        late_seconds=_month_total(months, "late_seconds"),
-        average_late_days=(
-            rounded_places(Fraction(_month_total(months, "late_days"), late)) if late else None
-        ),
-        max_late_days=max(int(month["max_late_days"]) for month in months),
-        expected_cents=expected,
-        charged_cents=charged,
-        variance_cents=charged - expected,
-        customers=_union_len(months, "customers"),
-    )
-    if with_assets:
-        fields["assets"] = _union_len(months, "assets")
-        fields["lines"] = _month_total(months, "lines")
-    fields.update(still_out)
-    fields.update(trend)
-    return fields
-
-
-def late_entry_months(
-    months: list[dict[str, Any]],
-    labels: Sequence[str],
-    *,
-    lines_in_head: bool,
-    with_assets: bool,
-) -> list[dict[str, Any]]:
-    """The shared per-month late rows of one category/depot entry."""
-    head = (
-        ("returns", "lines", "late", "within_grace", "early", "on_time")
-        if lines_in_head
-        else (
-            "returns",
-            "late",
-            "within_grace",
-            "early",
-            "on_time",
-        )
-    )
-    rows: list[dict[str, Any]] = []
-    for pos, label in enumerate(labels):
-        month = months[pos]
-        row: dict[str, Any] = {"label": label, **month_ints(month, head)}
-        row["late_rate_percent"] = percent(int(month["late"]), int(month["returns"]))
-        row.update(
-            month_ints(
-                month,
-                ("late_days", "late_seconds", "max_late_days", "expected_cents", "charged_cents"),
-            )
-        )
-        row["customers"] = len(month["customers"])
-        if with_assets:
-            row["assets"] = len(month["assets"])
-            row["lines"] = int(month["lines"])
-        rows.append(row)
-    return rows
 
 
 def damage_entry_fields(
@@ -2637,55 +1404,6 @@ def damage_entry_months(
     return rows
 
 
-def scoped_money_reasons_fn(
-    head_names: tuple[str | None, str | None, str | None, str],
-    *checks: Callable[[Mapping[str, Any]], tuple[bool, str]],
-    empty_check: Callable[[Mapping[str, Any]], tuple[bool, str]] | None = None,
-    active: Callable[[Mapping[str, Any]], bool] | None = None,
-) -> Callable[[Mapping[str, Any]], list[str]]:
-    """Bind a scoped money trend's head and checks into its reasons reader."""
-
-    def reasons(entry: Mapping[str, Any]) -> list[str]:
-        """Deterministic flags, in a fixed order, from exact figures."""
-        return money_reasons(
-            entry,
-            head_names,
-            *(check(entry) for check in checks),
-            empty_check=empty_check(entry) if empty_check is not None else None,
-            active=active(entry) if active is not None else None,
-        )
-
-    return reasons
-
-
-def series_reason_flags(
-    entry: Mapping[str, Any],
-    *,
-    growing_name: str,
-    declining_name: str,
-    before_sparse: Iterable[tuple[bool, str]] = (),
-    after_sparse: Iterable[tuple[bool, str]] = (),
-) -> list[str]:
-    """Shared direction/share/momentum/volatility flags for a series."""
-    direction_name = str(entry["direction"])
-    shift = entry["_exact_share_shift"]
-    momentum = entry["recent_momentum_percent"]
-    coefficient = entry["coefficient_of_variation_percent"]
-    checks = (
-        (direction_name in ("strong_growth", "growing"), growing_name),
-        (direction_name in ("strong_decline", "declining"), declining_name),
-        (shift is not None and shift >= 5, "share_gaining"),
-        (shift is not None and shift <= -5, "share_losing"),
-        (momentum is not None and momentum >= 50, "recent_surge"),
-        (momentum is not None and momentum <= -50, "recent_drop"),
-        *before_sparse,
-        (coefficient is not None and coefficient >= 100, "volatile"),
-        (int(entry["active_months"]) * 2 < int(entry["months_touched"]), "sparse"),
-        *after_sparse,
-    )
-    return [name for applies, name in checks if applies]
-
-
 def rate_reason_tail(entry: Mapping[str, Any], months_key: str) -> tuple[tuple[bool, str], ...]:
     """Closing rate-reason checks; sparseness reads the named month counter."""
     shift = entry["_exact_share_shift"]
@@ -2699,28 +1417,6 @@ def rate_reason_tail(entry: Mapping[str, Any], months_key: str) -> tuple[tuple[b
         (coefficient is not None and coefficient >= 100, "volatile"),
         (int(entry[months_key]) * 2 < int(entry["months_touched"]), "sparse"),
     )
-
-
-def cancellation_reason_flags(
-    entry: Mapping[str, Any], extra_check: tuple[bool, str] | None = None
-) -> list[str]:
-    """Shared cancellation flags; the caller adds its own last check."""
-    direction = str(entry["direction"])
-    if direction == "no_bookings":
-        return ["no_bookings"]
-    rate = entry["_exact_rate"]
-    known = int(entry["notice_known"])
-    checks = (
-        (direction in ("strong_worsening", "worsening"), "rate_worsening"),
-        (direction in ("strong_improvement", "improving"), "rate_improving"),
-        (int(entry["lost"]) == 0, "no_cancellations"),
-        (rate is not None and rate >= 25 and int(entry["bookings"]) >= 4, "high_cancellation"),
-        (known > 0 and int(entry["short_notice"]) * 2 > known, "short_notice"),
-        (int(entry["unknown_notice"]) > 0, "unknown_notice"),
-        (int(entry["draft"]) > 0 and int(entry["lost"]) == 0, "drafts_only"),
-        *((extra_check,) if extra_check is not None else ()),
-    )
-    return [name for applies, name in checks if applies]
 
 
 def single_entry(
@@ -2862,33 +1558,6 @@ def scoped_rate_single_fn(
     return single
 
 
-def scoped_money_single(
-    report_fn: Callable[..., dict[str, Any]],
-    store: Store,
-    starts_at: Any,
-    ends_at: Any,
-    code: str,
-    *,
-    kwargs: Mapping[str, Any] | None = None,
-    extra_keys: Sequence[str] = (),
-) -> Entry:
-    """One scoped money entry at fleet rank, with fleet months/totals."""
-    scope = report_fn.__name__.split("_")[0]
-    checked = require_code(code, field=f"{scope}_code")
-    report = report_fn(store, starts_at, ends_at, **(kwargs or {}))
-    entry = pick_entry(
-        report,
-        f"{scope}s",
-        f"{scope}_code",
-        checked,
-        message=f"{scope} {checked!r} does not exist",
-        error_code=f"{scope}_not_found",
-    )
-    return single_entry(
-        report, entries_key=f"{scope}s", entry_key=scope, extra_keys=extra_keys, entry=entry
-    )
-
-
 def scoped_trend_rows(
     report: Mapping[str, Any],
     *,
@@ -2980,23 +1649,6 @@ def scoped_rows(
     )
 
 
-def scoped_money_rows(
-    report: Mapping[str, Any],
-    scope: str,
-    marker_key: str,
-    source: str,
-    entries_key: str | None = None,
-) -> list[dict[str, Any]]:
-    """Money-report rows; entry and code keys derived from the scope."""
-    return trend_rows(
-        report,
-        entries_key=entries_key or f"{scope}s",
-        code_key=f"{scope}_code",
-        marker_key=marker_key,
-        source=source,
-    )
-
-
 def scoped_rows_fn(
     scope: str,
     message: str,
@@ -3007,17 +1659,6 @@ def scoped_rows_fn(
 
     def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         return scoped_rows(report, scope, message, period_fields, **options)
-
-    return rows
-
-
-def scoped_money_rows_fn(
-    scope: str, marker_key: str, source: str, entries_key: str | None = None
-) -> Callable[[Mapping[str, Any]], list[dict[str, Any]]]:
-    """Bind a money report's rows reader once, keys derived from scope."""
-
-    def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return scoped_money_rows(report, scope, marker_key, source, entries_key)
 
     return rows
 
@@ -3156,47 +1797,6 @@ def revenue_allocations(
     return monthly, fleet
 
 
-def category_lines_by_rental(
-    store: Store,
-    *,
-    returned: bool,
-    params: tuple[str, ...],
-    extra_column: str = "",
-    still_out_where: str,
-) -> dict[int, list[dict[str, Any]]]:
-    """Reservation lines for the returned cohort or the still-out list.
-
-    One loader for the category trend reports: each binds its own
-    extra line column and still-out condition, and lines land grouped
-    by reservation in depot-then-asset order, the house split order.
-    """
-    if returned:
-        where = (
-            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "
-            "WHERE status = 'returned' AND returned_at >= ? AND returned_at < ?)"
-        )
-    else:
-        where = (
-            "WHERE lines.reservation_id IN (SELECT reservation_id FROM rentals "  # noqa: S608
-            f"WHERE status = 'out' AND {still_out_where})"
-        )
-    lines = store.fetch_all(
-        "SELECT lines.reservation_id AS reservation_id, assets.code AS asset_code, "
-        "categories.code AS category_code, depots.code AS depot_code" + extra_column + " "
-        "FROM reservation_lines AS lines "
-        "JOIN assets ON assets.id = lines.asset_id "
-        "JOIN categories ON categories.id = assets.category_id "
-        "JOIN depots ON depots.id = assets.depot_id " + where,
-        params,
-    )
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for line in lines:
-        grouped.setdefault(int(line["reservation_id"]), []).append(line)
-    for group in grouped.values():
-        group.sort(key=lambda line: (str(line["depot_code"]), str(line["asset_code"])))
-    return grouped
-
-
 def profit_trend(
     months: list[dict[str, Any]],
     *,
@@ -3266,58 +1866,6 @@ def profit_trend(
     return reading
 
 
-def closing_trend(
-    months: list[dict[str, Any]], active_key: str, *, owed_counts: bool = False
-) -> dict[str, Any]:
-    """Slope and direction of month-end closing figures."""
-    closings = [int(month["closing_cents"]) for month in months]
-    count = len(closings)
-    active = [month for month in months if month[active_key]]
-    mean, _mean_absolute, slope, intercept, direction = money_series_fit(closings, len(active))
-    half = count // 2
-    first = Fraction(sum(closings[:half]), half) if half else None
-    second = Fraction(sum(closings[half:]), count - half)
-    momentum = None if first is None else second - first
-    peak, trough = peak_trough_months(months, active, "closing_cents")
-    reading = dict(
-        active_month_count=len(active),
-        direction=direction,
-        mean_monthly_closing_cents=rounded(mean),
-        slope_cents_per_month=None if slope is None else rounded(slope),
-        intercept_cents=None if intercept is None else rounded(intercept),
-        first_half_average_closing_cents=None if first is None else rounded(first),
-        second_half_average_closing_cents=rounded(second),
-        momentum_cents=None if momentum is None else rounded(momentum),
-        momentum_percent=rounded(momentum * 100 / abs(first))
-        if momentum is not None and first
-        else None,
-        peak_month=None if peak is None else peak["month"],
-        peak_closing_cents=None if peak is None else int(peak["closing_cents"]),
-        trough_month=None if trough is None else trough["month"],
-        trough_closing_cents=None if trough is None else int(trough["closing_cents"]),
-    )
-    if owed_counts:
-        reading["months_owed_count"] = sum(1 for value in closings if value > 0)
-        reading["months_in_credit_count"] = sum(1 for value in closings if value < 0)
-    return reading
-
-
-def deposit_reasons(entry: Mapping[str, Any], *extra: tuple[bool, str]) -> list[str]:
-    """Deterministic custody flags; ``extra`` rides after the shared checks."""
-    taken, refunded = int(entry["taken_cents"]), int(entry["refunded_cents"])
-    active = bool(entry["deposit_count"] or entry["refund_count"])
-    return money_reasons(
-        entry,
-        ("custody_growing", "custody_shrinking", None, "no_deposits"),
-        (refunded > taken and refunded > 0, "refunds_exceed_taken"),
-        (taken > 0 and refunded * 2 > taken, "refund_heavy"),
-        (taken > 0 and not refunded, "zero_refunds"),
-        *extra,
-        empty_check=(not active, "no_deposits"),
-        active=active,
-    )
-
-
 def filled_month(
     blank: Callable[[Mapping[str, Any]], dict[str, Any]],
     sum_keys: Sequence[str],
@@ -3332,3 +1880,2636 @@ def filled_month(
         month["charge_count"] = len(bucket["charge_ids"])
         month["rental_count"] = len(bucket["rental_ids"])
     return month
+
+
+def fleet_shapes(depots: list[dict[str, Any]], *, unattributed: bool) -> list[dict[str, Any]]:
+    """Register shapes for a depot rate report, plus the unattributed row."""
+    shapes: list[dict[str, Any]] = [
+        dict(
+            **depot_entry_head(depot),
+            fleet_assets=int(depot["fleet_assets"]),
+            rentable_assets=int(depot["rentable_assets"]),
+        )
+        for depot in depots
+    ]
+    if unattributed:
+        shapes.append(
+            dict(
+                depot_code="unattributed",
+                name="Unattributed",
+                active=True,
+                fleet_assets=0,
+                rentable_assets=0,
+            )
+        )
+    return shapes
+
+
+def entry_code(entry: Mapping[str, Any] | None, key: str) -> str | None:
+    """One entry's code, or ``None`` when no entry qualifies."""
+    return str(entry[key]) if entry else None
+
+
+def rate_totals_tail(
+    fleet_trend: Mapping[str, Any],
+    *,
+    slope_key: str,
+    slope_name: str,
+    direction_counts: dict[str, int],
+    fastest: Mapping[str, Any] | None,
+    steepest: Mapping[str, Any] | None,
+    code_key: str,
+    fastest_key: str,
+    steepest_key: str,
+) -> dict[str, Any]:
+    """The fleet direction, slope and extremes every rate total ends with."""
+    return dict(
+        fleet_direction=fleet_trend["direction"],
+        **{slope_name: fleet_trend[slope_key]},
+        fleet_slope_percent_of_mean=fleet_trend["slope_percent_of_mean"],
+        direction_counts=direction_counts,
+        **{
+            fastest_key: entry_code(fastest, code_key),
+            steepest_key: entry_code(steepest, code_key),
+        },
+    )
+
+
+# Profit metric assemblers: the entry, fleet and totals builders
+# behind trend.metrics.profit, beside the booking ones above. The
+# metric file keeps profit's fields, meanings and wiring; the
+# assembly of its five scopes lives here.
+
+
+def profit_keys(text: str) -> tuple[str, ...]:
+    """Field names from one space-separated spec."""
+    return tuple(text.split())
+
+
+def profit_total(rows: list[Entry], key: str) -> int:
+    """Sum one integer field across entries or months."""
+    return sum(int(row[key]) for row in rows)
+
+
+def profit_put(entry: Entry, keys: str, values: tuple[Any, ...]) -> None:
+    """Write named fields onto an entry in spec order."""
+    entry.update(zip(profit_keys(keys), values, strict=True))
+
+
+def profit_revenue(cell: Entry, part: int) -> None:
+    """Add one signed revenue share to a month cell."""
+    if part > 0:
+        cell["gross_revenue_cents"] += part
+    elif part < 0:
+        cell["credits_cents"] += -part
+    cell["net_revenue_cents"] += part
+
+
+def profit_ranked(entries: list[Entry], code_key: str, *keys: str) -> list[Entry]:
+    """Rank entries by the named money fields, then code."""
+    return rank_entries(entries, key=lambda e: (*(-int(e[key]) for key in keys), str(e[code_key])))
+
+
+def profit_flags(checks: tuple[tuple[str, bool], ...]) -> list[str]:
+    """The names of the checks that hit, in order."""
+    return [name for name, hit in checks if hit]
+
+
+def profit_walk(months: list[Entry], fleet: list[Entry] | None = None) -> None:
+    """Cumulative profit walk with margin and fleet-share tails."""
+
+    def tail(index: int, month: Entry, profit: int) -> Entry:
+        figures: Entry = {"margin_percent": percent(profit, int(month["net_revenue_cents"]))}
+        if "operating_profit_cents" in month:
+            figures["operating_margin_percent"] = percent(
+                int(month["operating_profit_cents"]), int(month["net_revenue_cents"])
+            )
+        if fleet is not None:
+            figures["share_of_fleet_profit_percent"] = percent(
+                profit, int(fleet[index]["profit_cents"])
+            )
+        return figures
+
+    cumulative_change_walk(
+        months, value_key="profit_cents", cumulative_key="cumulative_profit_cents", tail=tail
+    )
+
+
+def profit_events(
+    store: Store,
+    start_text: str,
+    end_text: str,
+    on_charge: Callable[..., None],
+    on_writeoff: Callable[..., None],
+    on_order: Callable[..., None],
+) -> None:
+    """Feed charges, write-offs and maintenance orders to handlers."""
+    for index, charge in enumerate(read_charges(store, start_text, end_text)):
+        on_charge(index, charge)
+    for index, payment in enumerate(read_payments(store, start_text, end_text)):
+        if payment.kind == "writeoff":
+            on_writeoff(index, payment)
+    for order in read_maintenance(store, start_text, end_text):
+        if start_text <= order.starts_at < end_text:
+            on_order(order)
+
+
+def profit_fleet(
+    entries: list[Entry],
+    segments: list[Entry],
+    blank: Callable[..., Entry],
+    keys: tuple[str, ...],
+) -> list[Entry]:
+    """Fleet months summed across entries, one per segment."""
+    fleet_months = []
+    for index, segment in enumerate(segments):
+        fleet_month = blank(segment)
+        for key in keys:
+            fleet_month[key] = sum(int(entry["months"][index][key]) for entry in entries)
+        fleet_months.append(fleet_month)
+    return fleet_months
+
+
+def profit_finish(
+    entries: list[Entry],
+    fleet_months: list[Entry],
+    trend: Callable[..., Entry],
+    finish: Callable[[Entry], None],
+) -> None:
+    """Walk, trend and finish every entry against the fleet."""
+    for entry in entries:
+        profit_walk(entry["months"], fleet_months)
+        entry.update(trend(entry["months"]))
+        finish(entry)
+
+
+def profit_depreciation(asset: Mapping[str, Any], segments: list[Entry], life: int) -> list[int]:
+    """Modelled monthly depreciation cents for one asset."""
+    if str(asset["status"]) not in RENTABLE:
+        return [0] * len(segments)
+    created = parse_instant(str(asset["created_at"]), field="created_at")
+    replacement, life_seconds = int(asset["replacement_cents"]), life * 365 * 86400
+    exact = [
+        Fraction(
+            replacement * max(0, int((s["_end"] - max(s["_start"], created)).total_seconds())),
+            life_seconds,
+        )
+        for s in segments
+    ]
+    total_exact = sum(exact, Fraction(0))
+    total = (total_exact.numerator * 2 + total_exact.denominator) // (2 * total_exact.denominator)
+    cents = [value.numerator // value.denominator for value in exact]
+    order = sorted(range(len(exact)), key=lambda i: (-(exact[i] - cents[i]), i))
+    for index in order[: total - sum(cents)]:
+        cents[index] += 1
+    return cents
+
+
+def profit_asset_cohort(
+    store: Store,
+    start_text: str,
+    end_text: str,
+    segments: list[Entry],
+    blank: Callable[..., Entry],
+) -> tuple[dict[tuple[int, str], Entry], dict[str, Entry], dict[str, set[int]]]:
+    """Monthly asset cells from charges, write-offs and orders."""
+    blank_by_month = {str(s["month"]): s for s in segments}
+    monthly: dict[tuple[int, str], Entry] = {}
+    unattributed = {month: blank(segment) for month, segment in blank_by_month.items()}
+    rentals_seen: dict[tuple[int, str], set[int]] = {}
+    stray_rentals: dict[str, set[int]] = {month: set() for month in blank_by_month}
+    scope_rentals: dict[str, set[int]] = {month: set() for month in blank_by_month}
+
+    def cell(asset_id: int, month: str) -> Entry:
+        return monthly.setdefault((asset_id, month), blank(blank_by_month[month]))
+
+    def on_charge(_index: int, charge: Any) -> None:
+        scope_rentals[charge.month].add(charge.rental_id)
+        if not charge.lines:
+            stray_rentals[charge.month].add(charge.rental_id)
+            targets = [(unattributed[charge.month], charge.amount_cents)]
+        else:
+            targets = [
+                (cell(line.asset_id, charge.month), part)
+                for part, line in split_parts(charge.amount_cents, charge.lines)
+            ]
+            for line in charge.lines:
+                rentals_seen.setdefault((line.asset_id, charge.month), set()).add(charge.rental_id)
+        for target, part in targets:
+            profit_revenue(target, part)
+            target["charge_count"] += 1
+
+    def on_writeoff(_index: int, payment: Any) -> None:
+        if not payment.lines:
+            unattributed[payment.month]["writeoff_cents"] += payment.amount_cents
+            unattributed[payment.month]["writeoff_count"] += 1
+            return
+        for part, line in split_parts(payment.amount_cents, payment.lines):
+            target = cell(line.asset_id, payment.month)
+            target["writeoff_cents"] += part
+            target["writeoff_count"] += 1
+
+    def on_order(order: Any) -> None:
+        if order.status == "done":
+            target = cell(order.asset_id, order.month)
+            target["maintenance_cents"] += order.cost_cents
+            target["maintenance_order_count"] += 1
+
+    profit_events(store, start_text, end_text, on_charge, on_writeoff, on_order)
+    for key, seen in rentals_seen.items():
+        monthly[key]["rental_count"] = len(seen)
+    for month, stray in unattributed.items():
+        stray["rental_count"] = len(stray_rentals[month])
+    return monthly, unattributed, scope_rentals
+
+
+def profit_asset_entries(
+    store: Store,
+    segments: list[Entry],
+    monthly: dict[tuple[int, str], Entry],
+    life: int,
+    blank: Callable[..., Entry],
+    sum_keys: tuple[str, ...],
+    depot: str | None,
+    category: str | None,
+) -> list[Entry]:
+    """One profit entry per asset, depreciation modelled in."""
+    entries: list[Entry] = []
+    for asset in scoped_assets(
+        store,
+        "a.id, a.code, a.name, a.status, a.replacement_cents, "
+        "a.created_at, d.code AS depot_code, c.code AS category_code",
+    ):
+        wear = profit_depreciation(asset, segments, life)
+        months: list[Entry] = []
+        for index, segment in enumerate(segments):
+            found = monthly.get((int(asset["id"]), str(segment["month"])))
+            month = blank(segment) if found is None else dict(found)
+            month["depreciation_cents"] = wear[index]
+            month["operating_profit_cents"] = (
+                int(month["net_revenue_cents"])
+                - int(month["maintenance_cents"])
+                - int(month["writeoff_cents"])
+            )
+            month["profit_cents"] = int(month["operating_profit_cents"]) - wear[index]
+            months.append(month)
+        entry: Entry = {}
+        profit_put(
+            entry,
+            "asset_code name status depot_code category_code replacement_cents",
+            (
+                str(asset["code"]),
+                str(asset["name"]),
+                str(asset["status"]),
+                str(asset["depot_code"]),
+                str(asset["category_code"]),
+                int(asset["replacement_cents"]),
+            ),
+        )
+        entry["depreciation_excluded"] = str(asset["status"]) not in RENTABLE
+        entry["_in_scope"] = (depot is None or str(asset["depot_code"]) == depot) and (
+            category is None or str(asset["category_code"]) == category
+        )
+        entry.update(months=months, **month_sums(months, sum_keys))
+        entries.append(entry)
+    return entries
+
+
+def profit_asset_fleet_months(
+    scope: list[Entry],
+    outside: list[Entry],
+    segments: list[Entry],
+    blank: Callable[..., Entry],
+    sum_keys: tuple[str, ...],
+    stray_keys: tuple[str, ...],
+    unattributed: dict[str, Entry],
+    scope_rentals: dict[str, set[int]],
+) -> list[Entry]:
+    """Fleet months with out-of-scope and unattributed beside."""
+    fleet_months = profit_fleet(scope, segments, blank, sum_keys)
+    for index, segment in enumerate(segments):
+        fleet = fleet_months[index]
+        fleet.update(
+            {
+                f"out_of_scope_{key}": sum(int(e["months"][index][key]) for e in outside)
+                for key in sum_keys
+            }
+        )
+        stray = unattributed[str(segment["month"])]
+        for key in stray_keys:
+            fleet[f"unattributed_{key}"] = int(stray[key])
+            fleet[key] += int(stray[key])
+        fleet["operating_profit_cents"] = (
+            int(fleet["net_revenue_cents"])
+            - int(fleet["maintenance_cents"])
+            - int(fleet["writeoff_cents"])
+        )
+        fleet["profit_cents"] = int(fleet["operating_profit_cents"]) - int(
+            fleet["depreciation_cents"]
+        )
+        fleet["rental_count"] = len(scope_rentals[str(segment["month"])])
+        fleet["active_asset_count"] = sum(
+            1
+            for entry in scope
+            if any(
+                entry["months"][index][k]
+                for k in ("charge_count", "maintenance_order_count", "writeoff_count")
+            )
+        )
+    profit_walk(fleet_months)
+    return fleet_months
+
+
+def profit_asset_finish(entry: Entry, total_profit: int) -> None:
+    """Band, shares and reasons for one asset profit entry."""
+    profit, net = int(entry["profit_cents"]), int(entry["net_revenue_cents"])
+    entry.update(
+        profit_share_percent=percent(profit, total_profit), margin_percent=percent(profit, net)
+    )
+    entry.update(
+        operating_margin_percent=percent(int(entry["operating_profit_cents"]), net),
+        return_on_replacement_percent=percent(profit, int(entry["replacement_cents"])),
+    )
+    entry["band"] = (
+        "no_revenue"
+        if int(entry["gross_revenue_cents"]) == 0 and net == 0
+        else "profitable"
+        if profit > 0
+        else "break_even"
+        if profit == 0
+        else "loss_making"
+    )
+    entry["reasons"] = profit_flags(
+        (("no_revenue", entry["band"] == "no_revenue"), ("loss_making", profit < 0))
+    )
+    entry["reasons"] += profit_flags(
+        (
+            ("depreciation_heavy", net > 0 and int(entry["depreciation_cents"]) > net),
+            ("maintenance_heavy", net > 0 and int(entry["maintenance_cents"]) * 4 > net),
+        )
+    )
+    entry["reasons"] += profit_flags(
+        (
+            ("writeoffs_present", int(entry["writeoff_cents"]) > 0),
+            ("declining", entry["direction"] == "declining"),
+        )
+    )
+    entry["reasons"] += profit_flags(
+        (("idle_capital", int(entry["replacement_cents"]) > 0 and not entry["charge_count"]),)
+    )
+
+
+def profit_asset_totals(
+    scope: list[Entry],
+    segments: list[Entry],
+    fleet_months: list[Entry],
+    sum_keys: tuple[str, ...],
+    stray_keys: tuple[str, ...],
+    directions: tuple[str, ...],
+) -> Entry:
+    """Report totals for the asset profit trend."""
+    totals: Entry = dict(asset_count=len(scope), month_count=len(segments))
+    totals["active_asset_count"] = sum(
+        1 for e in scope if e["charge_count"] or e["maintenance_order_count"] or e["writeoff_count"]
+    )
+    totals["depreciation_excluded_count"] = sum(1 for e in scope if e["depreciation_excluded"])
+    totals.update(month_sums(fleet_months, sum_keys))
+    totals["rental_count"] = profit_total(fleet_months, "rental_count")
+    totals.update(month_sums(fleet_months, [f"unattributed_{k}" for k in stray_keys]))
+    totals.update(month_sums(fleet_months, [f"out_of_scope_{k}" for k in sum_keys]))
+    totals["direction_counts"] = direction_counts(scope, directions)
+    return totals
+
+
+def profit_category_active(month: Mapping[str, Any], active_keys: tuple[str, ...]) -> bool:
+    """Whether a category month saw any money move."""
+    return any(month[key] for key in active_keys)
+
+
+def profit_category_entries(
+    codes: list[str],
+    segments: list[Entry],
+    monthly_rows: list[dict[str, Entry]],
+    names: dict[str, str],
+    blank: Callable[..., Entry],
+    sum_keys: tuple[str, ...],
+) -> list[Entry]:
+    """One profit entry per category from monthly segment rows."""
+    entries: list[Entry] = []
+    for code in codes:
+        months: list[Entry] = []
+        asset_count = capital_cents = 0
+        for segment, rows in zip(segments, monthly_rows, strict=True):
+            month = blank(segment)
+            row = rows.get(code)
+            if row is not None:
+                for key in sum_keys:
+                    month[key] = int(row[key])
+                asset_count, capital_cents = int(row["asset_count"]), int(row["capital_cents"])
+            month["margin_percent"] = percent(
+                int(month["profit_cents"]), int(month["net_revenue_cents"])
+            )
+            month["band"] = profit_band(int(month["net_revenue_cents"]), int(month["profit_cents"]))
+            months.append(month)
+        entry: Entry = dict(category_code=code, name=names.get(code, "Unattributed"))
+        entry.update(asset_count=asset_count, capital_cents=capital_cents, months=months)
+        entry.update(month_sums(months, sum_keys))
+        entry.update(
+            margin_percent=percent(int(entry["profit_cents"]), int(entry["net_revenue_cents"])),
+            band=profit_band(int(entry["net_revenue_cents"]), int(entry["profit_cents"])),
+        )
+        entries.append(entry)
+    return entries
+
+
+def profit_category_fleet_months(
+    entries: list[Entry],
+    segments: list[Entry],
+    blank: Callable[..., Entry],
+    sum_keys: tuple[str, ...],
+    active_keys: tuple[str, ...],
+) -> list[Entry]:
+    """Fleet months for the category profit trend."""
+    fleet_months = profit_fleet(entries, segments, blank, sum_keys)
+    for index, fleet_month in enumerate(fleet_months):
+        fleet_month["margin_percent"] = percent(
+            int(fleet_month["profit_cents"]), int(fleet_month["net_revenue_cents"])
+        )
+        fleet_month["band"] = profit_band(
+            int(fleet_month["net_revenue_cents"]), int(fleet_month["profit_cents"])
+        )
+        fleet_month["active_category_count"] = sum(
+            1
+            for entry in entries
+            if entry["category_code"] != UNATTRIBUTED
+            and profit_category_active(entry["months"][index], active_keys)
+        )
+    return fleet_months
+
+
+def profit_category_finish(entry: Entry, total_profit: int, total_net: int) -> None:
+    """Shares and reasons for one category profit entry."""
+    net, profit = int(entry["net_revenue_cents"]), int(entry["profit_cents"])
+    coefficient = entry["coefficient_of_variation_percent"]
+    entry.update(
+        profit_share_percent=percent(profit, total_profit),
+        net_share_percent=percent(net, total_net),
+    )
+    entry["reasons"] = profit_flags(
+        (
+            ("declining", entry["direction"] == "declining"),
+            ("loss_making", profit < 0),
+            ("no_revenue", net <= 0),
+        )
+    )
+    entry["reasons"] += profit_flags(
+        (
+            ("maintenance_heavy", net > 0 and int(entry["maintenance_cents"]) * 4 > net),
+            ("depreciation_heavy", net > 0 and int(entry["depreciation_cents"]) > net),
+        )
+    )
+    entry["reasons"] += profit_flags(
+        (
+            ("volatile", coefficient is not None and coefficient > 50),
+            (
+                "empty_category",
+                not entry["asset_count"] and entry["category_code"] != UNATTRIBUTED,
+            ),
+        )
+    )
+    entry["reasons"] += profit_flags(
+        (
+            (
+                "writeoffs_unattributed",
+                entry["category_code"] == UNATTRIBUTED and bool(entry["writeoff_cents"]),
+            ),
+        )
+    )
+
+
+def profit_category_totals(
+    entries: list[Entry],
+    ranked: list[Entry],
+    registered: set[str],
+    segments: list[Entry],
+    fleet_months: list[Entry],
+    sum_keys: tuple[str, ...],
+    total_profit: int,
+    total_net: int,
+    directions: tuple[str, ...],
+) -> Entry:
+    """Report totals for the category profit trend."""
+    totals: Entry = dict(
+        category_count=len(registered), entry_count=len(entries), month_count=len(segments)
+    )
+    totals.update(month_sums(fleet_months, sum_keys))
+    totals.update(
+        margin_percent=percent(total_profit, total_net),
+        band=profit_band(total_net, total_profit),
+        capital_cents=profit_total(entries, "capital_cents"),
+    )
+    totals["profitable_category_count"] = sum(
+        1 for e in entries if e["category_code"] != UNATTRIBUTED and int(e["profit_cents"]) > 0
+    )
+    totals["loss_making_category_count"] = sum(
+        1 for e in entries if e["category_code"] != UNATTRIBUTED and int(e["profit_cents"]) < 0
+    )
+    totals["unattributed_profit_cents"] = sum(
+        int(e["profit_cents"]) for e in entries if e["category_code"] == UNATTRIBUTED
+    )
+    totals.update(
+        direction_counts=direction_counts(entries, directions),
+        top_category=ranked[0]["category_code"] if ranked else None,
+    )
+    return totals
+
+
+def profit_customer_buckets(
+    store: Store,
+    start_text: str,
+    end_text: str,
+    segments: list[tuple[str, Any, Any, bool]],
+    customers: list[Entry],
+    life: int,
+) -> tuple[dict[int, list[Entry]], dict[int, set[int]], dict[int, int]]:
+    """Monthly customer buckets from charges, write-offs, hire wear."""
+    month_index = {month: index for index, (month, *_rest) in enumerate(segments)}
+    zero_keys = profit_keys(
+        "gross_revenue_cents credits_cents net_revenue_cents writeoff_cents "
+        "_hire_seconds charge_count rental_count"
+    )
+    buckets: dict[int, list[Entry]] = {
+        int(row["id"]): [
+            {
+                "month": month,
+                "complete": complete,
+                "_depreciation": Fraction(0),
+                **dict.fromkeys(zero_keys, 0),
+            }
+            for month, _low, _high, complete in segments
+        ]
+        for row in customers
+    }
+    rental_sets: dict[tuple[int, int], set[int]] = {}
+    customer_rentals: dict[int, set[int]] = {}
+
+    def on_charge(_index: int, charge: Any) -> None:
+        index = month_index[charge.month]
+        bucket = buckets[charge.customer_id][index]
+        profit_revenue(bucket, charge.amount_cents)
+        bucket["charge_count"] += 1
+        rental_sets.setdefault((charge.customer_id, index), set()).add(charge.rental_id)
+        customer_rentals.setdefault(charge.customer_id, set()).add(charge.rental_id)
+
+    def on_writeoff(_index: int, payment: Any) -> None:
+        buckets[payment.customer_id][month_index[payment.month]]["writeoff_cents"] += (
+            payment.amount_cents
+        )
+
+    profit_events(store, start_text, end_text, on_charge, on_writeoff, lambda order: None)
+    for (customer_id, index), seen in rental_sets.items():
+        buckets[customer_id][index]["rental_count"] = len(seen)
+    provisional: dict[int, int] = {}
+    life_seconds = life * 365 * 86400
+    for row in store.fetch_all(
+        "SELECT res.customer_id AS customer_id, rt.checked_out_at, rt.due_at, "
+        "rt.returned_at, COALESCE(SUM(a.replacement_cents), 0) AS replacement_cents "
+        "FROM rentals rt JOIN reservations res ON res.id = rt.reservation_id "
+        "LEFT JOIN reservation_lines line ON line.reservation_id = res.id "
+        "LEFT JOIN assets a ON a.id = line.asset_id "
+        "WHERE rt.checked_out_at < ? AND COALESCE(rt.returned_at, rt.due_at) > ? "
+        "GROUP BY rt.id, res.customer_id, rt.checked_out_at, rt.due_at, rt.returned_at",
+        (format_instant(segments[-1][2]), format_instant(segments[0][1])),
+    ):
+        customer_id = int(row["customer_id"])
+        hire_start = parse_instant(str(row["checked_out_at"]), field="checked_out_at")
+        hire_end = parse_instant(str(row["returned_at"] or row["due_at"]), field="returned_at")
+        if row["returned_at"] is None:
+            provisional[customer_id] = provisional.get(customer_id, 0) + 1
+        replacement = int(row["replacement_cents"])
+        for index, (_month, seg_start, seg_end, _complete) in enumerate(segments):
+            seconds = int((min(hire_end, seg_end) - max(hire_start, seg_start)).total_seconds())
+            if seconds <= 0:
+                continue
+            bucket = buckets[customer_id][index]
+            bucket["_hire_seconds"] = int(bucket["_hire_seconds"]) + seconds
+            bucket["_depreciation"] += Fraction(replacement * seconds, life_seconds)
+    return buckets, customer_rentals, provisional
+
+
+def profit_customer_entries(
+    customers: list[Entry],
+    buckets: dict[int, list[Entry]],
+    customer_rentals: dict[int, set[int]],
+    provisional: dict[int, int],
+    segments: list[tuple[str, Any, Any, bool]],
+    sum_keys: tuple[str, ...],
+) -> list[Entry]:
+    """Ranked customer profit entries with fleet share written in."""
+    fleet_profit = (
+        [
+            sum(
+                int(m["net_revenue_cents"])
+                - int(m["writeoff_cents"])
+                - rounded_cents(m["_depreciation"])
+                for m in months
+            )
+            for months in zip(*buckets.values(), strict=True)
+        ]
+        if buckets
+        else ([0] * len(segments))
+    )
+    entries: list[Entry] = []
+    for customer in customers:
+        customer_id = int(customer["id"])
+        months = buckets[customer_id]
+        cumulative, previous = 0, None
+        for index, month in enumerate(months):
+            depreciation = rounded_cents(month.pop("_depreciation"))
+            hire_seconds = int(month.pop("_hire_seconds"))
+            month["depreciation_cents"] = depreciation
+            month["hire_days"] = rounded(Fraction(hire_seconds, 86400))
+            month["direct_costs_cents"] = int(month["writeoff_cents"]) + depreciation
+            month["profit_cents"] = int(month["net_revenue_cents"]) - month["direct_costs_cents"]
+            profit = int(month["profit_cents"])
+            cumulative += profit
+            month["margin_percent"] = percent(profit, int(month["net_revenue_cents"]))
+            month["cumulative_profit_cents"] = cumulative
+            month["change_cents"] = None if previous is None else profit - previous
+            month["change_percent"] = (
+                None if previous is None else change_percent(profit - previous, previous)
+            )
+            month["share_of_fleet_profit_percent"] = percent(profit, fleet_profit[index])
+            previous = profit
+        entry: Entry = dict(customer_entry_head(customer))
+        entry.update(
+            months=months,
+            rental_count=len(customer_rentals.get(customer_id, set())),
+            provisional_rental_count=provisional.get(customer_id, 0),
+        )
+        entry.update(month_sums(months, sum_keys))
+        entry["hire_days"] = rounded(
+            sum((Fraction(str(m["hire_days"])) for m in months), Fraction(0))
+        )
+        entry.update(
+            margin_percent=percent(int(entry["profit_cents"]), int(entry["net_revenue_cents"])),
+            writeoff_rate_percent=percent(
+                int(entry["writeoff_cents"]), int(entry["gross_revenue_cents"])
+            ),
+        )
+        entry.update(
+            profit_trend(
+                months,
+                value_key="profit_cents",
+                stem="profit",
+                sign_counts=True,
+                active=lambda m: bool(
+                    m["charge_count"] or m["writeoff_cents"] or m["depreciation_cents"]
+                ),
+            )
+        )
+        entry["reasons"] = profit_flags(
+            (
+                ("loss_making", entry["profit_cents"] < 0),
+                ("profit_declining", entry["direction"] == "declining"),
+            )
+        )
+        entry["reasons"] += profit_flags(
+            (
+                ("writeoff_present", bool(entry["writeoff_cents"])),
+                ("provisional_rentals", bool(entry["provisional_rental_count"])),
+            )
+        )
+        entry["reasons"] += profit_flags((("no_activity", not entry["active_month_count"]),))
+        entries.append(entry)
+    entries = profit_ranked(entries, "customer_code", "profit_cents", "net_revenue_cents")
+    total_profit = profit_total(entries, "profit_cents")
+    for entry in entries:
+        entry["share_of_fleet_profit_percent"] = percent(int(entry["profit_cents"]), total_profit)
+    return entries
+
+
+def profit_customer_totals(entries: list[Entry], sum_keys: tuple[str, ...]) -> Entry:
+    """Report totals for the customer profit trend."""
+    totals: Entry = dict(
+        customer_count=len(entries),
+        active_customer_count=sum(1 for e in entries if e["active_month_count"]),
+    )
+    totals.update(
+        profitable_customer_count=sum(1 for e in entries if e["profit_cents"] > 0),
+        loss_making_customer_count=sum(1 for e in entries if e["profit_cents"] < 0),
+    )
+    totals.update(
+        rental_count=profit_total(entries, "rental_count"),
+        provisional_rental_count=profit_total(entries, "provisional_rental_count"),
+    )
+    totals["direction_counts"] = direction_counts(
+        entries, ("improving", "stable", "declining", "insufficient_data")
+    )
+    totals.update(month_sums(entries, sum_keys))
+    totals["margin_percent"] = percent(
+        int(totals["profit_cents"]), int(totals["net_revenue_cents"])
+    )
+    return totals
+
+
+def profit_depot_band(net: int, operating: int) -> str:
+    """Operating-margin band: strong/healthy/thin/break-even/loss."""
+    if net <= 0:
+        return "no_revenue"
+    margin = Fraction(operating, net)
+    if margin > 0:
+        return threshold_band(
+            margin, ((Fraction(1, 4), "strong"), (Fraction(1, 10), "healthy")), "thin"
+        )
+    return "break_even" if margin == 0 else "loss_making"
+
+
+def profit_depot_allocations(
+    store: Store, start_text: str, end_text: str, bucket: Callable[[], Entry]
+) -> tuple[dict[tuple[str, str], Entry], dict[str, Entry]]:
+    """Depot and fleet monthly buckets for operating profit."""
+    monthly: dict[tuple[str, str], Entry] = {}
+    fleet: dict[str, Entry] = {}
+
+    def pair(code: str, month: str) -> tuple[Entry, Entry]:
+        return (
+            monthly.setdefault((code, month), bucket()),
+            fleet.setdefault(month, bucket()),
+        )
+
+    def add_charge(cell: Entry, kind: str, cents: int, cid: int, rid: int) -> None:
+        cell["gross_revenue_cents" if cents > 0 else "credits_cents"] += abs(cents)
+        cell["net_revenue_cents"] += cents
+        cell[f"{kind}_cents"] += cents
+        cell["charge_ids"].add(cid)
+        cell["rental_ids"].add(rid)
+
+    def on_charge(cid: int, charge: Any) -> None:
+        add_charge(
+            fleet.setdefault(charge.month, bucket()),
+            charge.kind,
+            charge.amount_cents,
+            cid,
+            charge.rental_id,
+        )
+        shares = (
+            [
+                (line.depot_code, part)
+                for part, line in split_parts(charge.amount_cents, charge.lines)
+            ]
+            if charge.lines
+            else [(UNATTRIBUTED, charge.amount_cents)]
+        )
+        for depot_code, cents in shares:
+            add_charge(
+                monthly.setdefault((depot_code, charge.month), bucket()),
+                charge.kind,
+                cents,
+                cid,
+                charge.rental_id,
+            )
+
+    def on_writeoff(_index: int, payment: Any) -> None:
+        for cell in pair(UNATTRIBUTED, payment.month):
+            cell["writeoff_cents"] += payment.amount_cents
+            cell["writeoff_count"] += 1
+
+    def on_order(order: Any) -> None:
+        if order.status not in ("done", "scheduled", "in_progress"):
+            return
+        done = order.status == "done"
+        cost_key = "maintenance_cents" if done else "committed_maintenance_cents"
+        count_key = "maintenance_order_count" if done else "committed_maintenance_order_count"
+        for cell in pair(order.depot_code, order.month):
+            cell[cost_key] += order.cost_cents
+            cell[count_key] += 1
+
+    profit_events(store, start_text, end_text, on_charge, on_writeoff, on_order)
+    for cell in [*monthly.values(), *fleet.values()]:
+        cell["gross_profit_cents"] = cell["net_revenue_cents"] - cell["maintenance_cents"]
+        cell["operating_profit_cents"] = cell["gross_profit_cents"] - cell["writeoff_cents"]
+    return monthly, fleet
+
+
+def profit_depot_blank_month(
+    segment: Mapping[str, Any], sum_keys: tuple[str, ...], count_keys: tuple[str, ...]
+) -> Entry:
+    """Zero-filled depot profit month."""
+    return dict(
+        month=segment["month"],
+        complete=segment["complete"],
+        **dict.fromkeys(sum_keys, 0),
+        **dict.fromkeys(count_keys, 0),
+        charge_count=0,
+        rental_count=0,
+    )
+
+
+def profit_depot_rates(entry: Entry) -> None:
+    """Margin and share percents for a depot profit row."""
+    net = int(entry["net_revenue_cents"])
+    entry["operating_margin_percent"] = percent(int(entry["operating_profit_cents"]), net)
+    entry["maintenance_share_percent"] = percent(int(entry["maintenance_cents"]), net)
+    entry["credit_rate_percent"] = percent(
+        int(entry["credits_cents"]), int(entry["gross_revenue_cents"])
+    )
+
+
+def profit_depot_reasons(entry: Mapping[str, Any]) -> list[str]:
+    """Reason flags for one depot profit entry."""
+    gross, net = int(entry["gross_revenue_cents"]), int(entry["net_revenue_cents"])
+    share_change = entry["share_change_points"]
+    coefficient = entry["coefficient_of_variation_percent"]
+    reasons = profit_flags(
+        (
+            ("declining", entry["direction"] == "declining"),
+            ("loss_making", int(entry["operating_profit_cents"]) < 0),
+            ("no_revenue", not entry["charge_count"]),
+        )
+    )
+    reasons += profit_flags(
+        (
+            ("credits_high", gross > 0 and int(entry["credits_cents"]) * 10 > gross),
+            ("maintenance_high", net > 0 and int(entry["maintenance_cents"]) * 2 > net),
+        )
+    )
+    reasons += profit_flags(
+        (
+            ("writeoffs_present", bool(entry["writeoff_count"])),
+            ("share_falling", share_change is not None and share_change < -5),
+        )
+    )
+    reasons += profit_flags(
+        (
+            ("volatile", coefficient is not None and coefficient > 50),
+            ("inactive_depot", not entry["active"] and entry["depot_code"] != UNATTRIBUTED),
+        )
+    )
+    return reasons
+
+
+class ProfitKitMonth(ChargeShareAccumulator):
+    """One kit's monthly profit accumulator."""
+
+    charge_kinds = CHARGE_KINDS
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.maintenance_cents = 0
+        self.maintenance_orders = 0
+        self.writeoff_cents = 0
+        self.writeoff_ids: set[int] = set()
+
+    @property
+    def active(self) -> bool:
+        return bool(self.charge_ids or self.maintenance_orders or self.writeoff_ids)
+
+
+profit_kit_walk = money_walk_fn("profit", percent)
+profit_kit_trend = money_trend_fn(
+    "profit",
+    "active",
+    streak_mode="longest",
+    volatility_mode="decimal",
+    momentum_percent=percent,
+    sign_counts="head",
+)
+
+
+def profit_kit_month_row(
+    segment: Mapping[str, Any], acc: ProfitKitMonth, depreciation: int
+) -> Entry:
+    """One kit profit month row from its accumulator."""
+    direct = acc.maintenance_cents + depreciation + acc.writeoff_cents
+    profit = acc.net_cents - direct
+    row: Entry = {}
+    profit_put(
+        row,
+        "month month_start month_end complete gross_cents credits_cents net_cents",
+        (
+            segment["month"],
+            segment["month_start"],
+            segment["month_end"],
+            segment["complete"],
+            acc.gross_cents,
+            acc.credits_cents,
+            acc.net_cents,
+        ),
+    )
+    profit_put(
+        row,
+        "whole_kit_net_cents partial_net_cents whole_kit_share_percent maintenance_cents",
+        (
+            acc.whole_kit_net_cents,
+            acc.net_cents - acc.whole_kit_net_cents,
+            percent(acc.whole_kit_net_cents, acc.net_cents),
+            acc.maintenance_cents,
+        ),
+    )
+    profit_put(
+        row,
+        "maintenance_orders depreciation_cents writeoff_cents direct_costs_cents",
+        (acc.maintenance_orders, depreciation, acc.writeoff_cents, direct),
+    )
+    profit_put(
+        row,
+        "profit_cents margin_percent charge_count rental_count whole_kit_rentals",
+        (
+            profit,
+            percent(profit, acc.net_cents),
+            len(acc.charge_ids),
+            len(acc.rental_ids),
+            len(acc.whole_rental_ids),
+        ),
+    )
+    profit_put(
+        row,
+        "partial_rentals writeoff_count active",
+        (len(acc.rental_ids - acc.whole_rental_ids), len(acc.writeoff_ids), acc.active),
+    )
+    for kind in CHARGE_KINDS:
+        row[f"{kind}_cents"] = acc.by_kind[kind]
+    return row
+
+
+def profit_kit_entry(
+    kit: Entry,
+    components: list[Entry],
+    monthly: dict[str, ProfitKitMonth],
+    segments: list[Entry],
+    window_seconds: int,
+    life_years: int,
+) -> Entry:
+    """One kit profit entry with months, band and flags."""
+    replacement = sum(int(component["replacement_cents"]) for component in components)
+    months = [
+        profit_kit_month_row(
+            segment,
+            monthly[str(segment["month"])],
+            rounded_cents(
+                Fraction(replacement * int(segment["seconds"]), life_years * 365 * 86400)
+            ),
+        )
+        for segment in segments
+    ]
+    profit_kit_walk(months)
+    reading = profit_kit_trend(months)
+    gross, credits = profit_total(months, "gross_cents"), profit_total(months, "credits_cents")
+    net, whole = gross - credits, profit_total(months, "whole_kit_net_cents")
+    maintenance = profit_total(months, "maintenance_cents")
+    depreciation, writeoff = (
+        profit_total(months, "depreciation_cents"),
+        profit_total(months, "writeoff_cents"),
+    )
+    direct = maintenance + depreciation + writeoff
+    profit = net - direct
+    rental_ids: set[int] = set()
+    whole_rental_ids: set[int] = set()
+    charge_ids: set[int] = set()
+    for acc in monthly.values():
+        rental_ids |= acc.rental_ids
+        whole_rental_ids |= acc.whole_rental_ids
+        charge_ids |= acc.charge_ids
+    count = len(components)
+    unrentable = any(c["status"] in ("retired", "lost") for c in components)
+    per_day = Fraction(86400, window_seconds)
+    entry: Entry = {}
+    profit_put(
+        entry,
+        "kit_code kit_name rank component_count empty has_unrentable_component",
+        (kit["code"], kit["name"], None, count, count == 0, unrentable),
+    )
+    profit_put(
+        entry,
+        "replacement_value_cents gross_revenue_cents credits_cents net_revenue_cents",
+        (replacement, gross, credits, net),
+    )
+    profit_put(
+        entry,
+        "whole_kit_net_cents partial_net_cents whole_kit_share_percent maintenance_cents",
+        (whole, net - whole, percent(whole, net), maintenance),
+    )
+    profit_put(
+        entry,
+        "maintenance_orders depreciation_cents writeoff_cents direct_costs_cents",
+        (profit_total(months, "maintenance_orders"), depreciation, writeoff, direct),
+    )
+    profit_put(
+        entry,
+        "profit_cents margin_percent return_on_replacement_percent",
+        (profit, percent(profit, net), percent(profit, replacement)),
+    )
+    profit_put(
+        entry,
+        "revenue_per_kit_day_cents profit_per_kit_day_cents charge_count rental_count",
+        (
+            None if not count else rounded(net * per_day),
+            None if not count else rounded(profit * per_day),
+            len(charge_ids),
+            len(rental_ids),
+        ),
+    )
+    profit_put(
+        entry,
+        "whole_kit_rentals partial_rentals band",
+        (
+            len(whole_rental_ids),
+            len(rental_ids - whole_rental_ids),
+            "empty"
+            if not count
+            else "profitable"
+            if profit > 0
+            else "break_even"
+            if profit == 0
+            else "loss_making",
+        ),
+    )
+    entry["flags"] = profit_flags(
+        (
+            ("empty", count == 0),
+            ("has_unrentable_component", unrentable),
+            ("declining", reading["direction"] == "declining"),
+        )
+    )
+    entry["flags"] += profit_flags(
+        (
+            ("loss_making", bool(count) and profit < 0),
+            ("no_revenue", bool(count) and net <= 0),
+            ("writeoff_present", bool(writeoff)),
+        )
+    )
+    entry["flags"] += profit_flags(
+        (
+            ("never_hired_whole", bool(count and rental_ids and not whole_rental_ids)),
+            ("mostly_partial", bool(count) and net - whole > whole and net > 0),
+        )
+    )
+    entry["flags"] += profit_flags(
+        (("silent_latest_month", bool(count and months and not months[-1]["active"])),)
+    )
+    entry.update(months=months, **reading)
+    for kind in CHARGE_KINDS:
+        entry[f"{kind}_cents"] = profit_total(months, f"{kind}_cents")
+    return entry
+
+
+def profit_kit_totals(entries: list[Entry], fleet_months: list[Entry]) -> Entry:
+    """Report totals for the kit profit trend."""
+    reading = profit_kit_trend(fleet_months)
+    result: Entry = {}
+    profit_put(
+        result,
+        "kit_count empty_kit_count component_slots",
+        (
+            len(entries),
+            sum(1 for e in entries if e["empty"]),
+            sum(int(e["component_count"]) for e in entries),
+        ),
+    )
+    result.update(
+        {
+            f"{band}_count": sum(1 for e in entries if e["band"] == band)
+            for band in ("profitable", "break_even", "loss_making")
+        }
+    )
+    result.update(
+        {
+            f"{d}_count": sum(1 for e in entries if e["direction"] == d)
+            for d in ("improving", "stable", "declining", "insufficient_data")
+        }
+    )
+    profit_put(
+        result,
+        "window_gross_cents window_credits_cents window_net_cents",
+        (
+            profit_total(fleet_months, "gross_cents"),
+            profit_total(fleet_months, "credits_cents"),
+            profit_total(fleet_months, "net_cents"),
+        ),
+    )
+    profit_put(
+        result,
+        "unattributed_net_cents fleet_slope_cents_per_month fleet_direction",
+        (
+            profit_total(fleet_months, "unattributed_net_cents"),
+            reading["slope_cents_per_month"],
+            reading["direction"],
+        ),
+    )
+    profit_put(
+        result,
+        "fleet_mean_monthly_profit_cents fleet_momentum_cents fleet_volatility_cents",
+        (
+            reading["mean_monthly_profit_cents"],
+            reading["momentum_cents"],
+            reading["volatility_cents"],
+        ),
+    )
+    profit_put(
+        result,
+        "fleet_peak_month fleet_trough_month",
+        (reading["peak_month"], reading["trough_month"]),
+    )
+    for field in (
+        "net_revenue",
+        "gross_revenue",
+        "credits",
+        "whole_kit_net",
+        "partial_net",
+        "maintenance",
+        "depreciation",
+        "writeoff",
+        "direct_costs",
+        "profit",
+    ):
+        key = {
+            "net_revenue": "kit_attributed_net_cents",
+            "gross_revenue": "kit_gross_cents",
+            "credits": "kit_credits_cents",
+        }.get(
+            field,
+            f"kit_{field}_cents"
+            if field in ("maintenance", "depreciation", "writeoff", "direct_costs", "profit")
+            else f"{field}_cents",
+        )
+        result[key] = profit_total(entries, f"{field}_cents")
+    attributed = result["kit_attributed_net_cents"]
+    result["whole_kit_share_percent"] = percent(result["whole_kit_net_cents"], attributed)
+    result["margin_percent"] = percent(result["kit_profit_cents"], attributed)
+    return result
+
+
+def profit_kit_components(
+    store: Store, kit_ids: set[int]
+) -> tuple[dict[int, list[Entry]], dict[int, list[int]], dict[int, set[int]]]:
+    """Kit components, kits per asset, and component sets."""
+    components_by_kit: dict[int, list[Entry]] = {kit_id: [] for kit_id in kit_ids}
+    kits_by_asset: dict[int, list[int]] = {}
+    for row in store.fetch_all(
+        "SELECT ki.kit_id AS kit_id, a.id AS asset_id, a.status AS status, "
+        "a.replacement_cents AS replacement_cents FROM kit_items ki "
+        "JOIN assets a ON a.id = ki.asset_id ORDER BY ki.kit_id, a.code"
+    ):
+        kit_id = int(row["kit_id"])
+        if kit_id in kit_ids:
+            components_by_kit[kit_id].append(dict(row))
+            kits_by_asset.setdefault(int(row["asset_id"]), []).append(kit_id)
+    component_sets = {
+        kit_id: {int(c["asset_id"]) for c in components}
+        for kit_id, components in components_by_kit.items()
+    }
+    return components_by_kit, kits_by_asset, component_sets
+
+
+def profit_kit_cohort(
+    store: Store,
+    start_text: str,
+    end_text: str,
+    month_names: list[str],
+    kit_ids: set[int],
+    kits_by_asset: dict[int, list[int]],
+    component_sets: dict[int, set[int]],
+) -> tuple[dict[int, dict[str, ProfitKitMonth]], dict[str, ProfitKitMonth], int, int, int]:
+    """Monthly kit accumulators from charges, write-offs, orders."""
+    monthly: dict[int, dict[str, ProfitKitMonth]] = {
+        kit_id: {name: ProfitKitMonth() for name in month_names} for kit_id in kit_ids
+    }
+    fleet = {name: ProfitKitMonth() for name in month_names}
+    window_writeoff = unlinked_writeoff = window_maintenance = 0
+
+    def on_charge(charge_id: int, charge: Any) -> None:
+        amount = charge.amount_cents
+        fleet[charge.month].add_share(
+            amount, amount, charge.kind, charge_id, charge.rental_id, False
+        )
+        if not charge.lines:
+            fleet[charge.month].unattributed_net_cents += amount
+            return
+        line_assets = {line.asset_id for line in charge.lines}
+        for cents, line in split_parts(amount, charge.lines):
+            for kit_id in kits_by_asset.get(line.asset_id, []):
+                whole = bool(component_sets[kit_id]) and component_sets[kit_id] <= line_assets
+                monthly[kit_id][charge.month].add_share(
+                    amount, cents, charge.kind, charge_id, charge.rental_id, whole
+                )
+
+    def on_writeoff(payment_id: int, payment: Any) -> None:
+        nonlocal window_writeoff, unlinked_writeoff
+        amount = payment.amount_cents
+        window_writeoff += amount
+        fleet[payment.month].writeoff_cents += amount
+        fleet[payment.month].writeoff_ids.add(payment_id)
+        if not payment.lines:
+            unlinked_writeoff += amount
+            return
+        for cents, line in split_parts(amount, payment.lines):
+            for kit_id in kits_by_asset.get(line.asset_id, []):
+                acc = monthly[kit_id][payment.month]
+                acc.writeoff_cents += cents
+                acc.writeoff_ids.add(payment_id)
+
+    def on_order(order: Any) -> None:
+        nonlocal window_maintenance
+        if order.status != "done":
+            return
+        window_maintenance += order.cost_cents
+        fleet[order.month].maintenance_cents += order.cost_cents
+        fleet[order.month].maintenance_orders += 1
+        for kit_id in kits_by_asset.get(order.asset_id, []):
+            acc = monthly[kit_id][order.month]
+            acc.maintenance_cents += order.cost_cents
+            acc.maintenance_orders += 1
+
+    profit_events(store, start_text, end_text, on_charge, on_writeoff, on_order)
+    return monthly, fleet, window_writeoff, unlinked_writeoff, window_maintenance
+
+
+def profit_kit_fleet_months(
+    entries: list[Entry],
+    segments: list[Entry],
+    fleet: dict[str, ProfitKitMonth],
+) -> list[Entry]:
+    """Fleet months for the kit profit trend, kit sums beside."""
+    fleet_months = [profit_kit_month_row(s, fleet[str(s["month"])], 0) for s in segments]
+    for index, (row, segment) in enumerate(zip(fleet_months, segments, strict=True)):
+        kit_months = [entry["months"][index] for entry in entries]
+        row["unattributed_net_cents"] = fleet[str(segment["month"])].unattributed_net_cents
+        sums = month_sums(
+            kit_months,
+            profit_keys(
+                "net_cents maintenance_cents depreciation_cents writeoff_cents profit_cents "
+                "whole_kit_net_cents"
+            ),
+        )
+        row["kit_attributed_net_cents"] = sums["net_cents"]
+        for field in ("maintenance", "depreciation", "writeoff", "profit"):
+            row[f"kit_{field}_cents"] = sums[f"{field}_cents"]
+        row["active_kits"] = sum(1 for month in kit_months if month["active"])
+        row["whole_kit_net_cents"] = sums["whole_kit_net_cents"]
+        row["partial_net_cents"] = row["kit_attributed_net_cents"] - row["whole_kit_net_cents"]
+        row["whole_kit_share_percent"] = percent(
+            row["whole_kit_net_cents"], row["kit_attributed_net_cents"]
+        )
+        row["profit_cents"] = row["kit_profit_cents"]
+        row["active"] = any(month["active"] for month in kit_months)
+    profit_kit_walk(fleet_months)
+    return fleet_months
+
+
+# Damage metric assemblers: the cohort, entry and totals builders
+# behind trend.metrics.damage, beside the booking and profit ones
+# above. The metric file keeps damage's fields, meanings and
+# wiring; the assembly of its five scopes lives here.
+
+DAMAGE_SEVERE_NET_CENTS = 50000
+DAMAGE_OPEN = {"open_damaged": 0, "open_net_cents": 0}
+DamageTarget = tuple[Any, int, int, int, bool, Callable[[Entry], None] | None]
+_DAMAGE_SUMS = (
+    "(SELECT COALESCE(SUM(amount_cents), 0) FROM charges WHERE charges.rental_id"
+    " = rentals.id AND charges.kind = 'damage' AND charges.amount_cents > 0) AS gross_cents,"
+    " (SELECT COALESCE(SUM(amount_cents), 0) FROM charges WHERE charges.rental_id"
+    " = rentals.id AND charges.kind = 'damage' AND charges.amount_cents < 0) AS credits_cents,"
+    " (SELECT COUNT(*) FROM charges WHERE charges.rental_id = rentals.id"
+    " AND charges.kind = 'damage') AS charges "
+)
+
+
+def damage_rate_trend_fn(
+    event: str, names: str, clean: bool = False
+) -> Callable[[list[Entry], list[str]], Entry]:
+    return rate_series_trend_fn(
+        numerator_keys=(event,),
+        denominator_key="returns",
+        names=names,
+        direction_fn=returns_direction,
+        extra=(lambda r, d: {"clean": r - d}) if clean else None,
+    )
+
+
+damage_trend_fn = damage_rate_trend_fn(
+    "damaged",
+    "returns damaged damage_rate_percent returned_months"
+    " months_with_damage longest_damage_streak longest_clean_streak",
+    True,
+)
+damage_kit_raw_trend = damage_rate_trend_fn(
+    "late",
+    "returns late late_rate_percent returned_months"
+    " months_with_late longest_late_streak longest_clean_streak",
+)
+damage_asset_blank = blank_month_fn(
+    ("max_net_cents returns damaged charges gross_cents credits_cents net_cents severe",),
+    set_keys=("customers",),
+)
+damage_category_blank = cohort_blank_fn(
+    ("set", "customers"),
+    (
+        "zero",
+        "max_net_cents returns lines damaged charges gross_cents credits_cents net_cents severe",
+    ),
+)
+damage_kit_blank = cohort_blank_fn(
+    ("set", "customers"),
+    ("zero", "max_net_cents"),
+    ("list", "gross_shares"),
+    ("zero", "returns whole whole_damaged damaged charges gross_cents credits_cents"),
+    ("zero", "net_cents severe claims claimed_cents"),
+)
+
+
+def damage_total(rows: Sequence[Mapping[str, Any]], key: str) -> int:
+    return sum(int(row[key]) for row in rows)
+
+
+def damage_sums(rows: Sequence[Mapping[str, Any]], spec: str) -> dict[str, int]:
+    return month_sums(rows, spec.split())
+
+
+def damage_parts(amount: int, lines: Sequence[Any]) -> list[int]:
+    return [part for part, _line in split_parts(amount, lines)] if lines else []
+
+
+def damage_pick(spec: str, values: Mapping[str, Any]) -> Entry:
+    """A report row in spec order: ``out:source`` pairs over values."""
+    return {pair.split(":")[0]: values[pair.split(":")[1]] for pair in spec.split()}
+
+
+def damage_prefixed(prefix: str, values: Mapping[str, Any]) -> Entry:
+    return {f"{prefix}_{key}": value for key, value in values.items()}
+
+
+def damage_keys(spec: str) -> tuple[str, ...]:
+    return tuple(spec.split())
+
+
+def damage_checks(
+    entry: Mapping[str, Any], direction: str | None, kit: bool = False
+) -> tuple[Any, ...]:
+    """The damage flags every scope shares, in report order."""
+    rate = entry["_exact_rate"]
+    head = (
+        ()
+        if direction is None
+        else (
+            (direction in ("strong_worsening", "worsening"), "rate_worsening"),
+            (direction in ("strong_improvement", "improving"), "rate_improving"),
+        )
+    )
+    fully = (int(entry["gross_cents"]) > 0 and int(entry["net_cents"]) <= 0, "fully_credited")
+    credits = (int(entry["credits_cents"]) < 0 and int(entry["net_cents"]) > 0, "credits_present")
+    if kit:
+        fully = (int(entry["gross_cents"]) > 0 and int(entry["net_cents"]) == 0, "fully_credited")
+        credits = (int(entry["credits_cents"]) < 0, "credits_present")
+    checks = (
+        *head,
+        (int(entry["damaged"]) == 0, "no_damage"),
+        (rate is not None and rate >= 25 and int(entry["returns"]) >= 4, "high_damage_rate"),
+        (int(entry["severe"]) > 0, "severe_damage"),
+    )
+    if kit:
+        return (
+            *checks,
+            credits,
+            fully,
+            (int(entry["damaged"]) > 0 and int(entry["claims"]) == 0, "no_claims"),
+            (int(entry["whole_returns"]) == 0, "never_whole"),
+        )
+    return (*checks, fully, credits)
+
+
+damage_asset_reasons = asset_rate_reasons_fn(
+    "no_returns",
+    lambda e: damage_checks(e, None),
+    tail=lambda e: (int(e["open_damaged"]) > 0, "open_damage"),
+)
+damage_category_reasons = rate_reasons_fn(
+    kit=False,
+    tail_key="open_damaged",
+    tail_label="open_damage",
+    checks=lambda e, d: damage_checks(e, d),
+)
+damage_kit_reasons = rate_reasons_fn(
+    kit=True,
+    tail_key="open_damaged",
+    tail_label="open_damage",
+    checks=lambda e, d: damage_checks(e, d, True),
+)
+
+
+def damage_load(store: Store, where: str, params: tuple[str, ...]) -> list[Entry]:
+    """Rentals matching ``where``, damage sums and lines in split order."""
+    rows = store.fetch_all(
+        "SELECT rentals.id AS rental_id, reservations.customer_id AS customer_id,"
+        " customers.code AS customer_code, rentals.returned_at AS returned_at,"
+        " lines.asset_id AS asset_id, assets.code AS asset_code, depots.code AS depot_code,"
+        " categories.code AS category_code, " + _DAMAGE_SUMS + "FROM rentals"
+        " JOIN reservations ON reservations.id = rentals.reservation_id"
+        " JOIN customers ON customers.id = reservations.customer_id"
+        " LEFT JOIN reservation_lines AS lines ON lines.reservation_id = rentals.reservation_id"
+        " LEFT JOIN assets ON assets.id = lines.asset_id"
+        " LEFT JOIN depots ON depots.id = assets.depot_id"
+        " LEFT JOIN categories ON categories.id = assets.category_id WHERE "
+        + where
+        + " ORDER BY rentals.id, depots.code, assets.code",
+        params,
+    )
+    rentals: dict[int, Entry] = {}
+    keys = "rental_id customer_id customer_code returned_at gross_cents credits_cents charges"
+    for row in rows:
+        rental = rentals.setdefault(
+            int(row["rental_id"]), {**{k: row[k] for k in keys.split()}, "lines": []}
+        )
+        if row["asset_id"] is not None:
+            rental["lines"].append(row)
+    return list(rentals.values())
+
+
+def damage_returned(store: Store, starts: datetime, ends: datetime) -> list[Entry]:
+    return damage_load(
+        store,
+        "rentals.status = 'returned' AND rentals.returned_at >= ? AND rentals.returned_at < ?",
+        (format_instant(starts), format_instant(ends)),
+    )
+
+
+def damage_still_out(store: Store, ends: datetime) -> list[Entry]:
+    return damage_load(
+        store, "rentals.status = 'out' AND rentals.checked_out_at < ?", (format_instant(ends),)
+    )
+
+
+def damage_claims(store: Store, starts: datetime, ends: datetime) -> list[Entry]:
+    return store.fetch_all(
+        "SELECT cl.rental_id, cl.asset_id, cl.claimed_cents, cl.assessed_cents, cl.status"
+        " FROM claims cl JOIN rentals r ON r.id = cl.rental_id WHERE r.status = 'returned'"
+        " AND r.returned_at >= ? AND r.returned_at < ?",
+        (format_instant(starts), format_instant(ends)),
+    )
+
+
+def damage_position(rental: Entry, month_index: Mapping[tuple[int, int], int]) -> int:
+    returned = parse_instant(str(rental["returned_at"]))
+    return month_index[(returned.year, returned.month)]
+
+
+def damage_kit_touched(
+    rental: Entry, components: dict[Any, Any], kits_of: dict[Any, Any]
+) -> dict[int, tuple[list[int], bool]]:
+    asset_ids = [int(line["asset_id"]) for line in rental["lines"]]
+    touched = {kit_id for asset_id in asset_ids for kit_id in kits_of.get(asset_id, [])}
+    result = {}
+    for kit_id in touched:
+        members = {int(m["asset_id"]) for m in components[kit_id]}
+        held = [i for i, asset_id in enumerate(asset_ids) if asset_id in members]
+        result[kit_id] = (held, bool(members) and members <= set(asset_ids))
+    return result
+
+
+def damage_targets(
+    rental: Entry,
+    mode: str,
+    depot: str | None,
+    category: str | None,
+    components: dict[Any, Any] | None,
+    kits_of: dict[Any, Any] | None,
+    side: Entry | None,
+    month_index: Mapping[tuple[int, int], int],
+) -> list[DamageTarget]:
+    """Whose bucket one returned rental lands in, per scope mode."""
+    lines = rental["lines"]
+    gross, credits, charges = (
+        int(rental["gross_cents"]),
+        int(rental["credits_cents"]),
+        int(rental["charges"]),
+    )
+    damaged = gross > 0
+    gross_parts, credit_parts = damage_parts(gross, lines), damage_parts(credits, lines)
+    if mode == "asset":
+        return [
+            (str(line["asset_code"]), gross_parts[i], credit_parts[i], charges, damaged, None)
+            for i, line in enumerate(lines)
+        ]
+    if mode == "depot":
+        if category is not None and (not lines or lines[0]["category_code"] != category):
+            return []
+
+        def extra(month: Entry) -> None:
+            for line in lines:
+                month["lines"] += 1
+                month["assets"].add(str(line["asset_code"]))
+
+        key = str(lines[0]["depot_code"]) if lines else "unattributed"
+        return [(key, gross, credits, charges, damaged, extra)]
+    if mode == "kit":
+        touched = damage_kit_touched(rental, components or {}, kits_of or {})
+        if not touched or side is None:
+            return []
+        position = damage_position(rental, month_index)
+        side["positions"][int(rental["rental_id"])] = position
+        side["distinct"][position] += 1
+        side["distinct_damaged"][position] += 1 if damaged else 0
+        result: list[DamageTarget] = []
+        for kit_id, (held, whole) in touched.items():
+            gross_share = sum(gross_parts[i] for i in held)
+            credit_share = sum(credit_parts[i] for i in held)
+
+            def kit_extra(month: Entry, whole: bool = whole, share: int = gross_share) -> None:
+                month["whole"] += 1 if whole else 0
+                if damaged:
+                    month["whole_damaged"] += 1 if whole else 0
+                    month["gross_shares"].append(share)
+
+            result.append((kit_id, gross_share, credit_share, charges, damaged, kit_extra))
+        return result
+    matched = [line for line in lines if depot is None or line["depot_code"] == depot]
+    if depot is not None and not matched:
+        return []
+    per_category: dict[str, list[int]] = {}
+    for line, gross_part, credit_part in zip(lines, gross_parts, credit_parts, strict=True):
+        if depot is not None and line["depot_code"] != depot:
+            continue
+        bucket = per_category.setdefault(str(line["category_code"]), [0, 0, 0])
+        bucket[0] += 1
+        bucket[1] += gross_part
+        bucket[2] += credit_part
+
+    def category_extra(count: int) -> Callable[[Entry], None]:
+        return lambda month: month.__setitem__("lines", int(month["lines"]) + count)
+
+    if lines:
+        result = [
+            (
+                "_fleet",
+                sum(v[1] for v in per_category.values()),
+                sum(v[2] for v in per_category.values()),
+                charges,
+                damaged,
+                category_extra(len(matched)),
+            )
+        ]
+    else:
+        result = [
+            ("_fleet", gross, credits, charges, damaged, category_extra(0)),
+            ("_unattributed", gross, credits, charges, damaged, category_extra(0)),
+        ]
+    return result + [
+        (code, v[1], v[2], charges, damaged, category_extra(v[0]))
+        for code, v in per_category.items()
+    ]
+
+
+def damage_collect(
+    rentals: list[Entry],
+    month_index: Mapping[tuple[int, int], int],
+    blank: Callable[[], Entry],
+    mode: str,
+    depot: str | None = None,
+    category: str | None = None,
+    components: dict[Any, Any] | None = None,
+    kits_of: dict[Any, Any] | None = None,
+    side: Entry | None = None,
+) -> dict[Any, list[Entry]]:
+    """Fold returned rentals into per-key month buckets, one scope mode."""
+    buckets: dict[Any, list[Entry]] = {}
+    for rental in rentals:
+        position = damage_position(rental, month_index)
+        targets = damage_targets(
+            rental, mode, depot, category, components, kits_of, side, month_index
+        )
+        for key, gross, credits, charges, damaged, extra in targets:
+            month = buckets.setdefault(key, [blank() for _ in month_index])[position]
+            if "customers" in month:
+                month["customers"].add(int(rental["customer_id"]))
+            for name, value in (
+                ("returns", 1),
+                ("damaged", 1 if damaged else 0),
+                ("charges", charges),
+                ("gross_cents", gross),
+                ("credits_cents", credits),
+                ("net_cents", gross + credits),
+                ("severe", 1 if gross + credits >= DAMAGE_SEVERE_NET_CENTS else 0),
+            ):
+                month[name] += value
+            month["max_net_cents"] = max(int(month["max_net_cents"]), gross + credits)
+            if extra is not None:
+                extra(month)
+    return buckets
+
+
+def damage_open_targets(
+    rental: Entry,
+    mode: str,
+    depot: str | None,
+    category: str | None,
+    components: dict[Any, Any] | None,
+    kits_of: dict[Any, Any] | None,
+) -> list[tuple[Any, int]]:
+    lines = rental["lines"]
+    net = int(rental["gross_cents"]) + int(rental["credits_cents"])
+    net_parts = damage_parts(net, lines)
+    if mode == "asset":
+        return [(str(line["asset_code"]), net_parts[i]) for i, line in enumerate(lines)]
+    if mode == "depot":
+        if category is not None and (not lines or lines[0]["category_code"] != category):
+            return []
+        return [(str(lines[0]["depot_code"]) if lines else "unattributed", net)]
+    if mode == "kit":
+        touched = damage_kit_touched(rental, components or {}, kits_of or {})
+        return [(kit_id, sum(net_parts[i] for i in held)) for kit_id, (held, _w) in touched.items()]
+    if depot is not None and not [line for line in lines if line["depot_code"] == depot]:
+        return []
+    result = [
+        (str(line["category_code"]), part)
+        for line, part in zip(lines, net_parts, strict=True)
+        if depot is None or line["depot_code"] == depot
+    ]
+    return [("_fleet", sum(amount for _k, amount in result) if lines else net), *result]
+
+
+def damage_open(
+    rentals: list[Entry],
+    mode: str,
+    depot: str | None = None,
+    category: str | None = None,
+    components: dict[Any, Any] | None = None,
+    kits_of: dict[Any, Any] | None = None,
+) -> tuple[dict[Any, dict[str, int]], int]:
+    """Open damage per key from still-out rentals, plus rentals counted."""
+    result: dict[Any, dict[str, int]] = {}
+    counted = 0
+    for rental in rentals:
+        if int(rental["gross_cents"]) <= 0:
+            continue
+        amounts: dict[Any, int] = {}
+        for key, amount in damage_open_targets(rental, mode, depot, category, components, kits_of):
+            amounts[key] = amounts.get(key, 0) + amount
+        if not amounts:
+            continue
+        counted += 1
+        for key, amount in amounts.items():
+            entry = result.setdefault(key, dict(DAMAGE_OPEN))
+            entry["open_damaged"] += 1
+            entry["open_net_cents"] += amount
+    return result, counted
+
+
+def damage_entry(
+    head: Entry,
+    months: list[Entry],
+    labels: Sequence[str],
+    fleet_damaged: int,
+    fleet_net: int,
+    open_damage: Mapping[str, int],
+    average: float | None,
+    mode: str,
+) -> Entry:
+    entry = dict(head)
+    entry.update(
+        damage_entry_fields(
+            months,
+            damage_trend_fn(months, list(labels)),
+            fleet_damaged,
+            fleet_net,
+            open_damage,
+            average,
+            lines_first=mode == "category",
+            with_assets=mode == "depot",
+        )
+    )
+    entry["months"] = damage_entry_months(
+        months, labels, lines_in_head=mode == "category", with_assets=mode == "depot"
+    )
+    return entry
+
+
+def damage_rank(entries: list[Entry], code_key: str) -> list[Entry]:
+    return rank_entries(entries, lambda e: (-int(e["damaged"]), -int(e["net_cents"]), e[code_key]))
+
+
+def damage_report(
+    starts: datetime,
+    ends: datetime,
+    head: Entry,
+    segments: Sequence[tuple[int, int, int]],
+    labels: Sequence[str],
+    exposure: Sequence[int],
+    month_fn: Callable[[int], Entry],
+    entries_key: str,
+    entries: list[Entry],
+    totals: Entry,
+    with_exposure: bool = True,
+) -> Entry:
+    months = [
+        {
+            **month_head(y, m, labels, exposure, pos, with_exposure=with_exposure),
+            **month_fn(pos),
+        }
+        for pos, (y, m, _s) in enumerate(segments)
+    ]
+    return {
+        "starts_at": format_instant(starts),
+        "ends_at": format_instant(ends),
+        **head,
+        "months": months,
+        entries_key: entries,
+        "totals": totals,
+    }
+
+
+damage_customer_raw = pooled_rate_trend_fn(
+    "returns late on_time late_rate_percent returned_months late_months longest_late_streak",
+    "no_returns no_late_returns",
+)
+DAMAGE_CUSTOMER_RENAMES = {
+    "late": "damaged",
+    "on_time": "undamaged",
+    "late_rate_percent": "damage_rate_percent",
+    "late_months": "damage_months",
+    "longest_late_streak": "longest_damage_streak",
+}
+DAMAGE_KIT_RENAMES = {
+    "late": "damaged",
+    "late_rate_percent": "damage_rate_percent",
+    "months_with_late": "months_with_damage",
+    "longest_late_streak": "longest_damage_streak",
+}
+damage_blank_series = blank_series_fn(
+    damage_keys("returns damaged gross credits claims claimed assessed recovery")
+)
+
+
+def damage_renamed(trend: Entry, renames: Mapping[str, str]) -> Entry:
+    return {renames.get(key, key): value for key, value in trend.items()}
+
+
+def damage_customer_trend_fn(
+    returns: list[int], damaged: list[int], fleet: list[int], labels: list[str]
+) -> Entry:
+    trend = damage_renamed(
+        damage_customer_raw(returns, damaged, fleet, labels), DAMAGE_CUSTOMER_RENAMES
+    )
+    if trend["direction"] == "no_late_returns":
+        trend["direction"] = "no_damage"
+    return trend
+
+
+def damage_kit_trend_fn(months: list[Entry], labels: list[str]) -> Entry:
+    shim = [{"returns": month["returns"], "late": month["damaged"]} for month in months]
+    return damage_renamed(damage_kit_raw_trend(shim, labels), DAMAGE_KIT_RENAMES)
+
+
+def damage_customer_reasons(entry: Mapping[str, Any]) -> list[str]:
+    direction = str(entry["direction"])
+    if direction == "no_returns":
+        return ["blocked_customer", "no_returns"] if entry["blocked"] else ["no_returns"]
+    rate = entry["damage_rate_percent"]
+    return flags(
+        [
+            (bool(entry["blocked"]), "blocked_customer"),
+            (direction in ("strong_worsening", "worsening"), "damage_rate_rising"),
+            (direction in ("strong_improving", "improving"), "damage_rate_falling"),
+            (rate is not None and rate >= 30, "high_damage_rate"),
+            (int(entry["damaged"]) >= 3, "repeat_damage"),
+            (int(entry["max_gross_cents"] or 0) >= 200_000, "severe_damage"),
+            (int(entry["damage_credits_cents"]) > 0, "credits_present"),
+            (int(entry["damaged"]) > 0 and int(entry["claims"]) == 0, "no_claims"),
+            *rate_reason_tail(entry, "returned_months"),
+        ]
+    )
+
+
+def damage_customer_entries(
+    customers: list[tuple[str, bool]],
+    by_customer: dict[str, dict[str, list[int]]],
+    gross_by: dict[str, list[int]],
+    settled_by: dict[str, int],
+    fleet_damaged: list[int],
+    labels: list[str],
+    count: int,
+) -> list[Entry]:
+    ranked: list[Entry] = []
+    for code, blocked in customers:
+        series = by_customer.get(code, damage_blank_series(count))
+        trend = damage_customer_trend_fn(
+            series["returns"], series["damaged"], fleet_damaged, labels
+        )
+        gross, credits = sum(series["gross"]), sum(series["credits"])
+        amounts = sorted(gross_by.get(code, []))
+        median: float | None = None
+        if amounts:
+            middle = len(amounts) // 2
+            median = (
+                float(amounts[middle])
+                if len(amounts) % 2
+                else float(Fraction(amounts[middle - 1] + amounts[middle], 2))
+            )
+        severity = {name: 0 for name, _low, _high in SEVERITY_BANDS}
+        for amount in amounts:
+            for name, low, high in SEVERITY_BANDS:
+                if amount >= low and (high is None or amount < high):
+                    severity[name] += 1
+                    break
+        values = {
+            **trend,
+            **{f"series_{k}": sum(v) for k, v in series.items()},
+            "code": code,
+            "blocked": blocked,
+            "months_touched": count,
+            "share": percent(int(trend["damaged"]), sum(fleet_damaged)),
+            "gross": gross,
+            "credits": credits,
+            "net": gross - credits,
+            "mean": (
+                rounded_places(Fraction(gross, int(trend["damaged"]))) if trend["damaged"] else None
+            ),
+            "median": median,
+            "max_gross": max(amounts) if amounts else None,
+            "severity": severity,
+            "settled": settled_by.get(code, 0),
+            "recovery_pct": percent(sum(series["recovery"]), sum(series["claimed"])),
+        }
+        entry = damage_pick(
+            "customer_code:code blocked:blocked months_touched:months_touched"
+            " share_percent:share damage_gross_cents:gross damage_credits_cents:credits"
+            " damage_net_cents:net mean_gross_cents:mean median_gross_cents:median"
+            " max_gross_cents:max_gross severity:severity claims:series_claims"
+            " claimed_cents:series_claimed assessed_cents:series_assessed"
+            " settled_claims:settled recovery_cents:series_recovery"
+            " recovery_percent:recovery_pct",
+            values,
+        )
+        entry.update(trend)
+        entry["months"] = [
+            damage_pick(
+                "label:label returns:returns damaged:damaged undamaged:undamaged"
+                " damage_rate_percent:rate share_percent:share damage_gross_cents:gross"
+                " damage_credits_cents:credits damage_net_cents:net claims:claims"
+                " claimed_cents:claimed",
+                {
+                    **{k: v[pos] for k, v in series.items()},
+                    "label": labels[pos],
+                    "undamaged": series["returns"][pos] - series["damaged"][pos],
+                    "rate": percent(series["damaged"][pos], series["returns"][pos]),
+                    "share": percent(series["damaged"][pos], fleet_damaged[pos]),
+                    "net": series["gross"][pos] - series["credits"][pos],
+                },
+            )
+            for pos in range(count)
+        ]
+        entry["reasons"] = damage_customer_reasons(entry)
+        ranked.append(entry)
+
+    def rank_key(entry: Entry) -> tuple[int, Fraction, int, str]:
+        rate = (
+            Fraction(int(entry["damaged"]), int(entry["returns"]))
+            if entry["returns"]
+            else Fraction(-1)
+        )
+        return (
+            -int(entry["damaged"]),
+            -rate,
+            -int(entry["damage_net_cents"]),
+            str(entry["customer_code"]),
+        )
+
+    return rank_entries(ranked, rank_key)
+
+
+def damage_depot_blank() -> Entry:
+    return depot_bucket(damage_asset_blank)
+
+
+def damage_depot_reasons(entry: Mapping[str, Any]) -> list[str]:
+    direction = str(entry["direction"])
+    flags = [] if entry["active"] else ["inactive_depot"]
+    rentable = int(entry["rentable_assets"]) == 0 and entry["depot_code"] != "unattributed"
+    if direction == "no_returns":
+        flags.append("no_returns")
+        if rentable:
+            flags.append("no_rentable_assets")
+    else:
+        checks = (*damage_checks(entry, direction), (rentable, "no_rentable_assets"))
+        flags += [name for applies, name in checks if applies]
+    if int(entry["open_damaged"]) > 0:
+        flags.append("open_damage")
+    return flags
+
+
+def damage_depot_entries(
+    shapes: list[Entry],
+    cohort: Mapping[str, list[Entry]],
+    open_damage: Mapping[str, Entry],
+    labels: list[str],
+    fleet_damaged: int,
+    fleet_net: int,
+) -> list[Entry]:
+    entries = []
+    for shape in shapes:
+        code = str(shape["depot_code"])
+        months = cohort.get(code, [damage_depot_blank() for _ in labels])
+        damaged, net = damage_total(months, "damaged"), damage_total(months, "net_cents")
+        entry = damage_entry(
+            {**shape, "months_touched": len(labels)},
+            months,
+            labels,
+            fleet_damaged,
+            fleet_net,
+            open_damage.get(code, DAMAGE_OPEN),
+            per_unit(net, damaged),
+            "depot",
+        )
+        entry["reasons"] = damage_depot_reasons(entry)
+        entries.append(entry)
+    return damage_rank(entries, "depot_code")
+
+
+def damage_depot_totals(ctx: Entry, rate_totals_tail_fn: Callable[..., Entry]) -> Entry:
+    entries, cohort, trend, worst = ctx["entries"], ctx["cohort"], ctx["fleet_trend"], ctx["worst"]
+    return {
+        **damage_pick(
+            "returns:returns damaged:damaged clean:clean damage_rate_percent:damage_rate_percent",
+            trend,
+        ),
+        **damage_sums(
+            entries,
+            "charges gross_cents credits_cents net_cents severe open_damaged open_net_cents",
+        ),
+        **rate_totals_tail_fn(
+            ctx,
+            with_key="depots_with_damage",
+            with_count=sum(
+                1 for e in entries if int(e["damaged"]) > 0 and e["depot_code"] != "unattributed"
+            ),
+            unattributed_key="unattributed_returns",
+            unattributed_value=damage_total(cohort["unattributed"], "returns")
+            if "unattributed" in cohort
+            else 0,
+            slope_name="fleet_slope_points_per_month",
+            highest_name="highest_rate_depot",
+            highest_value=str(worst["depot_code"]) if worst else None,
+        ),
+    }
+
+
+def damage_kit_entries(
+    kits: list[Mapping[str, Any]],
+    components: dict[int, list[Entry]],
+    tallies: Mapping[int, list[Entry]],
+    open_damage: Mapping[int, Mapping[str, Any]],
+    labels: list[str],
+    fleet_damaged: int,
+) -> list[Entry]:
+    entries = []
+    for kit in kits:
+        kit_id = int(kit["id"])
+        months = tallies[kit_id]
+        trend = damage_kit_trend_fn(months, labels)
+        damaged, whole = int(trend["damaged"]), damage_total(months, "whole")
+        amounts = [int(amount) for month in months for amount in month["gross_shares"]]
+        gross = damage_total(months, "gross_cents")
+        entry: Entry = {
+            **kit_entry_head(kit, components[kit_id]),
+            "months_touched": len(labels),
+        }
+        values = {
+            **trend,
+            **damage_sums(months, "charges credits_cents net_cents severe claims claimed_cents"),
+            **open_damage[kit_id],
+            "whole": whole,
+            "partial_returns": int(trend["returns"]) - whole,
+            "whole_damaged": damage_total(months, "whole_damaged"),
+            "partial_damaged": damaged - damage_total(months, "whole_damaged"),
+            "undamaged": int(trend["returns"]) - damaged,
+            "share": percent(damaged, fleet_damaged),
+            "gross": gross,
+            "mean": per_unit(gross, damaged),
+            "max_gross": max(amounts) if amounts else None,
+            "max_net": max(int(month["max_net_cents"]) for month in months),
+            "customers": len(set().union(*(month["customers"] for month in months))),
+        }
+        entry.update(
+            damage_pick(
+                "whole_returns:whole partial_returns:partial_returns"
+                " whole_damaged:whole_damaged partial_damaged:partial_damaged"
+                " undamaged:undamaged share_of_damaged_percent:share gross_cents:gross"
+                " mean_gross_cents:mean max_gross_cents:max_gross max_net_cents:max_net"
+                " charges:charges credits_cents:credits_cents net_cents:net_cents severe:severe"
+                " claims:claims claimed_cents:claimed_cents customers:customers"
+                " open_damaged:open_damaged open_net_cents:open_net_cents",
+                values,
+            )
+        )
+        entry.update(trend)
+        entry["months"] = [
+            {
+                "label": labels[pos],
+                **month_ints(
+                    months[pos],
+                    "returns whole damaged whole_damaged charges gross_cents"
+                    " credits_cents net_cents severe claims claimed_cents",
+                ),
+                "partial": int(months[pos]["returns"]) - int(months[pos]["whole"]),
+                "damage_rate_percent": percent(
+                    int(months[pos]["damaged"]), int(months[pos]["returns"])
+                ),
+                "customers": len(months[pos]["customers"]),
+            }
+            for pos in range(len(labels))
+        ]
+        entry["reasons"] = damage_kit_reasons(entry)
+        entries.append(entry)
+    return damage_rank(entries, "kit_code")
+
+
+def damage_category_entries(
+    register: list[Entry],
+    buckets: Mapping[str, list[Entry]],
+    segments: Sequence[tuple[int, int, int]],
+    labels: list[str],
+    attributed_damaged: int,
+    attributed_net: int,
+    open_map: Mapping[str, Mapping[str, int]],
+) -> list[Entry]:
+    """Ranked category damage entries from the register."""
+    entries = []
+    for row in register:
+        code = str(row["code"])
+        months = buckets.get(code, [damage_category_blank() for _ in segments])
+        damaged, net = damage_total(months, "damaged"), damage_total(months, "net_cents")
+        head = {
+            "category_code": code,
+            "assets": int(row["assets"]),
+            "rentable_assets": int(row["rentable"] or 0),
+            "months_touched": len(segments),
+        }
+        average = rounded_places(Fraction(net, damaged)) if damaged else None
+        entry = damage_entry(
+            head,
+            months,
+            labels,
+            attributed_damaged,
+            attributed_net,
+            open_map.get(code, DAMAGE_OPEN),
+            average,
+            "category",
+        )
+        entry["reasons"] = damage_category_reasons(entry)
+        entries.append(entry)
+    return damage_rank(entries, "category_code")
+
+
+def damage_category_totals(
+    entries: list[Entry],
+    fleet: list[Entry],
+    unattributed: list[Entry],
+    fleet_open: Mapping[str, int],
+    trend: Entry,
+    attributed_damaged: int,
+    attributed_net: int,
+    segments: Sequence[tuple[int, int, int]],
+    direction_counts: Entry,
+    fastest: Entry | None,
+    worst: Entry | None,
+) -> Entry:
+    """Report totals for the category damage trend."""
+    values = {
+        **trend,
+        **damage_prefixed(
+            "entry",
+            damage_sums(
+                entries,
+                "returns charges gross_cents credits_cents severe open_damaged open_net_cents",
+            ),
+        ),
+        **damage_prefixed(
+            "fleet", damage_sums(fleet, "lines charges gross_cents credits_cents net_cents severe")
+        ),
+        **damage_prefixed("unatt", damage_sums(unattributed, "returns damaged net_cents")),
+        **damage_prefixed("open", fleet_open),
+        "attributed_damaged": attributed_damaged,
+        "attributed_net": attributed_net,
+        "months_touched": len(segments),
+        "complete": sum(complete_flags(segments)),
+        "categories": len(entries),
+        "with_damage": sum(1 for e in entries if int(e["damaged"]) > 0),
+        "direction_counts": direction_counts,
+        "fastest": str(fastest["category_code"]) if fastest else None,
+        "worst": str(worst["category_code"]) if worst else None,
+    }
+    return damage_pick(
+        "returns:returns attributed_returns:entry_returns unattributed_returns:unatt_returns"
+        " unattributed_damaged:unatt_damaged unattributed_net_cents:unatt_net_cents"
+        " lines:fleet_lines damaged:damaged attributed_damaged:attributed_damaged clean:clean"
+        " damage_rate_percent:damage_rate_percent charges:fleet_charges"
+        " attributed_charges:entry_charges gross_cents:fleet_gross_cents"
+        " gross_share_cents:entry_gross_cents credits_cents:fleet_credits_cents"
+        " credits_share_cents:entry_credits_cents net_cents:fleet_net_cents"
+        " net_share_cents:attributed_net severe:fleet_severe attributed_severe:entry_severe"
+        " open_damaged:open_open_damaged attributed_open_damaged:entry_open_damaged"
+        " open_net_cents:open_open_net_cents open_net_share_cents:entry_open_net_cents"
+        " months_touched:months_touched complete_months:complete categories:categories"
+        " categories_with_damage:with_damage fleet_direction:direction"
+        " fleet_slope_points_per_month:slope_points_per_month"
+        " direction_counts:direction_counts fastest_worsening_category:fastest"
+        " highest_rate_category:worst",
+        values,
+    )
+
+
+def damage_customer_cohort(
+    store: Store,
+    starts: datetime,
+    ends: datetime,
+    month_index: Mapping[tuple[int, int], int],
+    count: int,
+    depot: str | None,
+    category: str | None,
+) -> tuple[dict[str, dict[str, list[int]]], dict[str, list[int]], dict[str, int], int]:
+    """Per-customer monthly series from returned rentals and claims."""
+    claims: dict[int, Entry] = {}
+    for row in damage_claims(store, starts, ends):
+        claim = claims.setdefault(
+            int(row["rental_id"]),
+            {"claims": 0, "claimed": 0, "assessed": 0, "settled": 0, "recovery": 0},
+        )
+        claim["claims"] += 1
+        claim["claimed"] += int(row["claimed_cents"])
+        claim["assessed"] += int(row["assessed_cents"] or 0)
+        if row["status"] == "settled":
+            claim["settled"] += 1
+            claim["recovery"] += int(row["assessed_cents"] or 0)
+    by_customer: dict[str, dict[str, list[int]]] = {}
+    gross_by: dict[str, list[int]] = {}
+    settled_by: dict[str, int] = {}
+    unattributed = 0
+    for rental in damage_returned(store, starts, ends):
+        first = rental["lines"][0] if rental["lines"] else None
+        if depot is not None and (first is None or first["depot_code"] != depot):
+            continue
+        if category is not None and (first is None or first["category_code"] != category):
+            continue
+        unattributed += 1 if first is None else 0
+        pos, code = damage_position(rental, month_index), str(rental["customer_code"])
+        series = by_customer.setdefault(code, damage_blank_series(count))
+        claim, gross = claims.get(int(rental["rental_id"]), {}), int(rental["gross_cents"])
+        series["returns"][pos] += 1
+        series["gross"][pos] += gross
+        series["credits"][pos] += -int(rental["credits_cents"])
+        for key in ("claims", "claimed", "assessed", "recovery"):
+            series[key][pos] += int(claim.get(key, 0))
+        settled_by[code] = settled_by.get(code, 0) + int(claim.get("settled", 0))
+        if gross > 0:
+            series["damaged"][pos] += 1
+            gross_by.setdefault(code, []).append(gross)
+    return by_customer, gross_by, settled_by, unattributed
+
+
+def damage_customer_totals(
+    ranked: list[Entry],
+    customers: list[tuple[str, bool]],
+    fleet: dict[str, list[int]],
+    settled_by: Mapping[str, int],
+    unattributed: int,
+    segments: Sequence[tuple[int, int, int]],
+    trend: Entry,
+    direction_counts: Entry,
+    worsening: Entry | None,
+    improving: Entry | None,
+) -> Entry:
+    """Report totals for the customer damage trend."""
+    top = ranked[0] if ranked and int(ranked[0]["damaged"]) > 0 else None
+    concentration = None
+    if sum(fleet["damaged"]) > 0:
+        squares = (Fraction(int(e["damaged"]) * 100, sum(fleet["damaged"])) ** 2 for e in ranked)
+        concentration = rounded_places(sum(squares, Fraction(0)))
+    values = {
+        **{f"fleet_{k}": sum(v) for k, v in fleet.items()},
+        "undamaged": sum(fleet["returns"]) - sum(fleet["damaged"]),
+        "rate": percent(sum(fleet["damaged"]), sum(fleet["returns"])),
+        "net": sum(fleet["gross"]) - sum(fleet["credits"]),
+        "settled": sum(settled_by.values()),
+        "unattributed": unattributed,
+        "months_touched": len(segments),
+        "complete": sum(complete_flags(segments)),
+        "customers": len(customers),
+        "with_returns": sum(1 for e in ranked if int(e["returns"]) > 0),
+        "with_damage": sum(1 for e in ranked if int(e["damaged"]) > 0),
+        "blocked_damage": sum(1 for e in ranked if e["blocked"] and int(e["damaged"]) > 0),
+        "repeat": sum(1 for e in ranked if int(e["damaged"]) >= 3),
+        "direction": trend["direction"],
+        "slope": trend["slope_points_per_month"],
+        "direction_counts": direction_counts,
+        "worsening": str(worsening["customer_code"]) if worsening else None,
+        "improving": str(improving["customer_code"]) if improving else None,
+        "top": str(top["customer_code"]) if top else None,
+        "top_share": top["share_percent"] if top else None,
+        "hhi": concentration,
+    }
+    return damage_pick(
+        "returns:fleet_returns damaged:fleet_damaged undamaged:undamaged"
+        " damage_rate_percent:rate damage_gross_cents:fleet_gross"
+        " damage_credits_cents:fleet_credits damage_net_cents:net claims:fleet_claims"
+        " claimed_cents:fleet_claimed assessed_cents:fleet_assessed settled_claims:settled"
+        " recovery_cents:fleet_recovery unattributed_returns:unattributed"
+        " months_touched:months_touched complete_months:complete customers:customers"
+        " customers_with_returns:with_returns customers_with_damage:with_damage"
+        " blocked_customers_with_damage:blocked_damage repeat_damage_customers:repeat"
+        " fleet_direction:direction fleet_slope_points_per_month:slope"
+        " direction_counts:direction_counts fastest_worsening_customer:worsening"
+        " most_improving_customer:improving top_damage_customer:top"
+        " top_damage_share_percent:top_share damage_concentration_hhi:hhi",
+        values,
+    )
+
+
+def damage_kit_cohort(
+    store: Store,
+    starts: datetime,
+    ends: datetime,
+    segments: Sequence[tuple[int, int, int]],
+    month_index: Mapping[tuple[int, int], int],
+    components: dict[int, list[Entry]],
+    kits_of: dict[int, list[int]],
+) -> tuple[dict[int, list[Entry]], Entry, dict[int, dict[str, Any]], int, list[Entry]]:
+    """Kit tallies, side counts, open damage and fleet months."""
+    side: dict[str, Any] = {
+        "positions": {},
+        "distinct": [0] * len(segments),
+        "distinct_damaged": [0] * len(segments),
+    }
+    tallies: dict[int, list[Entry]] = damage_collect(
+        damage_returned(store, starts, ends),
+        month_index,
+        damage_kit_blank,
+        "kit",
+        components=components,
+        kits_of=kits_of,
+        side=side,
+    )
+    for kit_id in components:
+        tallies.setdefault(kit_id, [damage_kit_blank() for _ in segments])
+    for row in damage_claims(store, starts, ends):
+        if int(row["rental_id"]) not in side["positions"]:
+            continue
+        for kit_id in kits_of.get(int(row["asset_id"]), []):
+            month = tallies[kit_id][int(side["positions"][int(row["rental_id"])])]
+            month["claims"] += 1
+            month["claimed_cents"] += int(row["claimed_cents"])
+    open_map, distinct_open = damage_open(
+        damage_still_out(store, ends), "kit", components=components, kits_of=kits_of
+    )
+    open_damage = {kit_id: open_map.get(kit_id, dict(DAMAGE_OPEN)) for kit_id in components}
+    fleet = cohort_fleet_months(
+        damage_kit_blank,
+        tallies.values(),
+        [{"year": y, "month": m, "seconds": s} for y, m, s in segments],
+        union_keys=("customers",),
+        max_keys=("max_net_cents",),
+    )
+    return tallies, side, open_damage, distinct_open, fleet
+
+
+def damage_kit_totals(
+    entries: list[Entry],
+    trend: Entry,
+    side: Entry,
+    distinct_open: int,
+    segments: Sequence[tuple[int, int, int]],
+    direction_counts: Entry,
+    fastest: Entry | None,
+    worst: Entry | None,
+) -> Entry:
+    """Report totals for the kit damage trend."""
+    values = {
+        **trend,
+        **damage_prefixed(
+            "entry",
+            damage_sums(
+                entries,
+                "charges gross_cents credits_cents net_cents severe claims claimed_cents"
+                " open_damaged open_net_cents",
+            ),
+        ),
+        "distinct_returns": sum(side["distinct"]),
+        "distinct_damaged": sum(side["distinct_damaged"]),
+        "undamaged": int(trend["returns"]) - int(trend["damaged"]),
+        "distinct_open": distinct_open,
+        "months_touched": len(segments),
+        "complete": sum(complete_flags(segments)),
+        "kits": len(entries),
+        "with_damage": sum(1 for e in entries if int(e["damaged"]) > 0),
+        "empty": sum(1 for e in entries if e["empty"]),
+        "direction_counts": direction_counts,
+        "fastest": str(fastest["kit_code"]) if fastest else None,
+        "worst": str(worst["kit_code"]) if worst else None,
+    }
+    return damage_pick(
+        "returns:returns distinct_returns:distinct_returns damaged:damaged"
+        " distinct_damaged:distinct_damaged undamaged:undamaged"
+        " damage_rate_percent:damage_rate_percent charges:entry_charges"
+        " gross_cents:entry_gross_cents credits_cents:entry_credits_cents"
+        " net_cents:entry_net_cents severe:entry_severe claims:entry_claims"
+        " claimed_cents:entry_claimed_cents open_damaged:entry_open_damaged"
+        " open_net_cents:entry_open_net_cents distinct_open_damaged:distinct_open"
+        " months_touched:months_touched complete_months:complete kits:kits"
+        " kits_with_damage:with_damage empty_kits:empty fleet_direction:direction"
+        " fleet_slope_points_per_month:slope_points_per_month"
+        " direction_counts:direction_counts fastest_worsening_kit:fastest"
+        " highest_rate_kit:worst",
+        values,
+    )
+
+
+# Utilization metric assemblers: the window, series, week and kit
+# builders behind trend.metrics.utilization, beside the booking,
+# profit and damage ones above. The metric file keeps
+# utilization's fields, meanings and wiring.
+
+UTILIZATION_SECONDS_PER_WEEK = 604800
+utilization_moment = moment_fn("explicit")
+
+
+def utilization_sums(rows: list[Entry]) -> dict[str, int]:
+    return {
+        f"{k}_seconds": sum(row[f"{k}_seconds"] for row in rows) for k in UTILIZATION_SPLIT_KEYS
+    }
+
+
+def utilization_total(rows: Any, key: str) -> int:
+    return sum(int(row[key]) for row in rows)
+
+
+def utilization_monthly_window(starts_at: Any, ends_at: Any, limit: int | None) -> Any:
+    start, end = (
+        utilization_moment(starts_at, field="starts_at"),
+        utilization_moment(ends_at, field="ends_at"),
+    )
+    if end <= start or end - start > timedelta(days=MAX_WINDOW_DAYS):
+        raise ValidationError("window must be positive and within ten years", code="bad_window")
+    return start, end, checked_limit(limit)
+
+
+def utilization_weekly_window(anchor: datetime, count: int, message: str) -> Any:
+    try:
+        end = (anchor - timedelta(days=anchor.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        start = end - count * WEEK
+    except OverflowError as exc:
+        raise ValidationError(message, code="bad_time") from exc
+    return start, end, [start + i * WEEK for i in range(count)]
+
+
+def utilization_series(p: list[Fraction], single: bool = False) -> Any:
+    if not p:
+        return None, None, None, None, None, None, None
+    exact = p[-1] - p[0] if len(p) > 1 or single else None
+    slope = slope_values(p) if len(p) > 1 or single else None
+    peak = max(range(len(p)), key=lambda i: p[i])
+    trough = min(range(len(p)), key=lambda i: p[i])
+    direction = None if exact is None else "up" if exact > 0 else "down" if exact < 0 else "flat"
+    return (
+        shown_percent(p[0]),
+        shown_percent(p[-1]),
+        shown_percent(exact),
+        shown_percent(slope),
+        direction,
+        peak,
+        trough,
+    )
+
+
+def utilization_ranked(entries: Any, x: dict[str, Fraction | None], k: str) -> Any:
+    def key(e: Any) -> Any:
+        return x[e[k]] is None, -(x[e[k]] or Fraction(0)), -e["booked_seconds"], e[k]
+
+    return rank_entries(entries, key)
+
+
+def utilization_week(
+    ws: datetime, booked: int, cap: int, prev: Any, pcts: Any, kit: bool = False
+) -> Any:
+    p = utilization_percent(booked, cap)
+    if p is not None:
+        pcts.append(p)
+    d = p - prev if p is not None and prev is not None else None
+    keys = tuple(f"{'component_' if kit else ''}{k}_seconds" for k in ("booked", "capacity"))
+    w: Entry = {
+        "week_start": format_instant(ws),
+        "week_end": format_instant(ws + WEEK),
+        keys[0]: booked,
+        keys[1]: cap,
+    }
+    w.update(utilization_percent=shown_percent(p), delta_percentage_points=shown_percent(d))
+    w.update(direction=None if d is None else "up" if d > 0 else "down" if d < 0 else "flat")
+    return w, p
+
+
+def utilization_booked_lines(store: Store, start: datetime, end: datetime, ids: set[int]) -> Any:
+    raw: dict[int, list[tuple[datetime, datetime]]] = {}
+    lines: list[tuple[int, int, datetime, datetime]] = []
+    query = (
+        "SELECT rl.reservation_id, rl.asset_id, MAX(r.starts_at, ?) AS clipped_start, "
+        "MIN(r.ends_at, ?) AS clipped_end FROM reservation_lines rl "
+        "JOIN reservations r ON r.id = rl.reservation_id "
+        "WHERE r.status IN ('confirmed', 'fulfilled') AND r.starts_at < ? AND r.ends_at > ? "
+        "ORDER BY rl.asset_id, clipped_start, clipped_end"
+    )
+    bounds = (format_instant(start), format_instant(end))
+    for row in store.fetch_all(query, (bounds[0], bounds[1], bounds[1], bounds[0])):
+        asset_id = int(row["asset_id"])
+        if asset_id in ids:
+            clipped = (
+                parse_instant(str(row["clipped_start"])),
+                parse_instant(str(row["clipped_end"])),
+            )
+            raw.setdefault(asset_id, []).append(clipped)
+            lines.append((int(row["reservation_id"]), asset_id, *clipped))
+    return raw, lines
+
+
+def utilization_totals(
+    head: Entry, n: int, sums: Any, es: Any, best: Any, worst: Any, scope: str
+) -> Entry:
+    totals: Entry = {**head, "month_count": n, **sums}
+    u = totals.update
+    u(
+        utilization_percent=shown_percent(
+            utilization_percent(sums["booked_seconds"], sums["exposure_seconds"])
+        )
+    )
+    u(band_counts={name: sum(e["band"] == name for e in es) for name in UTILIZATION_BANDS})
+    u(
+        direction_counts={
+            name: sum(e["direction"] == name for e in es) for name in UTILIZATION_DIRECTIONS
+        }
+    )
+    u(**{f"best_{scope}": best, f"worst_{scope}": worst})
+    return totals
+
+
+def utilization_kit_row(
+    kit: Entry, components: Any, booked: Any, raw_lines: Any, starts: Any
+) -> Entry:
+    count = len(components)
+    comp_ids = {int(c["asset_id"]) for c in components}
+    week_rows: list[Entry] = []
+    pcts: list[Fraction] = []
+    whole_pcts: list[Fraction] = []
+    prev = None
+    for ws in starts:
+        we = ws + WEEK
+        stretches = [
+            clipped_intervals(booked.get(int(c["asset_id"]), []), ws, we) for c in components
+        ]
+        comp_booked = sum(interval_seconds(s) for s in stretches)
+        cap = count * UTILIZATION_SECONDS_PER_WEEK
+        if count:
+            whole_stretches = stretches[0]
+            for s in stretches[1:]:
+                whole_stretches = intersect(whole_stretches, s)
+            whole_seconds = interval_seconds(whole_stretches)
+            any_seconds = interval_seconds(merged_intervals([x for s in stretches for x in s]))
+        else:
+            whole_seconds = any_seconds = 0
+        whole_percent = (
+            utilization_percent(whole_seconds, UTILIZATION_SECONDS_PER_WEEK) if count else None
+        )
+        if whole_percent is not None:
+            whole_pcts.append(whole_percent)
+        reservations: dict[int, set[int]] = {}
+        lines = 0
+        for reservation_id, asset_id, line_start, line_end in raw_lines:
+            if asset_id in comp_ids and line_start < we and line_end > ws:
+                lines += 1
+                reservations.setdefault(reservation_id, set()).add(asset_id)
+        w, prev = utilization_week(ws, comp_booked, cap, prev, pcts, kit=True)
+        u = w.update
+        u(whole_kit_seconds=whole_seconds, whole_kit_percent=shown_percent(whole_percent))
+        u(any_component_seconds=any_seconds, partial_seconds=any_seconds - whole_seconds)
+        u(
+            idle_seconds=UTILIZATION_SECONDS_PER_WEEK - any_seconds,
+            active_components=sum(bool(s) for s in stretches),
+        )
+        u(reservation_lines=lines)
+        u(whole_kit_reservations=sum(p == comp_ids for p in reservations.values()))
+        u(partial_reservations=sum(p != comp_ids for p in reservations.values()) if comp_ids else 0)
+        week_rows.append(w)
+    total_booked = utilization_total(week_rows, "component_booked_seconds")
+    total_cap = utilization_total(week_rows, "component_capacity_seconds")
+    total_whole = utilization_total(week_rows, "whole_kit_seconds")
+    total_partial = utilization_total(week_rows, "partial_seconds")
+    total_any = utilization_total(week_rows, "any_component_seconds")
+    slope = slope_values(pcts) if len(pcts) >= 2 else None
+    band = "insufficient_data" if slope is None else "stable"
+    if slope is not None and abs(slope) >= 1:
+        band = "improving" if slope > 0 else "declining"
+    first, last, change, _s, direction, peak, trough = utilization_series(pcts)
+    _, _, whole_change, whole_slope, _, _, _ = utilization_series(whole_pcts)
+    idle_weeks = [row["any_component_seconds"] == 0 for row in week_rows]
+    longest_idle = activity_streaks(0 if idle else 1 for idle in idle_weeks)[1]
+    current_idle = sum(1 for _ in takewhile(lambda idle: idle, reversed(idle_weeks)))
+    has_unrentable = any(c["status"] in ("retired", "lost") for c in components)
+    reasons = flags(
+        [
+            (count == 0, "empty"),
+            (band == "declining", "declining"),
+            (bool(count and week_rows[-1]["any_component_seconds"] == 0), "idle_latest_week"),
+            (bool(count and total_whole == 0 and total_any > 0), "never_whole"),
+            (total_partial > total_whole and total_any > 0, "mostly_partial"),
+            (has_unrentable, "unrentable_component"),
+        ]
+    )
+    e: Entry = {"kit_code": kit["code"], "kit_name": kit["name"], "rank": None}
+    u = e.update
+    u(component_count=count, empty=count == 0, has_unrentable_component=has_unrentable)
+    u(component_booked_seconds=total_booked, component_capacity_seconds=total_cap)
+    u(
+        utilization_percent=shown_percent(utilization_percent(total_booked, total_cap)),
+        whole_kit_seconds=total_whole,
+    )
+    u(
+        whole_kit_percent=shown_percent(
+            utilization_percent(total_whole, len(week_rows) * UTILIZATION_SECONDS_PER_WEEK)
+        )
+        if count
+        else None
+    )
+    u(any_component_seconds=total_any, partial_seconds=total_partial)
+    u(idle_seconds=utilization_total(week_rows, "idle_seconds"), first_week_percent=first)
+    u(last_week_percent=last, change_percentage_points=change, direction=direction)
+    u(slope_percentage_points_per_week=shown_percent(slope))
+    u(whole_kit_change_percentage_points=whole_change, trend=band)
+    u(whole_kit_slope_percentage_points_per_week=whole_slope)
+    u(peak_week_start=format_instant(starts[peak]) if peak is not None else None)
+    u(trough_week_start=format_instant(starts[trough]) if trough is not None else None)
+    u(active_weeks=sum(row["any_component_seconds"] > 0 for row in week_rows))
+    u(idle_weeks=sum(idle_weeks), longest_idle_streak_weeks=longest_idle)
+    u(current_idle_streak_weeks=current_idle)
+    u(whole_kit_reservations=utilization_total(week_rows, "whole_kit_reservations"))
+    u(partial_reservations=utilization_total(week_rows, "partial_reservations"))
+    u(reasons=reasons, weeks=week_rows, _s=slope)
+    u(_u=utilization_percent(total_booked, total_cap) if count else None)
+    return e
+
+
+UTILIZATION_WEEKLY_KEYS = (
+    "week_start",
+    "week_end",
+    "booked_seconds",
+    "capacity_seconds",
+    "utilization_percent",
+    "delta_percentage_points",
+    "direction",
+    "active_assets",
+    "reservation_lines",
+)
+UTILIZATION_KIT_KEYS = (
+    "week_start",
+    "week_end",
+    "component_booked_seconds",
+    "component_capacity_seconds",
+    "utilization_percent",
+    "delta_percentage_points",
+    "direction",
+    "whole_kit_seconds",
+    "whole_kit_percent",
+    "any_component_seconds",
+    "partial_seconds",
+    "idle_seconds",
+    "active_components",
+    "reservation_lines",
+    "whole_kit_reservations",
+    "partial_reservations",
+)
+
+
+def utilization_rows_fn(scope: str) -> Any:
+    """Flat-rows reader for one utilization scope."""
+    period_keys = (
+        UTILIZATION_WEEKLY_KEYS
+        if scope == "wc"
+        else UTILIZATION_KIT_KEYS
+        if scope == "kit"
+        else None
+    )
+    entries_key = (
+        "categories" if scope in ("wc", "category") else "assets" if scope == "asset" else None
+    )
+    periods_key = "weeks" if scope in ("wc", "kit") else "months"
+    code = {"wc": "category_code", "kit": "kit_code"}.get(scope)
+    name = "category" if scope == "wc" else scope
+    special = {"wc": "utilization_trend", "kit": "kit_utilization_trend_report"}
+    message = "report must come from " + special.get(scope, f"the {scope} trend")
+    if scope == "asset":
+        entry_fields: tuple[str, ...] = ("asset_code", "depot_code", "category_code")
+        message = "report must come from the monthly trend"
+    elif code:
+        entry_fields = (code,)
+    else:
+        entry_fields = (f"{scope}_code", "rank", "direction", "band")
+    kwargs: Entry = dict(entry_fields=entry_fields, entries_key=entries_key)
+    kwargs.update(periods_key=periods_key, required_entry_keys=(entry_fields[0],))
+    kwargs.update(required_period_keys=period_keys or ("month",))
+    return scoped_rows_fn(name, message, period_keys, **kwargs)

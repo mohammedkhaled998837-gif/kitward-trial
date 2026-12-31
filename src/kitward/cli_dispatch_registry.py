@@ -2,7 +2,12 @@
 
 Split from kitward.cli_commands at the registry seam; re-exported
 there so kitward.cli keeps one import surface. No business rules
-live here.
+live here. The action tables run through the shared
+dispatch_commands mechanism; a callable spec is only for the
+commands whose arguments need real code (a literal active/blocked
+flag, a rows twin of a computed result, a balance dict). The two
+rows twins whose exit status comes from the unflattened result
+(location history, kit price) stay explicit below the tables.
 """
 
 from __future__ import annotations
@@ -25,64 +30,45 @@ from kitward import (
     registry,
     trade_accounts,
 )
+from kitward.cli_dispatch_report_support import Command, dispatch_commands
 from kitward.cli_dispatch_report_support import Result as Result
 from kitward.errors import ValidationError
 from kitward.store import Store
 
+_DEPOTS: dict[str, Command] = {
+    "add": (registry.add_depot, "* @code @name @address"),
+    "list": (registry.list_depots, "include_inactive=all"),
+    "show": (registry.get_depot, "@code"),
+    "activate": (registry.set_depot_active, "* @code =True"),
+    "*": (registry.set_depot_active, "* @code =False"),
+}
 
-def dispatch_registry(store: Store, actor: str, args: argparse.Namespace) -> Result:
-    command: str = args.command
-    action: str = getattr(args, "action", "")
-    if command == "depot":
-        if action == "add":
-            return registry.add_depot(store, actor, args.code, args.name, args.address), 0
-        if action == "list":
-            return registry.list_depots(store, include_inactive=args.all), 0
-        if action == "show":
-            return registry.get_depot(store, args.code), 0
-        return registry.set_depot_active(store, actor, args.code, action == "activate"), 0
-    if command == "category":
-        if action == "add":
-            return registry.add_category(store, actor, args.code, args.name), 0
-        return registry.list_categories(store), 0
-    if command == "asset":
-        if action == "add":
-            return registry.add_asset(
-                store,
-                actor,
-                args.code,
-                args.name,
-                args.category,
-                args.depot,
-                args.daily_rate,
-                args.deposit,
-                args.replacement,
-                serial=args.serial,
-                meter_hours=args.meter_hours,
-                service_interval_hours=args.service_interval_hours,
-                hourly_rate_cents=args.hourly_rate,
-                half_day_rate_cents=args.half_day_rate,
-                minimum_hours=args.minimum_hours,
-            ), 0
-        if action == "list":
-            return registry.list_assets(
-                store, depot_code=args.depot, category_code=args.category, status=args.status
-            ), 0
-        if action == "show":
-            return registry.get_asset(store, args.code), 0
-        if action == "status":
-            return registry.set_asset_status(store, actor, args.code, args.status), 0
-        if action == "rate":
-            return price_history.record_rate_change(
-                store, actor, args.code, args.daily_rate, args.reason, at=args.at
-            ), 0
-        if action == "rate-history":
-            history = price_history.rate_history(store, args.code)
-            return history, 0 if history["consistent"] else 1
-        if action == "rate-at":
-            return price_history.rate_at(store, args.code, args.at), 0
-        if action in {"timeline", "timeline-rows"}:
-            timeline = asset_lifecycle.asset_timeline(
+_CATEGORIES: dict[str, Command] = {
+    "add": (registry.add_category, "* @code @name"),
+    "*": (registry.list_categories, ""),
+}
+
+_ASSETS: dict[str, Command] = {
+    "add": (
+        registry.add_asset,
+        "* @code @name @category @depot @daily_rate @deposit @replacement serial meter_hours"
+        " service_interval_hours hourly_rate_cents=hourly_rate"
+        " half_day_rate_cents=half_day_rate minimum_hours",
+    ),
+    "list": (registry.list_assets, "depot_code=depot category_code=category status"),
+    "show": (registry.get_asset, "@code"),
+    "status": (registry.set_asset_status, "* @code @status"),
+    "rate": (price_history.record_rate_change, "* @code @daily_rate @reason at"),
+    "rate-history": (price_history.rate_history, "@code", "!consistent"),
+    "rate-at": (price_history.rate_at, "@code @at"),
+    "timeline": (
+        asset_lifecycle.asset_timeline,
+        "@code starts_at ends_at kinds limit",
+    ),
+    "timeline-rows": (
+        asset_lifecycle.timeline_rows,
+        lambda store, args: asset_lifecycle.timeline_rows(
+            asset_lifecycle.asset_timeline(
                 store,
                 args.code,
                 starts_at=args.starts_at,
@@ -90,120 +76,114 @@ def dispatch_registry(store: Store, actor: str, args: argparse.Namespace) -> Res
                 kinds=args.kinds,
                 limit=args.limit,
             )
-            if action == "timeline-rows":
-                return asset_lifecycle.timeline_rows(timeline), 0
-            return timeline, 0
-        if action in {"month-calendar", "month-grid"}:
-            calendar = asset_reservations_calendar.asset_month_calendar(
+        ),
+    ),
+    "month-calendar": (
+        asset_reservations_calendar.asset_month_calendar,
+        "@code @year @month",
+    ),
+    "month-grid": (
+        asset_reservations_calendar.render_month_calendar,
+        lambda store, args: asset_reservations_calendar.render_month_calendar(
+            asset_reservations_calendar.asset_month_calendar(
                 store, args.code, args.year, args.month
             )
-            if action == "month-grid":
-                return asset_reservations_calendar.render_month_calendar(calendar), 0
-            return calendar, 0
-        if action == "replacement":
-            result = asset_replacement.asset_replacement(
-                store,
-                args.code,
-                as_of=args.at,
-                life_years=args.life_years,
-                min_score=args.min_score,
-            )
-            return result, 1 if result["candidate"] else 0
-        if action == "condition":
-            result = asset_condition.asset_condition(
-                store,
-                args.code,
-                as_of=args.at,
-                window_days=args.window_days,
-                compare_days=args.compare_days,
-                deterioration_threshold=args.deterioration_threshold,
-            )
-            return result, 1 if result["deteriorating"] else 0
-        if action in {"location-history", "location-history-rows"}:
+        ),
+    ),
+    "replacement": (
+        asset_replacement.asset_replacement,
+        "@code as_of=at life_years min_score",
+        "candidate",
+    ),
+    "condition": (
+        asset_condition.asset_condition,
+        "@code as_of=at window_days compare_days deterioration_threshold",
+        "deteriorating",
+    ),
+    "location-history": (
+        asset_location_history.asset_location_history,
+        "@code as_of=at",
+        "!chain_consistent",
+    ),
+    "location-at": (asset_location_history.location_at, "@code @at"),
+    "*": (registry.update_asset_meter, "* @code @meter_hours"),
+}
+
+_KITS: dict[str, Command] = {
+    "create": (registry.create_kit, "* @code @name @assets"),
+    "list": (registry.list_kits, ""),
+    "packing-list": (labels.kit_packing_list, "@code width"),
+    "status": (kit_availability.kit_status, "@code at", "!complete"),
+    "status-all": (kit_availability.all_kit_statuses, "at", "incomplete"),
+    "compare-bundles": (
+        kit_pricing.compare_kit_bundles,
+        "@codes @starts_at @ends_at bundle_percent bundle_daily_rate_cents=bundle_daily_rate",
+        lambda result: result["complete_count"] < result["kit_count"],
+    ),
+    "*": (registry.get_kit, "@code"),
+}
+
+
+_CUSTOMERS: dict[str, Command] = {
+    "add": (
+        customers.add_customer,
+        "* @code @name contact credit_limit_cents=credit_limit",
+    ),
+    "list": (customers.list_customers, ""),
+    "show": (customers.get_customer, "@code"),
+    "pickup-add": (
+        authorized_pickup.add_pickup_person,
+        "* @code @name @id_kind @id_expires id_reference",
+    ),
+    "pickup-list": (authorized_pickup.list_pickup_persons, "@code at timezone"),
+    "pickup-remove": (authorized_pickup.remove_pickup_person, "* @code @name"),
+    "pickup-check": (
+        authorized_pickup.check_pickup,
+        "@code @name at timezone",
+        "!authorized",
+    ),
+    "balance": (
+        ledger.customer_balance_cents,
+        lambda store, args: {
+            "customer_code": args.code,
+            "balance_cents": ledger.customer_balance_cents(store, args.code),
+        },
+    ),
+    "trade-apply": (
+        trade_accounts.apply_trade_account,
+        "* @code @requested_limit @terms_days note timezone",
+    ),
+    "trade-approve": (
+        trade_accounts.approve_trade_account,
+        "* @code @credit_limit @terms_days timezone",
+    ),
+    "trade-reject": (
+        trade_accounts.reject_trade_account,
+        "* @code @reason timezone",
+    ),
+    "trade-show": (trade_accounts.show_trade_account, "@code timezone"),
+    "trade-list": (trade_accounts.list_trade_accounts, "status timezone"),
+    "block": (customers.set_customer_blocked, "* @code =True"),
+    "*": (customers.set_customer_blocked, "* @code =False"),
+}
+
+
+def dispatch_registry(store: Store, actor: str, args: argparse.Namespace) -> Result:
+    command: str = args.command
+    action: str = getattr(args, "action", "")
+    if command == "depot":
+        return dispatch_commands(store, actor, args, _DEPOTS)
+    if command == "category":
+        return dispatch_commands(store, actor, args, _CATEGORIES)
+    if command == "asset":
+        if action == "location-history-rows":
             history = asset_location_history.asset_location_history(store, args.code, as_of=args.at)
             status = 0 if history["chain_consistent"] else 1
-            if action == "location-history-rows":
-                return asset_location_history.location_rows(history), status
-            return history, status
-        if action == "location-at":
-            return asset_location_history.location_at(store, args.code, args.at), 0
-        return registry.update_asset_meter(store, actor, args.code, args.meter_hours), 0
+            return asset_location_history.location_rows(history), status
+        return dispatch_commands(store, actor, args, _ASSETS)
     if command == "customer":
-        if action == "add":
-            return customers.add_customer(
-                store,
-                actor,
-                args.code,
-                args.name,
-                contact=args.contact,
-                credit_limit_cents=args.credit_limit,
-            ), 0
-        if action == "list":
-            return customers.list_customers(store), 0
-        if action == "show":
-            return customers.get_customer(store, args.code), 0
-        if action == "pickup-add":
-            return authorized_pickup.add_pickup_person(
-                store,
-                actor,
-                args.code,
-                args.name,
-                args.id_kind,
-                args.id_expires,
-                id_reference=args.id_reference,
-            ), 0
-        if action == "pickup-list":
-            return authorized_pickup.list_pickup_persons(
-                store, args.code, at=args.at, timezone=args.timezone
-            ), 0
-        if action == "pickup-remove":
-            return authorized_pickup.remove_pickup_person(store, actor, args.code, args.name), 0
-        if action == "pickup-check":
-            result = authorized_pickup.check_pickup(
-                store, args.code, args.name, at=args.at, timezone=args.timezone
-            )
-            return result, 0 if result["authorized"] else 1
-        if action == "balance":
-            cents = ledger.customer_balance_cents(store, args.code)
-            return {"customer_code": args.code, "balance_cents": cents}, 0
-        if action == "trade-apply":
-            return trade_accounts.apply_trade_account(
-                store,
-                actor,
-                args.code,
-                args.requested_limit,
-                args.terms_days,
-                note=args.note,
-                timezone=args.timezone,
-            ), 0
-        if action == "trade-approve":
-            return trade_accounts.approve_trade_account(
-                store, actor, args.code, args.credit_limit, args.terms_days, timezone=args.timezone
-            ), 0
-        if action == "trade-reject":
-            return trade_accounts.reject_trade_account(
-                store, actor, args.code, args.reason, timezone=args.timezone
-            ), 0
-        if action == "trade-show":
-            return trade_accounts.show_trade_account(store, args.code, timezone=args.timezone), 0
-        if action == "trade-list":
-            return trade_accounts.list_trade_accounts(
-                store, status=args.status, timezone=args.timezone
-            ), 0
-        return customers.set_customer_blocked(store, actor, args.code, action == "block"), 0
+        return dispatch_commands(store, actor, args, _CUSTOMERS)
     if command == "kit":
-        if action == "create":
-            return registry.create_kit(store, actor, args.code, args.name, args.assets), 0
-        if action == "list":
-            return registry.list_kits(store), 0
-        if action == "packing-list":
-            return labels.kit_packing_list(store, args.code, width=args.width), 0
-        if action == "status":
-            result = kit_availability.kit_status(store, args.code, at=args.at)
-            return result, 0 if result["complete"] else 1
-        if action == "status-all":
-            result = kit_availability.all_kit_statuses(store, at=args.at)
-            return result, 1 if result["incomplete"] else 0
         if action in {"price-preview", "price-rows"}:
             result = kit_pricing.kit_price_preview(
                 store,
@@ -217,15 +197,5 @@ def dispatch_registry(store: Store, actor: str, args: argparse.Namespace) -> Res
             if action == "price-rows":
                 return kit_pricing.kit_price_rows(result), status
             return result, status
-        if action == "compare-bundles":
-            result = kit_pricing.compare_kit_bundles(
-                store,
-                args.codes,
-                args.starts_at,
-                args.ends_at,
-                bundle_percent=args.bundle_percent,
-                bundle_daily_rate_cents=args.bundle_daily_rate,
-            )
-            return result, 1 if result["complete_count"] < result["kit_count"] else 0
-        return registry.get_kit(store, args.code), 0
+        return dispatch_commands(store, actor, args, _KITS)
     raise ValidationError(f"unknown command {command}", code="bad_command")  # pragma: no cover

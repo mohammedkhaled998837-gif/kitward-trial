@@ -21,9 +21,7 @@ _PLANS: dict[str, Command] = {
     ),
     "list": (
         service_plans.list_plans,
-        lambda store, args: service_plans.list_plans(
-            store, asset_code=args.asset, active_only=not args.include_inactive
-        ),
+        "asset_code=asset active_only=!include_inactive",
     ),
     "show": (service_plans.get_plan, "@id"),
     "deactivate": (service_plans.deactivate_plan, "* @id"),

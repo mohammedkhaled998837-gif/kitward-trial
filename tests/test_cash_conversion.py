@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_returned_rentals
 from conftest import OffsetlessTz as _Offsetless
 from conftest import (
     assert_validation_refusals,
@@ -17,10 +18,10 @@ from conftest import (
     insert_customer,
     insert_depot,
     insert_payment,
-    insert_purchase_order,
     insert_returned_rental,
     insert_vendor,
     raises_code,
+    seed_purchase_orders,
     unchanged,
 )
 from kitward.cash_conversion import (
@@ -44,23 +45,12 @@ def _seed(store: Store) -> None:
     cust1 = insert_customer(store, "CUST-1")
     cust2 = insert_customer(store, "CUST-2")
     insert_customer(store, "QUIET")
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        cust1,
-        [gen],
-        checked_out_at="2026-01-10T09:00:00Z",
-        due_at="2026-01-12T09:00:00Z",
-        deposit_held_cents=50000,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        cust2,
-        [gen],
-        checked_out_at="2026-01-10T09:00:00Z",
-        due_at="2026-01-12T09:00:00Z",
-        deposit_held_cents=0,
+        [
+            (1, cust1, [gen], "2026-01-10T09:00:00Z", "2026-01-12T09:00:00Z", 50000),
+            (2, cust2, [gen], "2026-01-10T09:00:00Z", "2026-01-12T09:00:00Z", 0),
+        ],
     )
     # Before the window: CUST-1 owes 30000, CUST-2 is 5000 in credit.
     insert_charge(store, 1, "rental", 40000, "2026-01-15T09:00:00Z")
@@ -82,55 +72,15 @@ def _seed(store: Store) -> None:
     # Supplier commitments: 60000 unreceived at opening, 100000
     # ordered in the window and still unreceived at closing.
     vendor = insert_vendor(store, "ACME", "Acme")
-    insert_purchase_order(
+    seed_purchase_orders(
         store,
-        vendor,
-        category,
-        status="partially_received",
-        ordered_at="2026-01-10T09:00:00Z",
-        quantity=10,
-        received=4,
-        unit_cost_cents=10000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="placed",
-        ordered_at="2026-02-10T09:00:00Z",
-        quantity=5,
-        received=0,
-        unit_cost_cents=20000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="placed",
-        ordered_at=None,
-        quantity=1,
-        received=0,
-        unit_cost_cents=99900,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="draft",
-        ordered_at="2026-02-10T09:00:00Z",
-        quantity=1,
-        received=0,
-        unit_cost_cents=88800,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="cancelled",
-        ordered_at="2026-02-10T09:00:00Z",
-        quantity=1,
-        received=0,
-        unit_cost_cents=77700,
+        [
+            (vendor, category, "partially_received", "2026-01-10T09:00:00Z", 10, 4, 10000),
+            (vendor, category, "placed", "2026-02-10T09:00:00Z", 5, 0, 20000),
+            (vendor, category, "placed", None, 1, 0, 99900),
+            (vendor, category, "draft", "2026-02-10T09:00:00Z", 1, 0, 88800),
+            (vendor, category, "cancelled", "2026-02-10T09:00:00Z", 1, 0, 77700),
+        ],
     )
 
 

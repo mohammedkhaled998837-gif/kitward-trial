@@ -17,6 +17,7 @@ from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.asset_report_support import age_bucket as _bucket
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.maintenance_backlog_support import STATE_POINTS as _STATE_POINTS
 from kitward.maintenance_backlog_support import band as _band
 from kitward.timeparse import parse_instant
@@ -111,5 +112,4 @@ def rank_entries(entries: list[dict[str, Any]]) -> None:
             int(entry["order_id"]),
         )
     )
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)

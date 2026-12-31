@@ -61,6 +61,7 @@ from kitward.errors import NotFoundError, ValidationError
 from kitward.ledger import require_storable_cents
 from kitward.money import require_cents
 from kitward.procurement_queries import COMMITTED as COMMITTED_ORDER_STATUSES
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.trend_support import percent as _percent
 from kitward.validation import require_code, require_int
@@ -259,13 +260,11 @@ def budget_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     did not come from :func:`budget_report` is refused rather than
     guessed at.
     """
-    depots = report.get("depots") if isinstance(report, Mapping) else None
-    if not isinstance(depots, list):
-        raise ValidationError("report must come from budget_report", code="bad_report")
+    depots = _checked_report_entries(
+        report, "depots", "report must come from budget_report", mapping_keys=("total",)
+    )
     rows: list[dict[str, Any]] = []
     for depot in depots:
-        if not isinstance(depot, Mapping) or not isinstance(depot.get("total"), Mapping):
-            raise ValidationError("report must come from budget_report", code="bad_report")
         rows.append(
             {
                 "depot_code": depot["depot_code"],

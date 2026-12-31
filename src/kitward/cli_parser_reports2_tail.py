@@ -45,12 +45,10 @@ _REPORTS: tuple[tuple[tuple[str, str], tuple[_Option, ...]], ...] = (
         ("fleet-renewal", "fleet-renewal-rows"),
         ("at", ("life-years", 10), ("horizon-years", 5), "depot", "category", "limit"),
     ),
-    (("working-capital-trend", "working-capital-trend-rows"), ("at", ("months", 12), "limit")),
     (
         ("depot-capacity-utilization", "depot-capacity-utilization-rows"),
         ("window", ("limits-file", "required"), "depot", "category", "limit"),
     ),
-    (("asset-profitability-trend", "asset-profitability-trend-rows"), ("window", "limit")),
     (("customer-growth", "customer-growth-rows"), ("window", "limit")),
     (("depot-profitability", "depot-profitability-rows"), ("window", ("life-years", 10), "limit")),
     (

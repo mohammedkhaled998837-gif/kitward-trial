@@ -23,6 +23,7 @@ from conftest import (
     insert_transfer,
     raises_code,
     rental_row,
+    seed_maintenance_orders,
     stamp,
 )
 from kitward import depot_efficiency, depot_performance, reports
@@ -117,38 +118,33 @@ def world(store: Store) -> Store:
     orphan_rental = _rental(store, orphan, due_days=1, returned_days=1)
     insert_charge(store, orphan_rental, "other", 777, stamp(START + timedelta(days=1)))
 
-    insert_maintenance_order(
+    seed_maintenance_orders(
         store,
-        gen1,
-        stamp(START + timedelta(days=6)),
-        "done",
-        5_501,
-        ends_at=stamp(START + timedelta(days=7)),
-    )
-    insert_maintenance_order(
-        store,
-        drill,
-        stamp(START + timedelta(days=6)),
-        "done",
-        1_000,
-        ends_at=stamp(START + timedelta(days=7)),
-    )
-    # Scheduled work is an estimate, and last window's work is last window's.
-    insert_maintenance_order(
-        store,
-        gen2,
-        stamp(START + timedelta(days=6)),
-        "scheduled",
-        999,
-        ends_at=stamp(START + timedelta(days=7)),
-    )
-    insert_maintenance_order(
-        store,
-        saw,
-        stamp(START - timedelta(days=2)),
-        "done",
-        555,
-        ends_at=stamp(START - timedelta(days=1)),
+        [
+            (
+                gen1,
+                stamp(START + timedelta(days=6)),
+                "done",
+                5_501,
+                stamp(START + timedelta(days=7)),
+            ),
+            (
+                drill,
+                stamp(START + timedelta(days=6)),
+                "done",
+                1_000,
+                stamp(START + timedelta(days=7)),
+            ),
+            # Scheduled work is an estimate, and last window's work is last window's.
+            (
+                gen2,
+                stamp(START + timedelta(days=6)),
+                "scheduled",
+                999,
+                stamp(START + timedelta(days=7)),
+            ),
+            (saw, stamp(START - timedelta(days=2)), "done", 555, stamp(START - timedelta(days=1))),
+        ],
     )
 
     insert_transfer(

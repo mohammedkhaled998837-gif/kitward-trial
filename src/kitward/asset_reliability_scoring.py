@@ -15,7 +15,7 @@ from itertools import pairwise
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
-from kitward.asset_report_support import merged_seconds, score_band
+from kitward.asset_report_support import asset_head, grouped_by_key, merged_seconds, score_band
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import percent as percent
 
@@ -105,10 +105,7 @@ def entry(
     reasons = [name for flag, name in reason_flags if flag]
     cost = sum(int(order["cost_cents"]) for order in failures)
     return {
-        "asset_code": row["code"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
+        **asset_head(row, name=False),
         "registered_at": format_instant(registered),
         "partial_window": effective_start > window_start,
         "exposure_seconds": exposure,
@@ -185,7 +182,5 @@ def pooled(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def rollups(entries: list[dict[str, Any]], field: str, label: str) -> list[dict[str, Any]]:
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for item in entries:
-        groups.setdefault(str(item[field]), []).append(item)
+    groups = grouped_by_key(entries, field)
     return [{label: code, **pooled(groups[code])} for code in sorted(groups)]

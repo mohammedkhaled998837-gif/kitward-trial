@@ -432,6 +432,38 @@ def insert_purchase_order(
     return po_id, line_id
 
 
+def seed_maintenance_orders(store: Store, rows: Sequence[tuple[int, str, str, int, str]]) -> None:
+    """Seed maintenance orders from one table.
+
+    Each row is (asset_id, starts_at, status, cost_cents, ends_at),
+    inserted in table order.
+    """
+    for asset_id, starts_at, status, cost_cents, ends_at in rows:
+        insert_maintenance_order(store, asset_id, starts_at, status, cost_cents, ends_at=ends_at)
+
+
+def seed_purchase_orders(
+    store: Store,
+    rows: Sequence[tuple[int, int, str, str | None, int, int, int]],
+) -> None:
+    """Seed purchase orders from one table.
+
+    Each row is (vendor_id, category_id, status, ordered_at, quantity,
+    received, unit_cost_cents), inserted in table order.
+    """
+    for vendor_id, category_id, status, ordered_at, quantity, received, unit_cost in rows:
+        insert_purchase_order(
+            store,
+            vendor_id,
+            category_id,
+            status=status,
+            ordered_at=ordered_at,
+            quantity=quantity,
+            received=received,
+            unit_cost_cents=unit_cost,
+        )
+
+
 # code -> (name, depot, daily rate, deposit, replacement), all cents.
 _FLEET_ASSETS: dict[str, tuple[str, str, int, int, int]] = {
     "GEN-1": ("Generator 5kW", "NORTH", 10000, 50000, 900000),

@@ -38,7 +38,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import scoped_assets as _scoped_assets
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
 from kitward.fleet_mix_support import DAY_SECONDS as _DAY_SECONDS
 from kitward.fleet_mix_support import MAX_LIMIT as _MAX_LIMIT
 from kitward.fleet_mix_support import RENTABLE as _RENTABLE
@@ -48,6 +48,7 @@ from kitward.fleet_mix_support import checked_int as _checked_int
 from kitward.fleet_mix_support import merged_seconds as _merged_seconds
 from kitward.fleet_mix_support import rounded as _rounded
 from kitward.fleet_mix_support import scenario as _scenario
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store, registered_code
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import ceil_fraction as _ceil
@@ -266,11 +267,9 @@ def category_mix(
 
 def mix_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a mix report to one scalar row per category."""
-    categories = report.get("categories") if isinstance(report, Mapping) else None
-    if not isinstance(categories, list) or any(
-        not isinstance(entry, Mapping) or "category_code" not in entry for entry in categories
-    ):
-        raise ValidationError("report is not a fleet mix report", code="bad_report")
+    categories = _checked_report_entries(
+        report, "categories", "report is not a fleet mix report", ("category_code",)
+    )
     keys = (
         "category_code",
         "rentable_fleet",

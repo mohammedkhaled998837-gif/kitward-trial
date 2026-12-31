@@ -36,7 +36,6 @@ from kitward.asset_utilization_gap_support import DAY_SECONDS as _DAY_SECONDS
 from kitward.asset_utilization_gap_support import MAX_LIMIT as _MAX_LIMIT
 from kitward.asset_utilization_gap_support import MIN_EXPOSURE_DAYS as _MIN_EXPOSURE_DAYS
 from kitward.asset_utilization_gap_support import Instant
-from kitward.asset_utilization_gap_support import percent as _percent
 from kitward.asset_utilization_gap_support import rollup as _rollup
 from kitward.asset_utilization_gap_support import rounded as _rounded
 from kitward.asset_utilization_gap_support import seconds as _seconds
@@ -47,6 +46,7 @@ from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import ceil_fraction as _ceil
 from kitward.trend_support import checked_window
+from kitward.trend_support import fraction_percent as _percent
 from kitward.trend_support import per_day as _per_day
 from kitward.trend_support import seconds_days as _seconds_days
 from kitward.validation import require_code

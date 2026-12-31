@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from cli_law_helpers import assert_cli_law_tail, insert_asset_row, insert_reservation_lines
 from conftest import (
     UTC,
     OffsetlessTz,
@@ -55,12 +56,9 @@ class World:
               status: str = "available", created: str = "2025-01-01T00:00:00Z") -> dict[str, Any]:
         entry = {"code": code, "name": name if name is not None else f"Asset {code}",
                  "depot": depot, "status": status, "created": created}
-        entry["id"] = int(self.run(
-            "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-            "deposit_cents, replacement_cents, status, created_at) "
-            "VALUES (?, ?, ?, ?, 10000, 50000, 900000, ?, ?)",
-            (code, entry["name"], self.category, self.depot(depot), status,
-             created)).lastrowid or 0)
+        entry["id"] = insert_asset_row(
+            self.store, code, entry["name"], self.category, self.depot(depot),
+            900000, status, created)
         self.assets.append(entry); return entry  # noqa: E702
     def by_code(self, code: str) -> dict[str, Any]:
         return next(asset for asset in self.assets if asset["code"] == code)
@@ -72,10 +70,8 @@ class World:
             "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
             "VALUES (?, ?, ?, ?, '2025-12-01T00:00:00Z')",
             (self.customer, starts, ends, status)).lastrowid or 0)
-        for code in codes:
-            self.run("INSERT INTO reservation_lines(reservation_id, asset_id, "
-                     "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)",
-                     (entry["id"], self.by_code(code)["id"]))
+        insert_reservation_lines(self.run, entry["id"],
+            [(self.by_code(code)["id"], 10000, 50000) for code in codes])
         self.reservations.append(entry); return entry  # noqa: E702
 
 def model(world: World, start: datetime, end: datetime) -> list[dict[str, Any]]:
@@ -262,11 +258,12 @@ def test_cli_law(store: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str
                                 "--from", "2026-01-01T02:00:00+02:00",
                                 "--to", "2026-02-01T00:00:00Z")
     assert code == 0 and offset == doc
-    for starts, ends in [(stamp(end), stamp(start)), (stamp(start), stamp(start))]:
-        code, doc = run_cli_json(db, capsys, "report", "utilization",
-                                 "--from", starts, "--to", ends)
-        assert code == 2 and doc["error"] == "bad_window", doc
-    for starts in ("2026-01-01T00:00:00", "garbage"):
-        with pytest.raises(SystemExit) as caught:
-            run_cli_json(db, capsys, "report", "utilization", "--from", starts, "--to", stamp(end))
-        assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "utilization"),
+        bad_window=("report", "utilization", "--from", stamp(end),
+                    "--to", stamp(start)),
+        refusals=[(("report", "utilization", "--from", stamp(start),
+                    "--to", stamp(start)), 2, "bad_window")],
+        junk=(("report", "utilization", "--from", "2026-01-01T00:00:00",
+               "--to", stamp(end)),
+              ("report", "utilization", "--from", "garbage",
+               "--to", stamp(end))))

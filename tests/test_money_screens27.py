@@ -35,22 +35,22 @@ and 0.00 held.
 
 from __future__ import annotations
 
-from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from kitward.ledger_reports import customer_statement
-from kitward.store import Store
-from test_webui import (
-    GOOD_CUSTOMER,
-    Screen,
-    add_registry,
-    assert_ok,
-    assert_refused,
-    import_customers,
-    make_screen,
-    rows,
+from money_screen_helpers import (
+    assert_charges,
+    assert_invoice,
+    assert_timezone_locked,
+    checkout,
+    hire_and_return,
+    month_of,
+    move_booking,
+    pay_and_refund,
+    post_setup,
+    reservations_of,
 )
+from money_screen_helpers import book_reservation as _book
+from test_webui import Screen, assert_ok, assert_refused, rows
 
 CAIRO = ZoneInfo("Africa/Cairo")
 BOOKINGS_FILE = (
@@ -58,97 +58,41 @@ BOOKINGS_FILE = (
 )
 
 
-def _shop(tmp_path: Path) -> Screen:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(screen, GOOD_CUSTOMER)
-    return screen
-
-
-def _book(screen: Screen, starts_on: str, ends_on: str) -> None:
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": starts_on,
-                "ends_on": ends_on,
-            },
-        )
-    )
-
-
 def _month(screen: Screen, month: int) -> tuple[int, int, int, int]:
-    start = datetime(2026, month, 1, tzinfo=CAIRO)
-    end = datetime(2026, month + 1, 1, tzinfo=CAIRO)
-    with Store.open(screen.db_path) as store:
-        statement = customer_statement(store, "CUST-1", start, end)
-    return (
-        int(statement["opening_balance_cents"]),
-        int(statement["closing_balance_cents"]),
-        int(statement["opening_custody_held_cents"]),
-        int(statement["closing_custody_held_cents"]),
-    )
+    return month_of(screen, 2026, month, CAIRO)
 
 
-def test_timezone_change_cannot_move_money_across_a_month(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_timezone_change_cannot_move_money_across_a_month(screen: Screen) -> None:
     # Before any booking the timezone is still a correctable setting.
-    assert_ok(screen.post("/setup", {"timezone": "UTC"}))
-    assert_ok(screen.post("/setup", {"timezone": "Africa/Cairo"}))
+    assert_ok(post_setup(screen, timezone="UTC"))
+    assert_ok(post_setup(screen, timezone="Africa/Cairo"))
 
     _book(screen, "2026-03-31", "2026-04-02")
-    assert_ok(
-        screen.post(
-            "/reservations/1/checkout",
-            {"deposit_held": "100.00", "at": "2026-04-01T00:30"},
-        )
-    )
+    checkout(screen, "/reservations/1", "2026-04-01T00:30")
     assert _month(screen, 3) == (0, 0, 0, 0)
     assert _month(screen, 4) == (0, 5000, 0, 10000)
 
-    refused = assert_refused(screen.post("/setup", {"timezone": "UTC"}))
-    assert "timezone" in refused.text.lower()
-    assert rows(screen.db_path, "SELECT timezone FROM shop_settings") == [("Africa/Cairo",)]
+    assert_timezone_locked(screen)
     assert _month(screen, 3) == (0, 0, 0, 0)
     assert _month(screen, 4) == (0, 5000, 0, 10000)
 
 
-def test_move_onto_a_clash_rolls_the_whole_move_back(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_move_onto_a_clash_rolls_the_whole_move_back(screen: Screen) -> None:
     _book(screen, "2026-03-10", "2026-03-12")
     _book(screen, "2026-03-20", "2026-03-22")
 
-    assert_refused(
-        screen.post(
-            "/reservations/1/modify",
-            {"starts_on": "2026-03-20", "ends_on": "2026-03-22"},
-        )
-    )
-    assert rows(
-        screen.db_path,
-        "SELECT id, status, quoted_cents, deposit_cents FROM reservations ORDER BY id",
-    ) == [(1, "confirmed", 5000, 10000), (2, "confirmed", 5000, 10000)]
+    assert_refused(move_booking(screen, "/reservations/1", "2026-03-20", "2026-03-22"))
+    assert reservations_of(screen) == [(1, "confirmed", 5000, 10000), (2, "confirmed", 5000, 10000)]
 
-    assert_ok(
-        screen.post(
-            "/reservations/1/modify",
-            {"starts_on": "2026-03-24", "ends_on": "2026-03-26"},
-        )
-    )
-    assert rows(
-        screen.db_path,
-        "SELECT id, status, quoted_cents, deposit_cents FROM reservations ORDER BY id",
-    ) == [
+    assert_ok(move_booking(screen, "/reservations/1", "2026-03-24", "2026-03-26"))
+    assert reservations_of(screen) == [
         (1, "cancelled", 5000, 10000),
         (2, "confirmed", 5000, 10000),
         (3, "confirmed", 5000, 10000),
     ]
 
 
-def test_same_bookings_file_cannot_record_the_booking_twice(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_same_bookings_file_cannot_record_the_booking_twice(screen: Screen) -> None:
     preview = assert_ok(
         screen.preview("bookings", BOOKINGS_FILE, filename="b.csv", date_format="%Y-%m-%d")
     )
@@ -165,22 +109,7 @@ def test_same_bookings_file_cannot_record_the_booking_twice(tmp_path: Path) -> N
     )
     assert rows(screen.db_path, "SELECT COUNT(*) FROM reservations") == [(1,)]
 
-    assert_ok(
-        screen.post(
-            "/reservations/1/checkout",
-            {"deposit_held": "100.00", "at": "2026-03-10T09:00"},
-        )
-    )
-    assert_ok(
-        screen.post(
-            "/reservations/1/return",
-            {"at": "2026-03-12T09:00", "damage": "0.00", "cleaning": "0.00"},
-        )
-    )
-    assert rows(screen.db_path, "SELECT kind, amount_cents FROM charges") == [("rental", 5000)]
-    assert_ok(screen.post("/reservations/1/pay", {"amount": "50.00", "method": "cash"}))
-    assert_ok(screen.post("/reservations/1/refund-deposit", {"amount": "100.00", "method": "cash"}))
-    invoice = screen.get("/reservations/1/invoice").text
-    assert "Total 50.00" in invoice
-    assert "Paid 50.00" in invoice
-    assert "Balance due 0.00" in invoice
+    hire_and_return(screen, "/reservations/1", "2026-03-10T09:00", "2026-03-12T09:00", "0.00")
+    assert_charges(screen, ("rental", 5000))
+    pay_and_refund(screen, "/reservations/1", due=None)
+    assert_invoice(screen, "/reservations/1", "Total 50.00", "Paid 50.00", "Balance due 0.00")

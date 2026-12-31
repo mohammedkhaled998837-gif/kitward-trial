@@ -131,6 +131,68 @@ def is_deposit_refund(note: object) -> bool:
     return str(note).lower().startswith(DEPOSIT_REFUND_MARKER)
 
 
+def is_payment_correction(note: object) -> bool:
+    return str(note).strip().lower() == "payment correction"
+
+
+def refuse_forged_markers(kind: str, note: str, *, via: str) -> None:
+    """Refuse the deposit markers outside their own operations.
+
+    Case-insensitive: balances and refunded totals match the markers
+    case-insensitively, so a capitalised note must not forge one
+    either. The applied marker is written only by
+    apply_deposit_to_balance, together with its custody twin row; the
+    customer statement reads a payment carrying it as already out of
+    custody through that twin, so a hand payment forging the note
+    alone would leave phantom custody on the statement after the
+    money is gone.
+    """
+    if kind == "refund" and is_deposit_refund(note):
+        raise ValidationError(
+            f"deposit refunds go through refund_deposit, not {via}",
+            code="bad_choice",
+        )
+    if kind == "payment" and note.lower().startswith(APPLIED_PAYMENT_NOTE):
+        raise ValidationError(
+            "deposit kept against the balance goes through "
+            "apply_deposit_to_balance, not a payment noted "
+            "'deposit applied to balance'",
+            code="bad_choice",
+        )
+
+
+def require_rental_customer(
+    store: Store, rental_id: int, customer_id: int, customer_code: object
+) -> dict[str, Any]:
+    """The rental row, refusing a rental that belongs to another customer.
+
+    A payment attributed to one customer on another's rental would
+    make the balance and the rental statement disagree.
+    """
+    rental = rental_row(store, rental_id)
+    if int(rental["customer_id"]) != customer_id:
+        raise ConflictError(
+            f"rental {rental_id} belongs to customer "
+            f"{rental['customer_code']!r}, not {customer_code!r}",
+            code="rental_customer_mismatch",
+        )
+    return rental
+
+
+def payment_balance_effect(kind: object, note: object, amount_cents: int) -> int:
+    """Effect of one payment row on what the customer owes, in cents.
+
+    Payments and write-offs settle charges, ordinary refunds reopen
+    them, and custody money (deposits held and deposit refunds)
+    neither settles nor un-settles, so its effect is zero.
+    """
+    if kind == "refund":
+        return 0 if is_deposit_refund(note) else amount_cents
+    if kind in ("payment", "writeoff"):
+        return -amount_cents
+    return 0
+
+
 def customer_row(store: Store, customer_code: str) -> dict[str, Any]:
     return coded_row(
         store,
@@ -155,6 +217,14 @@ def _event_text(event_at: datetime | None) -> str:
     return format_instant(event_at)
 
 
+def _insert_row(store: Store, sql: str, values: tuple[Any, ...], read_sql: str) -> dict[str, Any]:
+    """The one charge/payment row write: insert, then read back as stored."""
+    cursor = store.connection.execute(sql, values)
+    row = store.fetch_one(read_sql, (cursor.lastrowid,))
+    assert row is not None  # just inserted in this transaction
+    return row
+
+
 def insert_charge(
     store: Store,
     rental_id: int,
@@ -163,27 +233,37 @@ def insert_charge(
     note: str,
     *,
     event_at: datetime | None = None,
+    taxable: bool | None = None,
 ) -> dict[str, Any]:
     """Insert one charge row and return it as stored.
 
     ``event_at`` is when the charge happened (checkout, return,
     settlement, scheduled job, swap); it defaults to now only for
-    movements whose event is the recording itself.
+    movements whose event is the recording itself. ``taxable`` is the
+    answer recorded with the charge: an addition carries its tax or
+    it does not, and the invoice and the tax report read that answer
+    instead of guessing from the kind. Callers that do not ask (the
+    rental's own movements) keep the historical kind rule: every
+    kind taxed except ``other``. Rows written before the answer was
+    recorded carry NULL and keep their historical reading.
     """
     kind = checked_choice(kind, CHARGE_KINDS, field="kind")
+    if taxable is None:
+        taxable = kind != "other"
+    elif not isinstance(taxable, bool):
+        raise ValidationError("taxable must be yes or no", code="bad_taxable")
     rental_id = checked_id(rental_id, field="rental_id")
     amount_cents = checked_amount(amount_cents, field="amount_cents")
     note = checked_optional_text(note, field="note")
     # Typed here rather than a raw foreign-key failure at the insert.
     rental_row(store, rental_id)
-    cursor = store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (rental_id, kind, amount_cents, note, _event_text(event_at)),
+    return _insert_row(
+        store,
+        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at, taxable) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (rental_id, kind, amount_cents, note, _event_text(event_at), int(taxable)),
+        "SELECT * FROM charges WHERE id = ?",
     )
-    row = store.fetch_one("SELECT * FROM charges WHERE id = ?", (cursor.lastrowid,))
-    assert row is not None  # just inserted in this transaction
-    return row
 
 
 def insert_payment(
@@ -206,18 +286,7 @@ def insert_payment(
     """
     kind = checked_choice(kind, (*PAYMENT_KINDS, "deposit"), field="kind")
     cleaned_note = checked_optional_text(note, field="note", max_length=600)
-    if kind == "refund" and is_deposit_refund(cleaned_note):
-        raise ValidationError(
-            "deposit refunds go through refund_deposit, not insert_payment",
-            code="bad_choice",
-        )
-    if kind == "payment" and cleaned_note.lower().startswith(APPLIED_PAYMENT_NOTE):
-        raise ValidationError(
-            "deposit kept against the balance goes through "
-            "apply_deposit_to_balance, not a payment noted "
-            "'deposit applied to balance'",
-            code="bad_choice",
-        )
+    refuse_forged_markers(kind, cleaned_note, via="insert_payment")
     return insert_payment_row(
         store, customer_id, rental_id, kind, amount_cents, method, note, event_at=event_at
     )
@@ -249,21 +318,14 @@ def insert_payment_row(
     # 600, not the usual 500: a deposit-refund note carries the marker
     # prefix in front of a note that may itself be 500 characters.
     note = checked_optional_text(note, field="note", max_length=600)
-    # Typed here rather than raw foreign-key failures at the insert, and
-    # a payment attributed to one customer on another's rental would
-    # make the balance and the rental statement disagree.
+    # Typed here rather than raw foreign-key failures at the insert.
     customer = store.fetch_one("SELECT code FROM customers WHERE id = ?", (customer_id,))
     if customer is None:
         raise NotFoundError(f"customer {customer_id} does not exist", code="not_found")
     if rental_id is not None:
-        rental = rental_row(store, rental_id)
-        if int(rental["customer_id"]) != customer_id:
-            raise ConflictError(
-                f"rental {rental_id} belongs to customer "
-                f"{rental['customer_code']!r}, not {customer['code']!r}",
-                code="rental_customer_mismatch",
-            )
-    cursor = store.connection.execute(
+        require_rental_customer(store, rental_id, customer_id, customer["code"])
+    return _insert_row(
+        store,
         "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, note, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
@@ -275,14 +337,20 @@ def insert_payment_row(
             note,
             _event_text(event_at),
         ),
-    )
-    row = store.fetch_one(
         "SELECT p.*, c.code AS customer_code FROM payments p "
         "JOIN customers c ON c.id = p.customer_id WHERE p.id = ?",
-        (cursor.lastrowid,),
     )
-    assert row is not None  # just inserted in this transaction
-    return row
+
+
+def _sum_cents(store: Store, query: str, customer_id: int, column: str) -> int:
+    """One customer's rows summed in Python, never SQL SUM.
+
+    Each amount is within the storable bound, but a long ledger's
+    total can pass SQLite's signed 64-bit sum and raise a raw
+    integer-overflow error instead of answering.
+    """
+    rows = store.fetch_all(query, (customer_id,))
+    return sum(int(row[column]) for row in rows)
 
 
 def balance_for_customer_id(store: Store, customer_id: int) -> int:
@@ -296,36 +364,32 @@ def balance_for_customer_id(store: Store, customer_id: int) -> int:
     # An unknown customer must not read as a customer who owes nothing.
     if store.fetch_one("SELECT id FROM customers WHERE id = ?", (customer_id,)) is None:
         raise NotFoundError(f"customer {customer_id} does not exist", code="not_found")
-    # Summed in Python, not SQL SUM: each amount is within the storable
-    # bound, but a long ledger's total can pass SQLite's signed 64-bit
-    # sum and raise a raw integer-overflow error instead of answering.
-    charges = store.fetch_all(
+    total = _sum_cents(
+        store,
         "SELECT ch.amount_cents AS amount_cents FROM charges ch "
         "JOIN rentals rt ON rt.id = ch.rental_id "
         "JOIN reservations r ON r.id = rt.reservation_id WHERE r.customer_id = ?",
-        (customer_id,),
+        customer_id,
+        "amount_cents",
+    )
+    # Counter sales on account with no rental are receivables of their
+    # own; ones tied to a rental already sit in the charge total.
+    total += _sum_cents(
+        store,
+        "SELECT total_cents FROM consumable_sales "
+        "WHERE customer_id = ? AND settlement = 'account' AND charge_id IS NULL",
+        customer_id,
+        "total_cents",
     )
     payments = store.fetch_all(
         "SELECT kind, note, amount_cents FROM payments "
         "WHERE customer_id = ? AND kind IN ('payment', 'writeoff', 'refund')",
         (customer_id,),
     )
-    # Counter sales on account with no rental are receivables of their
-    # own; ones tied to a rental already sit in the charge total.
-    account_sales = store.fetch_all(
-        "SELECT total_cents FROM consumable_sales "
-        "WHERE customer_id = ? AND settlement = 'account' AND charge_id IS NULL",
-        (customer_id,),
+    total += sum(
+        payment_balance_effect(payment["kind"], payment["note"], int(payment["amount_cents"]))
+        for payment in payments
     )
-    total = sum(int(charge["amount_cents"]) for charge in charges)
-    total += sum(int(sale["total_cents"]) for sale in account_sales)
-    for payment in payments:
-        if payment["kind"] == "refund" and is_deposit_refund(payment["note"]):
-            continue
-        if payment["kind"] == "refund":
-            total += int(payment["amount_cents"])
-        else:
-            total -= int(payment["amount_cents"])
     return total
 
 

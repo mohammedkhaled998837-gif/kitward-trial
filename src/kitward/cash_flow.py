@@ -60,9 +60,9 @@ from kitward.cash_flow_support import WEEK as _WEEK
 from kitward.cash_flow_support import Instant, cash_movements, is_internal_deposit
 from kitward.cash_flow_support import Week as _Week
 from kitward.cash_flow_support import week_starts as _week_starts
-from kitward.errors import NotFoundError
-from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.reports_support import checked_window_pair
+from kitward.store import Store, coded_id
+from kitward.timeparse import format_instant
 from kitward.trend_support import report_rows as _report_rows
 from kitward.trend_support import required_moment as _moment
 from kitward.validation import require_code
@@ -80,16 +80,11 @@ def cash_flow(
     the payment and charge sides to one customer; an unknown code
     is ``customer_not_found``, never a zero-filled report.
     """
-    start = _moment(starts_at, field="starts_at")
-    end = _moment(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _moment)
     customer_id: int | None = None
     if customer_code is not None:
         code = require_code(customer_code, field="customer_code")
-        row = store.fetch_one("SELECT id FROM customers WHERE code = ?", (code,))
-        if row is None:
-            raise NotFoundError(f"customer {code} not found", code="customer_not_found")
-        customer_id = int(row["id"])
+        customer_id = coded_id(store, "customers", code, message="customer {code} not found")
 
     starts = _week_starts(start, end)
     weeks = [_Week() for _ in starts]

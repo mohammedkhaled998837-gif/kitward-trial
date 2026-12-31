@@ -40,6 +40,7 @@ from test_webui import (
     form_fields,
     import_customers,
     make_screen,
+    post_setup,
     rows,
 )
 
@@ -48,18 +49,7 @@ CAIRO = ZoneInfo("Africa/Cairo")
 
 def _shop(tmp_path: Path, tax_percent: str) -> Screen:
     screen = make_screen(tmp_path, setup=False)
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": tax_percent,
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, tax_percent))
     assert_ok(screen.post("/depot", {"code": "MAIN", "name": "Main depot"}))
     assert_ok(screen.post("/category", {"code": "TOOLS", "name": "Power tools"}))
     import_customers(
@@ -121,18 +111,7 @@ def test_case12a_tax_change_and_word_correction_keep_invoice(tmp_path: Path) -> 
     assert re.search(r"Balance due 1,?100\.00 EGP", before)
 
     # Tax becomes 20%; only a word in the customer name is corrected.
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "20",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, "20"))
     fields = form_fields(screen.get().text, "/customers/CUST-1/edit")
     fields["name"] = "Harbor Build Limited"
     assert_ok(screen.post("/customers/CUST-1/edit", fields))

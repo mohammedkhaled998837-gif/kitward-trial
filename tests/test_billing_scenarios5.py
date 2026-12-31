@@ -223,7 +223,17 @@ def test_working_capital_trend_explains_the_month(db: str, capsys: Capsys) -> No
     # billed 50.00 less settlements 20.00, less deposits taken
     # 100.00, plus deposit refunds 100.00, is 30.00.
     trend = report_cli(
-        db, capsys, "working-capital-trend", "--at", "2026-12-31T23:59:59Z", "--months", "3"
+        db,
+        capsys,
+        "trend",
+        "--metric",
+        "working-capital",
+        "--scope",
+        "shop",
+        "--at",
+        "2026-12-31T23:59:59Z",
+        "--months",
+        "3",
     )
     points = {point["month"]: point for point in trend["points"]}
     assert points["2026-10"]["net_working_capital_cents"] == 0

@@ -4,20 +4,20 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import (
     UTC,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_maintenance_order,
     insert_returned_rental,
     raises_code,
+    seed_maintenance_orders,
     unchanged,
 )
 from conftest import asset_entry as entry
@@ -29,8 +29,7 @@ AS_OF = "2027-01-01T00:00:00Z"
 
 
 def seed_world(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT")
     customer = insert_customer(store, "CUST-1")
 
     star = insert_asset(store, "STAR-1", north, power, replacement_cents=100_000)
@@ -48,75 +47,35 @@ def seed_world(store: Store) -> None:
         (power, north),
     )
 
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        customer,
-        [star],
-        checked_out_at="2026-02-01T00:00:00Z",
-        due_at="2026-02-11T00:00:00Z",
-        deposit_held_cents=50_000,
+        [
+            (1, customer, [star], "2026-02-01T00:00:00Z", "2026-02-11T00:00:00Z", 50_000),
+            (2, customer, [paid], "2026-02-01T00:00:00Z", "2026-02-06T00:00:00Z", 50_000),
+            (3, customer, [half, pair], "2026-03-01T00:00:00Z", "2026-03-06T00:00:00Z", 50_000),
+            (4, customer, [loss], "2026-03-01T00:00:00Z", "2026-03-03T00:00:00Z", 50_000),
+            (5, customer, [free], "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", 50_000),
+        ],
     )
     insert_charge(store, 1, "rental", 90_000, "2026-03-01T00:00:00Z")
     insert_charge(store, 1, "late", 10_000, "2026-04-01T00:00:00Z")
     insert_charge(store, 1, "rental", 999_999, "2027-02-01T00:00:00Z")
-    insert_maintenance_order(
-        store, star, "2026-05-01T00:00:00Z", "done", 20_000, ends_at="2026-05-02T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, star, "2026-06-01T00:00:00Z", "scheduled", 999_999, ends_at="2026-06-02T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, star, "2027-02-01T00:00:00Z", "done", 888_888, ends_at="2027-02-02T00:00:00Z"
-    )
-
-    insert_returned_rental(
+    seed_maintenance_orders(
         store,
-        2,
-        customer,
-        [paid],
-        checked_out_at="2026-02-01T00:00:00Z",
-        due_at="2026-02-06T00:00:00Z",
-        deposit_held_cents=50_000,
+        [
+            (star, "2026-05-01T00:00:00Z", "done", 20_000, "2026-05-02T00:00:00Z"),
+            (star, "2026-06-01T00:00:00Z", "scheduled", 999_999, "2026-06-02T00:00:00Z"),
+            (star, "2027-02-01T00:00:00Z", "done", 888_888, "2027-02-02T00:00:00Z"),
+        ],
     )
     insert_charge(store, 2, "rental", 60_000, "2026-02-01T00:00:00Z")
     insert_charge(store, 2, "damage", -5_000, "2026-02-06T00:00:00Z")
     insert_charge(store, 2, "cleaning", 999, "2026-02-06T00:00:00Z")
     insert_charge(store, 2, "delivery", 888, "2026-02-06T00:00:00Z")
-
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [half, pair],
-        checked_out_at="2026-03-01T00:00:00Z",
-        due_at="2026-03-06T00:00:00Z",
-        deposit_held_cents=50_000,
-    )
     insert_charge(store, 3, "rental", 100_001, "2026-03-01T00:00:00Z")
-
-    insert_returned_rental(
-        store,
-        4,
-        customer,
-        [loss],
-        checked_out_at="2026-03-01T00:00:00Z",
-        due_at="2026-03-03T00:00:00Z",
-        deposit_held_cents=50_000,
-    )
     insert_charge(store, 4, "rental", 10_000, "2026-03-01T00:00:00Z")
     insert_maintenance_order(
         store, loss, "2026-04-01T00:00:00Z", "done", 30_000, ends_at="2026-04-02T00:00:00Z"
-    )
-
-    insert_returned_rental(
-        store,
-        5,
-        customer,
-        [free],
-        checked_out_at="2026-03-01T00:00:00Z",
-        due_at="2026-03-02T00:00:00Z",
-        deposit_held_cents=50_000,
     )
     insert_charge(store, 5, "rental", 7_000, "2026-03-01T00:00:00Z")
 

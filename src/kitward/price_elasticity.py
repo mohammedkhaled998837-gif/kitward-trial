@@ -38,7 +38,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.elasticity_data import _assets, _changes_by_asset, _history_sound
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import NotFoundError, StateError
 from kitward.price_elasticity_measure import MAX_LIMIT as _MAX_LIMIT
 from kitward.price_elasticity_measure import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
 from kitward.price_elasticity_measure import Instant
@@ -49,6 +49,7 @@ from kitward.price_elasticity_measure import percent as _percent
 from kitward.price_elasticity_measure import revenue_events as _revenue_events
 from kitward.price_elasticity_measure import rounded as _rounded
 from kitward.price_elasticity_measure import side as _side
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_code, require_int
@@ -197,15 +198,13 @@ def elasticity_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Refuses mappings that did not come from :func:`elasticity_report`.
     """
-    changes = report.get("changes") if isinstance(report, Mapping) else None
-    if not isinstance(changes, list) or not all(
-        isinstance(e, Mapping)
-        and "change_id" in e
-        and isinstance(e.get("before"), Mapping)
-        and isinstance(e.get("after"), Mapping)
-        for e in changes
-    ):
-        raise ValidationError("report did not come from elasticity_report", code="bad_report")
+    changes = _checked_report_entries(
+        report,
+        "changes",
+        "report did not come from elasticity_report",
+        ("change_id",),
+        mapping_keys=("before", "after"),
+    )
     keys = [
         "change_id",
         "asset_code",

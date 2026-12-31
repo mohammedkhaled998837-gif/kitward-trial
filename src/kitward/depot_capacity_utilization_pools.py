@@ -28,15 +28,13 @@ BANDS = ("over_capacity", "critical", "high", "moderate", "low", "zero_limit", "
 
 
 def moment(value: Instant, *, field: str) -> datetime:
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         naive_message=f"{field} must carry a UTC offset",
         type_message=f"{field} must be an aware datetime",
         micro_message=f"{field} must not carry fractional seconds",
     )
-    assert result is not None  # a required instant never defaults
-    return result
 
 
 def checked_limits(

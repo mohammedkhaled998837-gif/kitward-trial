@@ -32,7 +32,7 @@ def share(part: int, whole: int) -> float | None:
 
 def moment(value: Instant, *, field: str) -> datetime:
     """A whole-second instant; fractional or offset-less refused."""
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         fractional_message=f"{field} must be a whole second",
@@ -40,8 +40,6 @@ def moment(value: Instant, *, field: str) -> datetime:
         type_message=f"{field} must be an aware datetime",
         micro_message=f"{field} must be a whole second",
     )
-    assert result is not None  # a required instant never defaults
-    return result
 
 
 def band(current_net: int, prior_net: int) -> str:

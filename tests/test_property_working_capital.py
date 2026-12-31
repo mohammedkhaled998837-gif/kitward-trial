@@ -1,12 +1,13 @@
 """Property working capital: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E401, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import calendar, random; from datetime import datetime, timedelta; from fractions import Fraction; from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_vendor, raises_code, run_cli_json, seed_cli,
+import calendar; from datetime import datetime, timedelta; from fractions import Fraction; from typing import Any; import pytest
+from conftest import (audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_vendor, raises_code, run_cli_json,
     UTC,
     ymd_h as D, stamp_or_none as stamp,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, seed_cli_rental, seed_fulfilled_rental, assert_bad_instants_refused, sweep_cases, insert_reservation_lines
 from kitward import working_capital as wc; from kitward.errors import ValidationError; from kitward.store import Store
 def two(fr): return ((fr * 100 + Fraction(1, 2)).numerator // (fr * 100 + Fraction(1, 2)).denominator) / 100
 pct = lambda part, total: None if total <= 0 else two(Fraction(part * 100, total))  # noqa: E731
@@ -31,11 +32,12 @@ def seed(store):
     depot = insert_depot(store, "NORTH"); cat = insert_category(store, "POWER"); asset = insert_asset(store, "GEN-1", depot, cat)
     custs = {c: insert_customer(store, c, blocked=b, credit_limit_cents=lim) for c, b, lim in CUSTS}; vends = {c: insert_vendor(store, c, n) for c, n in VENDORS.items()}
     for rid, (cust, out, held, charges, payments) in enumerate(RENTALS, 1):
-        store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (?, ?, ?, ?, 'fulfilled', ?)", (rid, custs[cust], stamp(out), stamp(out + timedelta(days=30)), stamp(out)))
-        store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)", (rid, asset))
-        store.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 'returned', ?, ?)",
-            (rid, rid, stamp(out), stamp(out + timedelta(days=2)), stamp(out + timedelta(days=2)), held, stamp(out)))
-        for at, amount in charges: store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)", (rid, amount, stamp(at)))
+        reservation, rental = seed_fulfilled_rental(store, custs[cust], out,
+            out + timedelta(days=2), out + timedelta(days=2),
+            [("rental", amount, at) for at, amount in charges],
+            deposit_held_cents=held, ends=out + timedelta(days=30))
+        assert (reservation, rental) == (rid, rid)
+        insert_reservation_lines(store.connection.execute, rid, [(asset, 10000, 50000)])
         for payer, at, kind, amount, note in payments:
             store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, created_at) VALUES (?, ?, ?, ?, ?, ?)", (custs[payer], rid, kind, amount, note, stamp(at)))
     for payer, at, kind, amount, note in UNLINKED:
@@ -125,12 +127,10 @@ def model(as_of, trailing=365, months=12, limit=None):
     return {"as_of": stamp(as_of), "trailing_days": trailing, "trailing_starts_at": stamp(start), "totals": totals, "purchase_obligations": oblig,
         "customers": rows if limit is None else rows[:limit], "customer_count": len(rows), "trend": trend}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store); before = audit_count(store); rng = random.Random(20261227); seen = set()
+    seed(store); before = audit_count(store); seen = set()
     cnt = dict.fromkeys(("truncated", "dso_none", "ratio_none", "over", "credit", "custody", "future_po", "negative_nwc"), 0)
     fixed = [D(2025, 1, 1, 0), D(2025, 6, 2), D(2025, 12, 1), D(2026, 2, 12), D(2026, 4, 20), D(2026, 6, 2, 0), D(2026, 6, 16), datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC), D(2026, 7, 2)]
-    cases = [(at, 365, 12, None) for at in fixed]
-    for _ in range(160):
-        at = D(2025, 5, 1, 0) + timedelta(seconds=rng.randrange(0, 460 * 86400)); cases.append((at, rng.choice((1, 30, 90, 365, 3650)), rng.choice((1, 3, 12, 36)), rng.choice((None, 1, 3, 1000))))
+    cases, _ = sweep_cases([(at, 365, 12, None) for at in fixed], lambda rng: (D(2025, 5, 1, 0) + timedelta(seconds=rng.randrange(0, 460 * 86400)), rng.choice((1, 30, 90, 365, 3650)), rng.choice((1, 3, 12, 36)), rng.choice((None, 1, 3, 1000))), seed=20261227)
     for at, trailing, months, limit in cases:
         report = wc.working_capital_report(store, as_of=stamp(at), trailing_days=trailing, months=months, limit=limit)
         assert report == model(at, trailing, months, limit); totals = report["totals"]; seen.add(totals["band"])
@@ -149,10 +149,11 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
          ("net_working_capital", "total"), ("purchase_received_memo", "memo"), ("purchase_unreceived_memo", "memo"))]
     tie = Store.open(tmp_path / "tie.db"); depot = insert_depot(tie, "NORTH"); cat = insert_category(tie, "POWER")
     asset = insert_asset(tie, "GEN-1", depot, cat); cust = insert_customer(tie, "CUST-1")  # ratio tie world below
-    tie.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-01-01T09:00:00Z', '2026-01-03T09:00:00Z', 'fulfilled', '2026-01-01T09:00:00Z')", (cust,))
-    tie.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (1, ?, 10000, 50000)", (asset,))
-    tie.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (1, 1, '2026-01-01T09:00:00Z', '2026-01-03T09:00:00Z', '2026-01-03T09:00:00Z', 'returned', 200, '2026-01-01T09:00:00Z')")
-    tie.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (1, 'rental', 201, '2026-01-02T09:00:00Z')")
+    assert seed_fulfilled_rental(tie, cust, "2026-01-01T09:00:00Z",
+        "2026-01-03T09:00:00Z", "2026-01-03T09:00:00Z",
+        (("rental", 201, "2026-01-02T09:00:00Z"),),
+        deposit_held_cents=200) == (1, 1)
+    insert_reservation_lines(tie.connection.execute, 1, [(asset, 10000, 50000)])
     tie.connection.commit(); tied = wc.working_capital_report(tie, as_of="2026-02-01T00:00:00Z"); tie.close()
     assert tied["totals"]["current_ratio"] == 1.01 and tied["totals"]["band"] == "adequate"  # 201/200 = 1.005 half-up
     seed(store); at = D(2026, 7, 1, 0)
@@ -164,24 +165,19 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     report = model(at); rows = wc.working_capital_rows(report)
     assert sum(r["signed_cents"] for r in rows[:4]) == rows[4]["signed_cents"] == report["totals"]["net_working_capital_cents"]
     assert [r["component"] for r in rows] == ["receivables", "deposit_over_refunded", "customer_credit", "deposit_custody_held", "net_working_capital", "purchase_received_memo", "purchase_unreceived_memo"]
-    for foreign in ({}, [], {"totals": {}}, {"totals": report["totals"]}, {"purchase_obligations": report["purchase_obligations"]}):
-        with raises_code(ValidationError, "bad_report"): wc.working_capital_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(wc.working_capital_rows, {}, [], {"totals": {}}, {"totals": report["totals"]}, {"purchase_obligations": report["purchase_obligations"]})
     for kwargs, code in (({"as_of": "junk", "trailing_days": 0}, "bad_time"), ({"trailing_days": 0, "months": 0}, "bad_int"), ({"months": 0, "limit": 0}, "bad_int")):
         with raises_code(ValidationError, code): wc.working_capital_report(store, **{"as_of": stamp(at), **kwargs})  # type: ignore[arg-type]
     for field in ("trailing_days", "months", "limit"):
         for bad in (0, -1, 3651, True, 1.5, "30", 10**5000):
             with raises_code(ValidationError, "bad_int", short=True): wc.working_capital_report(store, as_of=stamp(at), **{field: bad})  # type: ignore[arg-type]
-    for bad in ("2026-07-01T00:00:00.500Z", "2026-07-01T00:00:00", "2026-07-01", "", "x" * 5000, 20260701, datetime(2026, 7, 1),
-            datetime(2026, 7, 1, tzinfo=OffsetlessTz()), datetime(2026, 7, 1, tzinfo=BrokenTz()), datetime(2026, 7, 1, tzinfo=WideTz()),
-            datetime(2026, 7, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time", short=True): wc.working_capital_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: wc.working_capital_report(store, as_of=bad), bad_instants(at, *broken_tz_instants(at)))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); store = Store.open(db)
-    asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]; cat = store.fetch_one("SELECT id FROM categories WHERE code = 'TOOLS'")["id"]
-    store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', 'fulfilled', '2026-02-01T09:00:00Z')", (cust,))
-    store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (1, ?, 2500, 10000)", (asset,))
-    store.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (1, 1, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', '2026-02-13T09:00:00Z', 'returned', 10000, '2026-02-01T09:00:00Z')")
-    store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (1, 'rental', 30001, '2026-02-10T09:00:00Z'), (1, 'damage', -5000, '2026-02-13T09:00:00Z')")
+    store, _asset, cust = seed_cli_rental(db, capsys, returned="2026-02-13T09:00:00Z",
+        charges=(("rental", 30001, "2026-02-10T09:00:00Z"),
+                 ("damage", -5000, "2026-02-13T09:00:00Z")),
+        deposit_held_cents=10000)
+    cat = store.fetch_one("SELECT id FROM categories WHERE code = 'TOOLS'")["id"]
     store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, created_at) VALUES (?, 1, 'payment', 20000, '', '2026-02-14T09:00:00Z'), (?, 1, 'refund', 4000, 'deposit refund', '2026-02-14T09:00:00Z')", (cust, cust))
     vendor = insert_vendor(store, "VEND-1", "Vendor One"); store.connection.execute("INSERT INTO purchase_orders(id, vendor_id, status, ordered_at, created_at) VALUES (1, ?, 'placed', '2026-02-01T09:00:00Z', '2026-02-01T09:00:00Z')", (vendor,))
     store.connection.execute("INSERT INTO purchase_order_lines(po_id, category_id, description, quantity, unit_cost_cents, received_quantity) VALUES (1, ?, 'Drill', 4, 2500, 1)", (cat,))
@@ -190,8 +186,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert code == 0 and doc == expected and doc["totals"]["receivables_cents"] == 5001
     code, rows = run_cli_json(db, capsys, "report", "working-capital-rows", "--at", "2026-03-01T02:00:00+02:00")
     assert code == 0 and rows[4]["component"] == "net_working_capital" and rows[5]["signed_cents"] == -2500
-    for extra in (("--limit", "0"), ("--months", "37"), ("--trailing-days", "0")):
-        code, doc = run_cli_json(db, capsys, "report", "working-capital", "--at", "2026-03-01T00:00:00Z", *extra)
-        assert code == 2 and doc["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "working-capital", "--at", "junk")
-    assert caught.value.code == 2
+    at = ("report", "working-capital", "--at", "2026-03-01T00:00:00Z")
+    assert_cli_law_tail(db, capsys, at,
+        bad_int=(("--limit", "0"), ("--months", "37"),
+                 ("--trailing-days", "0")),
+        junk=(("report", "working-capital", "--at", "junk"),))

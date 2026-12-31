@@ -307,6 +307,21 @@ def hire_cli(
     return int(reservation_id), int(rental["id"])
 
 
+def hire_february_cli(
+    db: str,
+    capsys: Capsys,
+    asset_code: str,
+    deposit: str,
+    *,
+    customer_code: str = "CUST-1",
+    ends_at: str = "2026-02-04T09:00:00Z",
+) -> tuple[int, int]:
+    """Standard February hire: out 2026-02-02 09:00Z, back ``ends_at``."""
+    return hire_cli(
+        db, capsys, customer_code, "2026-02-02T09:00:00Z", ends_at, asset_code, deposit=deposit
+    )
+
+
 def return_rental_cli(
     db: str,
     capsys: Capsys,
@@ -350,7 +365,17 @@ def charge_rental_cli(
     note: str | None = None,
 ) -> Any:
     """Add one charge to a rental through the CLI."""
-    args = ["rental", "charge", rental_id, "--kind", kind, "--amount", amount]
+    args = [
+        "rental",
+        "charge",
+        rental_id,
+        "--kind",
+        kind,
+        "--amount",
+        amount,
+        "--taxed",
+        "no" if kind == "other" else "yes",
+    ]
     return _run_with_options(db, capsys, args, [("--note", note)])
 
 

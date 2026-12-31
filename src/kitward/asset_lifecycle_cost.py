@@ -31,6 +31,8 @@ from typing import Any
 from kitward.asset_lifecycle_cost_cohort import load as _load
 from kitward.asset_lifecycle_cost_entry import asset_entry as _asset_entry
 from kitward.asset_lifecycle_cost_entry import percent as _percent
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.asset_report_support import checked_int as _checked_int
 from kitward.asset_report_support import evaluation_instant as _evaluation_instant
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
@@ -98,8 +100,7 @@ def lifecycle_cost_report(
         for row in in_scope
     ]
     entries.sort(key=lambda entry: (entry["net_position_cents"], entry["asset_code"]))
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
 
     def rollup(table: str, key: str) -> list[dict[str, Any]]:
         result = []
@@ -152,7 +153,7 @@ def lifecycle_cost_report(
         "salvage_percent": salvage_percent,
         "assets": entries[:cap] if cap is not None else entries,
         "totals": totals,
-        "by_band": {band: sum(1 for entry in entries if entry["band"] == band) for band in _BANDS},
+        "by_band": _band_counts(entries, _BANDS),
         "by_depot": rollup("depots", "depot_code"),
         "by_category": rollup("categories", "category_code"),
     }

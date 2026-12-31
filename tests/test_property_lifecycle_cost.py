@@ -1,13 +1,14 @@
 """Property lifecycle cost: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta; from fractions import Fraction; import pytest
-from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+from datetime import datetime, timedelta; from fractions import Fraction; import pytest
+from conftest import (insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json,
     UTC,
     merged_seconds as merged,
-    unchanged, round_half_away as rnd, fraction_2dp as two, percent_2dp as pct,
+    round_half_away as rnd, fraction_2dp as two, percent_2dp as pct,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_cli_rental, assert_bad_instants_refused, seeded_unchanged, sweep_cases, insert_reservation_lines
 from kitward import asset_lifecycle_cost as lc; from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 BANDS = ("recovered", "near", "behind", "deep", "no_revenue", "no_cost")
 D = lambda y, m, d, h=9: datetime(y, m, d, h, tzinfo=UTC); stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
@@ -38,7 +39,7 @@ def seed(store):
         ids[code] = insert_asset(store, code, depots[depot], cats[cat], status=status, replacement_cents=repl); store.connection.execute("UPDATE assets SET created_at = ? WHERE code = ?", (stamp(created), code))
     for rid, (status, starts, ends, lines, out, charges) in enumerate(RES, 1):
         store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?)", (rid, cust, stamp(starts), stamp(ends), status, stamp(starts)))
-        for code in lines: store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)", (rid, ids[code]))
+        insert_reservation_lines(store.connection.execute, rid, [(ids[code], 10000, 50000) for code in lines])
         if out is not None:
             returned = ends if status == "fulfilled" else None
             store.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -106,16 +107,12 @@ def model(moment, life=10, salvage=10, depot=None, cat=None, limit=None):
         "by_band": {band: sum(e["band"] == band for e in entries) for band in BANDS}, "by_depot": rollup(("NORTH", "SOUTH", "EAST", "WEST"), "depot_code"),
         "by_category": rollup(("POWER", "HAND", "EMPTY"), "category_code")}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         seen = dict.fromkeys((*BANDS, "past", "fully", "maint_exceeds", "never", "downtime", "not_recovered", "truncated", "filtered", "excluded", "unattributed", "no_projection", "zero_booked", "tie"), 0)
         cases = [(D(2026, 1, 1, 0), 10, 10, None, None, None), (D(2025, 1, 1, 0), 5, 10, None, None, None), (D(2025, 5, 1, 0), 50, 90, None, None, 3), (D(2026, 6, 1, 0), 5, 10, "NORTH", None, None),
             (D(2024, 2, 1, 0), 1, 0, None, "POWER", 1), (D(2028, 1, 1, 0), 1, 0, None, None, None), (D(2023, 1, 1, 0), 10, 10, None, None, None), (D(2026, 7, 1, 0), 3, 33, "WEST", None, None), (D(2026, 7, 1, 0), 2, 0, None, "EMPTY", 1000)]
-        for _ in range(160):
-            moment = D(2023, 6, 1, 0) + timedelta(days=rng.randrange(0, 1800), hours=rng.randrange(0, 24))
-            cases.append((moment, rng.choice((1, 2, 3, 5, 10, 50)), rng.choice((0, 10, 33, 90)),
-                rng.choice((None, None, "NORTH", "EAST", "WEST")), rng.choice((None, None, "POWER", "EMPTY")), rng.choice((None, 1, 3, 1000))))
+        cases, _ = sweep_cases(cases, lambda rng: (D(2023, 6, 1, 0) + timedelta(days=rng.randrange(0, 1800), hours=rng.randrange(0, 24)), rng.choice((1, 2, 3, 5, 10, 50)), rng.choice((0, 10, 33, 90)),
+            rng.choice((None, None, "NORTH", "EAST", "WEST")), rng.choice((None, None, "POWER", "EMPTY")), rng.choice((None, 1, 3, 1000))), seed=20261227)
         for moment, life, salvage, depot, cat, limit in cases:
             got = lc.lifecycle_cost_report(store, as_of=stamp(moment), life_years=life, salvage_percent=salvage, depot_code=depot, category_code=cat, limit=limit)
             assert got == model(moment, life, salvage, depot, cat, limit); full = model(moment, life, salvage, depot, cat)
@@ -144,8 +141,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     rows = lc.lifecycle_cost_rows(lc.lifecycle_cost_report(store, as_of=stamp(moment), life_years=5, limit=2))
     assert [r["asset_code"] for r in rows] == [e["asset_code"] for e in full["assets"][:2]]
     assert all(rows[i][k] == full["assets"][i][k] for i in range(2) for k in rows[i]) and "reasons" not in rows[0]
-    for foreign in ({}, {"assets": "x"}, {"assets": [{"nope": 1}]}, []):
-        with raises_code(ValidationError, "bad_report"): lc.lifecycle_cost_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(lc.lifecycle_cost_rows, {}, {"assets": "x"}, {"assets": [{"nope": 1}]}, [])
     for code in ("NOPE-1", "gen-1"):
         with raises_code(NotFoundError, "asset_not_found"): lc.asset_lifecycle_cost(store, code, as_of=stamp(moment))
     with raises_code(ValidationError, "bad_time"): lc.asset_lifecycle_cost(store, "FUT-1", as_of=stamp(moment))
@@ -168,26 +164,20 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     for field, code in (("depot_code", "depot_not_found"), ("category_code", "category_not_found")):
         with raises_code(NotFoundError, code): lc.lifecycle_cost_report(store, as_of=stamp(moment), **{field: "north"})  # type: ignore[arg-type]
         with raises_code(ValidationError, "bad_code"): lc.lifecycle_cost_report(store, as_of=stamp(moment), **{field: "not a code!"})  # type: ignore[arg-type]
-    for bad in ("2026-06-01T00:00:00.500Z", "2026-06-01T00:00:00", "2026-06-01", "", "x" * 5000, 20260601, b"2026-06-01",
-            datetime(2026, 6, 1), datetime(2026, 6, 1, tzinfo=OffsetlessTz()), datetime(2026, 6, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time", short=True): lc.lifecycle_cost_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: lc.lifecycle_cost_report(store, as_of=bad), bad_instants(moment, b"2026-06-01"))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); store = Store.open(db)
-    asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
-    store.connection.execute("UPDATE assets SET created_at = '2025-01-01T00:00:00Z' WHERE id = ?", (asset,))
-    store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', 'fulfilled', '2026-02-01T09:00:00Z')", (cust,))
-    store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (1, ?, 2500, 10000)", (asset,))
-    store.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, created_at) VALUES (1, 1, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', '2026-02-12T09:00:00Z', 'returned', '2026-02-01T09:00:00Z')")
-    store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (1, 'rental', 30001, '2026-02-10T09:00:00Z')")
+    def age_asset(store, asset, cust):
+        store.connection.execute("UPDATE assets SET created_at = '2025-01-01T00:00:00Z' WHERE id = ?", (asset,))
+    store, asset, _cust = seed_cli_rental(db, capsys, before=age_asset)
     store.connection.execute("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (?, 'service', '2026-02-11T09:00:00Z', '2026-02-12T09:00:00Z', 'done', 1000, '2026-02-01T09:00:00Z')", (asset,))
     store.connection.commit(); expected = lc.lifecycle_cost_report(store, as_of="2026-03-01T00:00:00Z", life_years=5, depot_code="MAIN"); store.close()
     code, doc = run_cli_json(db, capsys, "report", "asset-lifecycle-cost", "--at", "2026-03-01T00:00:00Z", "--life-years", "5", "--depot", "MAIN")
     assert code == 0 and doc == expected and doc["assets"][0]["revenue_cents"] == 30001 and doc["salvage_percent"] == 10
     code, rows = run_cli_json(db, capsys, "report", "asset-lifecycle-cost-rows", "--at", "2026-03-01T02:00:00+02:00", "--category", "TOOLS", "--limit", "1")
     assert code == 0 and len(rows) == 1 and rows[0]["asset_code"] == "DRILL-1" and rows[0]["revenue_cents"] == 30001
-    code, doc = run_cli_json(db, capsys, "report", "asset-lifecycle-cost", "--at", "2026-03-01T00:00:00Z", "--depot", "NOPE")
-    assert code == 1 and doc["error"] == "depot_not_found"
-    for extra in (("--limit", "0"), ("--life-years", "0"), ("--life-years", "51")):
-        code, doc = run_cli_json(db, capsys, "report", "asset-lifecycle-cost", "--at", "2026-03-01T00:00:00Z", *extra); assert code == 2 and doc["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "asset-lifecycle-cost", "--at", "junk")
-    assert caught.value.code == 2
+    at = ("report", "asset-lifecycle-cost", "--at", "2026-03-01T00:00:00Z")
+    assert_cli_law_tail(db, capsys, at,
+        not_found=((("--depot", "NOPE"), "depot_not_found"),),
+        bad_int=(("--limit", "0"), ("--life-years", "0"),
+                 ("--life-years", "51")),
+        junk=(("report", "asset-lifecycle-cost", "--at", "junk"),))

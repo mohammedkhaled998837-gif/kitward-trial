@@ -25,6 +25,34 @@ MAX_MONTHS = 600
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def month_labels(
+    start: datetime,
+    end: datetime,
+    *,
+    include_end_month: bool,
+    max_months: int | None = None,
+) -> list[str]:
+    """``YYYY-MM`` labels from ``start``'s month through the last included.
+
+    The caller decides whether ``end``'s own month counts, because each
+    report's window law differs at the boundary; the walk, the label
+    spelling and the span cap are the same everywhere.
+    """
+    last = (end.year, end.month)
+    if not include_end_month:
+        last = (end.year - 1, 12) if end.month == 1 else (end.year, end.month - 1)
+    labels: list[str] = []
+    year, month = start.year, start.month
+    while (year, month) <= last:
+        labels.append(f"{year:04d}-{month:02d}")
+        month += 1
+        if month > 12:
+            year, month = year + 1, 1
+        if max_months is not None and len(labels) > max_months:
+            raise ValidationError(f"window spans more than {max_months} months", code="bad_window")
+    return labels
+
+
 def _clean(text: str) -> str:
     """Stripped text, or blank for non-text; callers refuse blank their own way."""
     return text.strip() if isinstance(text, str) else ""

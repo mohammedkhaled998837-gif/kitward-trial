@@ -1,14 +1,15 @@
 """Property kit utilisation: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702, SIM905, B905, RUF007 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702, SIM905, B905, RUF007 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction; import pytest
-from conftest import (audit_count, cli_ok, insert_asset, insert_category, insert_customer,
+from conftest import (cli_ok, insert_asset, insert_category, insert_customer,
     insert_depot, insert_kit, insert_reservation, raises_code, run_cli_json, seed_cli,
     UTC,
-    unchanged, stamp,
+    stamp,
 )
+from cli_law_helpers import assert_bad_limits_refused, assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, assert_bad_instants_refused, seeded_unchanged, sweep_cases
 from kitward import kit_utilization as ku; from kitward.store import Store
 from kitward.errors import NotFoundError, ValidationError
 def M(d, h=9, mi=0, s=0, m=2): return datetime(2026, m, d, h, mi, s, tzinfo=UTC)
@@ -128,17 +129,12 @@ def model(start, end, kit_code=None, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": window,
             "kits": shown, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):  # reads write nothing
-        rng = random.Random(20260202)
+    with seeded_unchanged(store, world):
         cases = [(M(1), M(1, m=3), None, None), (M(3), M(5), None, None),  # KIT-C fully booked
             (M(15), M(17), None, 2), (M(10), M(12), "KIT-D", None),  # idle kit
             (M(2), M(10), "KIT-EMPTY", None), (M(6), M(8), None, 1)]
-        for _ in range(160):
-            start = M(1) + timedelta(hours=rng.randrange(0, 650), seconds=rng.choice([0, 1, 3599]))
-            end = start + timedelta(hours=rng.randrange(1, 520), seconds=rng.choice([0, 1]))
-            cases.append((start, end, rng.choice([None, None, *KITS]),
-                          rng.choice([None, None, 1, 2, 3, 1000])))
+        cases, _ = sweep_cases(cases, lambda rng: ((start := M(1) + timedelta(hours=rng.randrange(0, 650), seconds=rng.choice([0, 1, 3599]))), start + timedelta(hours=rng.randrange(1, 520), seconds=rng.choice([0, 1])), rng.choice([None, None, *KITS]),
+            rng.choice([None, None, 1, 2, 3, 1000])), seed=20260202)
         cnt = dict.fromkeys("truncated filtered empty idle fully unrentable peak3 whole".split(), 0)
         for start, end, kit_code, limit in cases:
             report = ku.kit_utilization_report(store, start, end, kit_code=kit_code, limit=limit)
@@ -170,8 +166,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     assert rows == [{k: v for k, v in e.items() if k not in
                      ("least_booked_components", "most_booked_components", "components")}
                     for e in fleet["kits"]]
-    for foreign in ({}, {"kits": "x"}, {"kits": [{"kit_code": "KIT-A"}]}, []):
-        with raises_code(ValidationError, "bad_report"): ku.kit_utilization_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(ku.kit_utilization_rows, {}, {"kits": "x"}, {"kits": [{"kit_code": "KIT-A"}]}, [])
     far = start + timedelta(days=3660)  # exactly the cap, admitted model-exact
     assert ku.kit_utilization_report(store, start, far) == model(start, far)
     with raises_code(ValidationError, "bad_window"):
@@ -195,18 +190,10 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         ((start, end), {"kit_code": 7}, ValidationError, "blank")]
     for args, kwargs, error, code in stacked:
         with raises_code(error, code): ku.kit_utilization_report(store, *args, **kwargs)  # type: ignore[arg-type]
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"):
-            ku.kit_utilization_report(store, start, end, limit=bad_limit)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: ku.kit_utilization_report(store, start, end, limit=bad))
     for limit in (1, 1000):  # admitted bounds, model-exact
         assert ku.kit_utilization_report(store, start, end, limit=limit) == model(start, end, limit=limit)
-    bad_instants = ["2026-02-02T09:00:00.500Z", "2026-02-02T09:00:00", "2026-02-02", "",
-        None, 20260202, b"2026-02-02T09:00:00Z", datetime(2026, 2, 2, 9, 0),
-        datetime(2026, 2, 2, 9, 0, 0, 500000, tzinfo=UTC)]
-    for bad in bad_instants:
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True):
-                ku.kit_utilization_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: ku.kit_utilization_report(store, s, e), bad_instants(start, None, b"2026-02-02T09:00:00Z", oversized=False), (start, end))
     # Single view judges the code shape before the window, existence after it.
     with raises_code(ValidationError, "bad_code"): ku.kit_utilization(store, "not a kit!", end, start)
     with raises_code(ValidationError, "bad_window"): ku.kit_utilization(store, "NOPE", end, start)
@@ -236,15 +223,10 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
         "--kit", "KIT-A", "--limit", "1")
     assert code == 0 and rows == [{k: v for k, v in kit.items() if k not in
         ("least_booked_components", "most_booked_components", "components")}]
-    for extra, status, error in ((("--kit", "NOPE"), 1, "kit_not_found"),
-                                 (("--limit", "0"), 2, "bad_int")):
-        code, err = run_cli_json(db, capsys, "report", "kit-utilization",
-            "--from", "2026-02-02T09:00:00Z", "--to", "2026-02-10T09:00:00Z", *extra)
-        assert code == status and err["error"] == error
-    code, err = run_cli_json(db, capsys, "report", "kit-utilization",
-        "--from", "2026-02-10T09:00:00Z", "--to", "2026-02-02T09:00:00Z")
-    assert code == 2 and err["error"] == "bad_window"  # reversed window
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "kit-utilization",
-                     "--from", "junk", "--to", "2026-02-10T09:00:00Z")
-    assert caught.value.code == 2
+    window = ("report", "kit-utilization", "--from", "2026-02-02T09:00:00Z",
+              "--to", "2026-02-10T09:00:00Z")
+    assert_cli_law_tail(db, capsys, window,
+        not_found=((("--kit", "NOPE"), "kit_not_found"),),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "kit-utilization"),
+                         "2026-02-02T09:00:00Z", "2026-02-10T09:00:00Z"))

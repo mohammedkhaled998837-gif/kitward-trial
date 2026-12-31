@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The monthly trend reports keep four metrics -- revenue, profit,
+  utilization and damage. The other seventeen trend metrics
+  (balance, booking, cancellation, charge, demand, deposit,
+  discount, insurance, invoice, late, lifetime, maintenance,
+  payment, profitability, tax, warranty and working-capital) are
+  removed, because each topic already has an ordinary report;
+  asking for a removed metric is refused by name with the four
+  remaining metrics and that ordinary report. The four remaining
+  metrics' figures are unchanged.
+
 ## 0.31.0
 
 - Trend scaffolding is unified further: shared blank-month builder,

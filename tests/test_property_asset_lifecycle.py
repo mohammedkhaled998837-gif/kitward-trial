@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from cli_law_helpers import assert_cli_law_tail, insert_reservation_lines
 from conftest import (
     UTC,
     BrokenTz,
@@ -116,10 +117,7 @@ def build_world(store: Store):
             "deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (customer, stamp(start), stamp(end), status, quoted, deposit, stamp(BASE)))
         rid = int(cursor.lastrowid or 0)
-        for asset_id, line_rate, line_deposit in lines:
-            conn.execute("INSERT INTO reservation_lines(reservation_id, asset_id, "
-                         "daily_rate_cents, deposit_cents) VALUES (?, ?, ?, ?)",
-                         (rid, asset_id, line_rate, line_deposit))
+        insert_reservation_lines(conn.execute, rid, lines)
         events.append(event(stamp(start), "reservation", "table", rid,
                             {"reservation_id": rid, "customer_code": customers[customer],
                              "status": status, "starts_at": stamp(start), "ends_at": stamp(end),
@@ -417,11 +415,10 @@ def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> N
     assert code == 0
     assert windowed == expected(events, unreadable, start=datetime(2026, 1, 10, tzinfo=UTC),
                                 end=datetime(2026, 2, 1, tzinfo=UTC))
-    for args, exit_code, error in [
-            (("asset", "timeline", "NOPE-1"), 1, "asset_not_found"),
-            (("asset", "timeline", "GEN-1", "--kind", "explosion"), 2, "bad_choice"),
-            (("asset", "timeline", "GEN-1", "--limit", "0"), 2, "bad_int"),
-            (("asset", "timeline", "GEN-1", "--from", "2026-02-02T00:00:00Z",
-              "--to", "2026-02-02T00:00:00Z"), 2, "bad_window")]:
-        code, doc = run_cli_json(db, capsys, *args)
-        assert code == exit_code and doc["error"] == error, (args, doc)
+    assert_cli_law_tail(db, capsys, ("asset", "timeline"),
+        not_found=((("NOPE-1",), "asset_not_found"),),
+        bad_choice=(("GEN-1", "--kind", "explosion"),),
+        bad_int=(("GEN-1", "--limit", "0"),),
+        bad_window=("asset", "timeline", "GEN-1",
+                    "--from", "2026-02-02T00:00:00Z",
+                    "--to", "2026-02-02T00:00:00Z"))

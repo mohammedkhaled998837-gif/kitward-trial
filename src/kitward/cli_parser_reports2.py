@@ -1,10 +1,8 @@
 """Report command group for the CLI parser, second part.
 
 Split from kitward.cli_parser_reports at the booking-cancellations
-seam; called from there in place, so command order and help output
-are unchanged. The cost-structure tail lives in
-kitward.cli_parser_reports2_tail, and the trend reports that follow
-live in kitward.cli_parser_reports3.
+seam; called from there in place. The cost-structure tail lives in
+kitward.cli_parser_reports2_tail.
 """
 
 from __future__ import annotations
@@ -89,10 +87,6 @@ _REPORTS: tuple[tuple[tuple[str, str], tuple[_Option, ...]], ...] = (
             "depot",
             "limit",
         ),
-    ),
-    (
-        ("customer-profitability-trend", "customer-profitability-trend-rows"),
-        ("window", "customer", "limit"),
     ),
     (
         ("asset-utilization-gap", "asset-utilization-gap-rows"),

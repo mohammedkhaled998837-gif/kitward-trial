@@ -39,12 +39,13 @@ from kitward.capacity_planning_support import capital as _capital
 from kitward.capacity_planning_support import checked as _checked
 from kitward.capacity_planning_support import moment as _moment
 from kitward.capacity_planning_support import orders as _orders
-from kitward.capacity_planning_support import percent as _percent
 from kitward.capacity_planning_support import rounded as _rounded
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import ceil_fraction as _ceil
+from kitward.trend_support import fraction_percent as _percent
 from kitward.trend_support import peak_concurrent as _peak
 
 __all__ = ["Instant", "capacity_planning_report", "capacity_rows", "cell_capacity"]
@@ -271,9 +272,9 @@ def cell_capacity(
 
 def capacity_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One scalar row per cell/week; foreign mappings refused."""
-    cells = report.get("cells") if isinstance(report, Mapping) else None
-    if not isinstance(cells, list):
-        raise ValidationError("report is not a capacity plan", code="bad_report")
+    cells = _checked_report_entries(
+        report, "cells", "report is not a capacity plan", list_keys=("weeks",)
+    )
     keys = [
         "week_start",
         "effective_fleet",
@@ -287,8 +288,6 @@ def capacity_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
     rows: list[dict[str, Any]] = []
     for cell in cells:
-        if not isinstance(cell, Mapping) or not isinstance(cell.get("weeks"), list):
-            raise ValidationError("report is not a capacity plan", code="bad_report")
         for week in cell["weeks"]:
             if not isinstance(week, Mapping) or any(key not in week for key in keys):
                 raise ValidationError("report is not a capacity plan", code="bad_report")

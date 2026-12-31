@@ -38,6 +38,7 @@ from kitward.asset_downtime_attribution import attribute as _attribute
 from kitward.asset_downtime_attribution import cause_rows as _cause_rows
 from kitward.asset_downtime_attribution import kind_rows as _kind_rows
 from kitward.asset_downtime_attribution import percent as _percent
+from kitward.asset_report_support import asset_head
 from kitward.asset_report_support import checked_report_assets as _checked_assets
 from kitward.asset_report_support import single_window_asset as _single_window_asset
 from kitward.asset_report_support import window_asset_entries as _window_asset_entries
@@ -45,8 +46,9 @@ from kitward.asset_report_support import window_report_envelope as _window_repor
 from kitward.downtime_data import _assets, _events
 from kitward.errors import ValidationError
 from kitward.markers import stored_moment
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, parse_instant, require_window
+from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import Instant as Instant
 from kitward.trend_support import TrendCall, trend_report
 
@@ -92,10 +94,7 @@ def _asset_entry(
     attributed, attributed_by_kind, downtime_seconds = _attribute(events)
     causes = _cause_rows(events, attributed, downtime_seconds, window_seconds)
     return {
-        "asset_code": row["code"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
+        **asset_head(row, name=False),
         "registered_at": format_instant(registered),
         "partial_window": effective_start > window_start,
         "window_seconds": window_seconds,
@@ -148,9 +147,7 @@ def _report(
     category_code: str | None,
     include_excluded_statuses: bool,
 ) -> dict[str, Any]:
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _instant)
     rows = _assets(store, asset_code, depot_code, category_code)
     events_by_asset, planned_by_asset = _events(store, format_instant(start), format_instant(end))
     entries, excluded_assets, excluded_not_in_service = _window_asset_entries(

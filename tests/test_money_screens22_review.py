@@ -22,7 +22,6 @@ back to 13.00. Refunding it makes custody refunds 70.00 + 7.00 +
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -36,22 +35,15 @@ from conftest import (
     pay_rental_cli,
     refund_deposit_cli,
     return_rental_cli,
-    run_cli_json,
     seed_cli,
     show_rental_cli,
 )
+from money_screen_helpers import cli_correct_payment, cli_correct_refused
 
 
 @pytest.fixture()
 def db(tmp_path: Path) -> str:
     return str(tmp_path / "kitward.db")
-
-
-def _refused(db: str, capsys: Capsys, *args: str) -> dict[str, Any]:
-    code, document = run_cli_json(db, capsys, *args)
-    assert code != 0, (args, document)
-    assert isinstance(document, dict)
-    return document
 
 
 def _position(db: str, capsys: Capsys, rental_id: str) -> tuple[int, int, int, int]:
@@ -89,151 +81,41 @@ def test_deposit_method_refund_releases_only_this_rentals_applied_part(
     pay_rental_cli(db, capsys, "CUST-1", rental_id, "75.00", "cash")
     assert _position(db, capsys, rental_id) == (0, 0, 9_000, 2)
     for method in (" Deposit ", "DEPOSIT"):
-        refused = _refused(
-            db,
-            capsys,
-            "rental",
-            "pay",
-            "--customer",
-            "CUST-1",
-            "--amount",
-            "75.00",
-            "--kind",
-            "refund",
-            "--rental",
-            rental_id,
-            "--method",
-            method,
-            "--note",
-            "payment correction",
-        )
+        refused = cli_correct_refused(db, capsys, rental_id, "75.00", method)
         assert refused["error"] == "refund_exceeds_applied_deposit"
         assert _position(db, capsys, rental_id) == (0, 0, 9_000, 2)
 
-    pay_rental_cli(
-        db,
-        capsys,
-        "CUST-1",
-        rental_id,
-        "20.00",
-        "cash",
-        kind="refund",
-        note="payment correction",
-    )
+    cli_correct_payment(db, capsys, rental_id, "20.00", "cash")
     pay_rental_cli(db, capsys, "CUST-1", rental_id, "20.00", " DePoSiT ")
     assert _position(db, capsys, rental_id) == (0, 2_000, 7_000, 4)
     refund_deposit_cli(db, capsys, rental_id, "70.00", method="cash")
     assert _position(db, capsys, rental_id) == (0, 2_000, 0, 5)
 
-    refused = _refused(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "20.01",
-        "--kind",
-        "refund",
-        "--rental",
-        rental_id,
-        "--method",
-        "DEPOSIT",
-        "--note",
-        "payment correction",
-    )
+    refused = cli_correct_refused(db, capsys, rental_id, "20.01", "DEPOSIT")
     assert refused["error"] == "refund_exceeds_applied_deposit"
     assert _position(db, capsys, rental_id) == (0, 2_000, 0, 5)
 
-    pay_rental_cli(
-        db,
-        capsys,
-        "CUST-1",
-        rental_id,
-        "7.00",
-        " deposit ",
-        kind="refund",
-        note="payment correction",
-    )
+    cli_correct_payment(db, capsys, rental_id, "7.00", " deposit ")
     assert _position(db, capsys, rental_id) == (700, 1_300, 700, 6)
     refund_deposit_cli(db, capsys, rental_id, "7.00", method="cash")
     assert _position(db, capsys, rental_id) == (700, 1_300, 0, 7)
 
-    refused = _refused(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-2",
-        "--amount",
-        "13.00",
-        "--kind",
-        "refund",
-        "--rental",
-        rental_id,
-        "--method",
-        "deposit",
-        "--note",
-        "payment correction",
-    )
+    refused = cli_correct_refused(db, capsys, rental_id, "13.00", "deposit", customer_code="CUST-2")
     assert refused["error"] == "rental_customer_mismatch"
     assert _position(db, capsys, rental_id) == (700, 1_300, 0, 7)
     assert customer_balance_cli(db, capsys, "CUST-2")["balance_cents"] == 0
 
-    refused = _refused(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "13.00",
-        "--kind",
-        "refund",
-        "--method",
-        "deposit",
-        "--note",
-        "payment correction",
-    )
+    refused = cli_correct_refused(db, capsys, None, "13.00", "deposit")
     assert refused["error"] == "rental_required"
     assert _position(db, capsys, rental_id) == (700, 1_300, 0, 7)
 
     pay_rental_cli(db, capsys, "CUST-1", rental_id, "20.00", "cash")
     assert _position(db, capsys, rental_id) == (-1_300, 1_300, 0, 8)
-    refused = _refused(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "13.00",
-        "--kind",
-        "refund",
-        "--rental",
-        rental_id,
-        "--method",
-        "deposit",
-        "--note",
-        "goodwill",
-    )
+    refused = cli_correct_refused(db, capsys, rental_id, "13.00", "deposit", note="goodwill")
     assert refused["error"] == "bad_choice"
     assert _position(db, capsys, rental_id) == (-1_300, 1_300, 0, 8)
 
-    pay_rental_cli(
-        db,
-        capsys,
-        "CUST-1",
-        rental_id,
-        "13.00",
-        "deposit",
-        kind="refund",
-        note="payment correction",
-    )
+    cli_correct_payment(db, capsys, rental_id, "13.00", "deposit")
     assert _position(db, capsys, rental_id) == (0, 0, 1_300, 9)
     refund_deposit_cli(db, capsys, rental_id, "13.00", method="cash")
     assert _position(db, capsys, rental_id) == (0, 0, 0, 10)

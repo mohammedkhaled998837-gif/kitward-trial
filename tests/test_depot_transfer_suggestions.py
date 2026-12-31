@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from analytics_seeders import seed_reservations
 from conftest import (
     START,
     assert_validation_refusals,
@@ -15,7 +16,6 @@ from conftest import (
     insert_depot,
     insert_depots,
     insert_maintenance,
-    insert_reservation,
     insert_transfer,
     raises_code,
     stamp,
@@ -46,40 +46,15 @@ def _world(store: Store) -> dict[str, int]:
         "S2": insert_asset(store, "S2", south, power),
         "S3": insert_asset(store, "S3", south, power),
     }
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(ids["N1"], 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=6)),
-        quoted_cents=60000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(ids["S1"], 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=1)),
-        quoted_cents=10000,
-    )
-    # Draft and cancelled demand never held an asset.
-    insert_reservation(
-        store,
-        customer,
-        [(ids["S2"], 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=10)),
-        status="draft",
-        quoted_cents=100000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(ids["S3"], 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=10)),
-        status="cancelled",
-        quoted_cents=100000,
+        [
+            (customer, [(ids["N1"], 10000)], stamp(START), stamp(at(days=6)), 60000),
+            (customer, [(ids["S1"], 10000)], stamp(START), stamp(at(days=1)), 10000),
+            # Draft and cancelled demand never held an asset.
+            (customer, [(ids["S2"], 10000)], stamp(START), stamp(at(days=10)), 100000, "draft"),
+            (customer, [(ids["S3"], 10000)], stamp(START), stamp(at(days=10)), 100000, "cancelled"),
+        ],
     )
     return ids
 
@@ -182,21 +157,12 @@ def test_unmovable_surplus_stays_visible(store: Store) -> None:
     s3 = insert_asset(store, "S3", south, power)
     insert_asset(store, "S4", south, power)
     insert_maintenance(store, s3, at(days=2), at(days=3), "scheduled")
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(n1, 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=6)),
-        quoted_cents=60000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(s1, 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=1)),
-        quoted_cents=10000,
+        [
+            (customer, [(n1, 10000)], stamp(START), stamp(at(days=6)), 60000),
+            (customer, [(s1, 10000)], stamp(START), stamp(at(days=1)), 10000),
+        ],
     )
     report = suggestions.transfer_suggestions(store, as_of=START, within_days=14)
     # Five assets split 6:1 by demand: 30/7 and 5/7, largest
@@ -243,21 +209,12 @@ def test_peak_demand_and_horizon_clipping(store: Store) -> None:
     # Overlapping pair at NORTH, one running past the horizon end;
     # a third line touching the horizon start from before counts
     # only inside it.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(n1, 10000)],
-        starts_at=stamp(at(days=-2)),
-        ends_at=stamp(at(days=2)),
-        quoted_cents=40000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(n2, 10000)],
-        starts_at=stamp(at(days=1)),
-        ends_at=stamp(at(days=30)),
-        quoted_cents=290000,
+        [
+            (customer, [(n1, 10000)], stamp(at(days=-2)), stamp(at(days=2)), 40000),
+            (customer, [(n2, 10000)], stamp(at(days=1)), stamp(at(days=30)), 290000),
+        ],
     )
     report = suggestions.transfer_suggestions(store, as_of=START, within_days=7)
     north_row = _row(report, "NORTH")
@@ -308,13 +265,9 @@ def test_inactive_depot_is_surplus_never_recipient(store: Store) -> None:
     customer = insert_customer(store, "CUST-1")
     n1 = insert_asset(store, "N1", north, power)
     insert_asset(store, "E1", east, power)
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(n1, 10000)],
-        starts_at=stamp(START),
-        ends_at=stamp(at(days=3)),
-        quoted_cents=30000,
+        [(customer, [(n1, 10000)], stamp(START), stamp(at(days=3)), 30000)],
     )
     report = suggestions.transfer_suggestions(store, as_of=START, within_days=14)
     east_row = _row(report, "EAST")

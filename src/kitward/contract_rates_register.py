@@ -22,8 +22,9 @@ from kitward.contract_records import public as _public
 from kitward.contract_records import refuse_unreadable as _refuse_unreadable
 from kitward.errors import ConflictError, ValidationError
 from kitward.markers import Instant, write_marker
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store, coded_row, utc_now
-from kitward.timeparse import format_instant, overlaps, require_window
+from kitward.timeparse import format_instant, overlaps
 from kitward.validation import checked_optional_text as _checked_text
 from kitward.validation import require_actor, require_int
 
@@ -83,9 +84,9 @@ def record_contract(
     kind, checked_percent, checked_daily = _checked_pricing(percent, daily_rate_cents)
     reference = _checked_text(reference, field="reference", max_length=100)
     note = _checked_text(note, field="note", max_length=500)
-    starts = _required_moment(starts_at, field="starts_at")
-    ends = _required_moment(ends_at, field="ends_at")
-    require_window(starts, ends, field="contract window")
+    starts, ends = checked_window_pair(
+        starts_at, ends_at, _required_moment, window_field="contract window"
+    )
     with store.transaction():
         customer = customer_row(store, customer_code)
         category = _category_row(store, category_code)

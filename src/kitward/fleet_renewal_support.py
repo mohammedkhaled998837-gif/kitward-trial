@@ -13,6 +13,7 @@ from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import asset_head
 from kitward.asset_report_support import evaluation_instant as evaluation_instant
 from kitward.asset_report_support import require_registered as require_registered
 from kitward.store import Store
@@ -56,11 +57,7 @@ def asset_entry(
     if str(row["status"]) == "maintenance":
         reasons.append("in_maintenance")
     return {
-        "asset_code": row["code"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
-        "in_service_at": format_instant(in_service),
+        **asset_head(row, in_service, name=False),
         "renewal_due_at": format_instant(due_at),
         "renewal_year": due_at.year,
         "age_days": age_seconds // SECONDS_PER_DAY,

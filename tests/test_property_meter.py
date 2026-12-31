@@ -18,6 +18,7 @@ from conftest import (
     OffsetlessTz,
     WideTz,
     at,
+    fulfilled_rental_row,
     raises_code,
     seeded_fleet_store,
     stamp,
@@ -40,30 +41,22 @@ def snapshot(store: Store) -> tuple[Any, ...]:
 
 def insert_rental(store, rental_id, asset_ids, customer_id, out, returned) -> None:
     due = returned if returned is not None else out + timedelta(days=3)
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, "
-            "created_at) VALUES (?, ?, ?, ?, ?)",
-            (rental_id, customer_id, stamp(out), stamp(due), stamp(out)),
-        )
-        for asset_id in asset_ids:
-            conn.execute(
-                "INSERT INTO reservation_lines(reservation_id, asset_id, "
-                "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)",
-                (rental_id, asset_id),
-            )
-        conn.execute(
-            "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, "
-            "returned_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                rental_id,
-                rental_id,
-                stamp(out),
-                stamp(due),
-                stamp(returned) if returned else None,
-                "returned" if returned else "out",
-                stamp(out),
-            ),
+    with store.transaction():
+        fulfilled_rental_row(
+            store,
+            customer_id,
+            starts_at=stamp(out),
+            ends_at=stamp(due),
+            reservation_created_at=stamp(out),
+            checked_out_at=stamp(out),
+            due_at=stamp(due),
+            returned_at=stamp(returned) if returned else None,
+            status="returned" if returned else "out",
+            rental_created_at=stamp(out),
+            reservation_status="draft",
+            reservation_id=rental_id,
+            rental_id=rental_id,
+            asset_ids=asset_ids,
         )
 
 

@@ -22,6 +22,14 @@ _NOTIFICATIONS: dict[str, Command] = {
 }
 
 
+_WAITLIST: dict[str, Command] = {
+    "join": (waitlist.join_waitlist, "* @customer @asset @starts_at @ends_at note"),
+    "leave": (waitlist.leave_waitlist, "* @id"),
+    "list": (waitlist.list_waitlist, "asset_code=asset status"),
+    "*": (waitlist.promote_waitlist, "* now=~now"),
+}
+
+
 def dispatch_waitlist(store: Store, actor: str, args: argparse.Namespace, *, now: Now) -> Result:
     action: str = getattr(args, "action", "")
     if args.command == "notification":
@@ -34,13 +42,4 @@ def dispatch_waitlist(store: Store, actor: str, args: argparse.Namespace, *, now
                 return notification_digest.render_digest_text(digest), status
             return digest, status
         return dispatch_commands(store, actor, args, _NOTIFICATIONS)
-    commands: dict[str, Command] = {
-        "join": (waitlist.join_waitlist, "* @customer @asset @starts_at @ends_at note"),
-        "leave": (waitlist.leave_waitlist, "* @id"),
-        "list": (waitlist.list_waitlist, "asset_code=asset status"),
-        "*": (
-            waitlist.promote_waitlist,
-            lambda s, a: waitlist.promote_waitlist(s, actor, now=a.now or now()),
-        ),
-    }
-    return dispatch_commands(store, actor, args, commands)
+    return dispatch_commands(store, actor, args, _WAITLIST, now=now)

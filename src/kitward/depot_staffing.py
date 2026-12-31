@@ -34,6 +34,8 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import window_fields
 from kitward.depot_efficiency_support import depot_report_rows as _depot_report_rows
 from kitward.depot_staffing_demand import DEFAULT_HANDLING_MINUTES, Instant
 from kitward.depot_staffing_demand import WEEKDAYS as _WEEKDAYS
@@ -130,8 +132,7 @@ def staffing_report(
         )
 
     ranked = sorted(rows, key=rank_key)
-    for position, row in enumerate(ranked, start=1):
-        row["rank"] = position
+    _assign_ranks(ranked)
     listed = [r for r in ranked if selected is None or r["depot_code"] == selected]
     if limit is not None:
         listed = listed[:limit]
@@ -212,9 +213,7 @@ def staffing_report(
         for index in range(7)
     ]
     return {
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "window_days": _two_decimals(window_days),
         "shift_minutes": shift_minutes,
         "target_utilization_percent": target_utilization_percent,

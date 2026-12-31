@@ -4,12 +4,12 @@
 # fmt: off
 import random; from datetime import datetime, timedelta; import pytest
 from fractions import Fraction; from statistics import median; from typing import Any
-from conftest import (audit_count, insert_asset, insert_category, insert_charge,
-    insert_customer, insert_depot, insert_returned_rental, raises_code, run_cli_json, seed_cli,
-    UTC,
+from conftest import (insert_asset, insert_category, insert_charge,
+    insert_customer, insert_depot, insert_returned_rental, raises_code, run_cli_json, UTC,
     fraction_2dp as rnd, stamp,
-    unchanged, md_h as M, percent_2dp as pct,
+    md_h as M, percent_2dp as pct,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, assert_bad_instants_refused, seeded_unchanged, seed_cli_customer
 from kitward import damage_analytics as dmg
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 ASSETS = {"GEN-1": ("NORTH", "POWER", "available"), "DRILL-1": ("NORTH", "LIFT", "available"),
@@ -160,8 +160,7 @@ def model(start, end, depot=None, category=None, limit=None):
             "repeat_assets": [e for e in asset_rows if e["damage_events"] >= 2],
             "repeat_customers": [e for e in customer_rows if e["damaged_rentals"] >= 2], "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):  # read-only
+    with seeded_unchanged(store, world):
         rng = random.Random(20261227)
         seen = dict.fromkeys("filtered truncated excluded no_incidence no_lag repeat share_none".split(), 0)
         for _ in range(160):
@@ -193,8 +192,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
               "inspection_damage_cents damage_events charge_gross_cents charge_credits_cents charge_net_cents "
               "claims claimed_cents assessed_cents settled_recovery_cents rentals_returned damaged_rentals").split()
     assert dmg.damage_rows(full) == [{f: e[f] for f in fields} for e in full["assets"]]
-    for foreign in ({}, {"assets": "x"}, {"assets": [{"nope": 1}]}, {"assets": [[]]}, None, []):
-        with raises_code(ValidationError, "bad_report"): dmg.damage_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(dmg.damage_rows, {}, {"assets": "x"}, {"assets": [{"nope": 1}]}, {"assets": [[]]}, None, [])
     # Precedence: start, end, window, limit, month cap, depot, category.
     cases = [(("junk", "junk"), {"limit": 0}, ValidationError, "bad_time"),
              ((start, "junk"), {"limit": 0}, ValidationError, "bad_time"),
@@ -211,16 +209,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         with raises_code(ValidationError, "bad_int"):
             dmg.damage_report(store, start, end, limit=bad_limit)  # type: ignore[arg-type]
     assert dmg.damage_report(store, start, end, limit=1000) == model(start, end, limit=1000)
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", None, 7,
-                datetime(2026, 2, 1, 9), datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True):
-                dmg.damage_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: dmg.damage_report(store, s, e), bad_instants(M(2, 1), None, 7, oversized=False), (start, end))
     with raises_code(NotFoundError, "asset_not_found"): dmg.asset_damage(store, "NOPE-1", end, start)  # existence first
     with raises_code(ValidationError, "bad_code"): dmg.asset_damage(store, "no code!", start, end)
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); opened = Store.open(db)
-    cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore[index]
+    opened, cust = seed_cli_customer(db, capsys)
     asset = int(opened.fetch_one("SELECT id FROM assets", ())["id"])  # type: ignore[index]
     insert_returned_rental(opened, 900, cust, [asset], checked_out_at="2026-02-02T09:00:00Z",
         due_at="2026-02-09T09:00:00Z", deposit_held_cents=0); insert_charge(opened, 900, "damage", 10001, "2026-02-05T09:00:00Z")
@@ -233,13 +226,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, payload = run_cli_json(db, capsys, "report", "damage-analytics", *window); assert code == 0 and payload == expected
     code, rows = run_cli_json(db, capsys, "report", "damage-analytics-rows", *window, "--limit", "1")
     assert code == 0 and rows == dmg.damage_rows({**expected, "assets": expected["assets"][:1]})
-    code, payload = run_cli_json(db, capsys, "report", "damage-analytics", *window, "--depot", "NOPE")
-    assert code == 1 and payload["error"] == "depot_not_found"
-    for extra, error in ((("--limit", "0"), "bad_int"), (("--limit", "1001"), "bad_int")):
-        code, payload = run_cli_json(db, capsys, "report", "damage-analytics", *window, *extra)
-        assert code == 2 and payload["error"] == error
-    code, payload = run_cli_json(db, capsys, "report", "damage-analytics",
-        "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z"); assert code == 2 and payload["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "damage-analytics", "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "damage-analytics", *window),
+        not_found=((("--depot", "NOPE"), "depot_not_found"),),
+        bad_int=(("--limit", "0"), ("--limit", "1001")),
+        window_refusals=(("report", "damage-analytics"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

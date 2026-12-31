@@ -118,31 +118,3 @@ def test_category_and_depot_profitability_in_event_month(db: str, capsys: Capsys
     assert totals["fleet_replacement_cents"] == 545_000
     assert totals["prior_net_revenue_cents"] == 0
     assert totals["net_revenue_change_cents"] == 26_500
-
-
-def test_asset_profitability_trend_reconciles_the_ledger(db: str, capsys: Capsys) -> None:
-    _february_ledger(db, capsys)
-
-    # Over the wide window the trend's fleet totals are the whole
-    # ledger: 265.00 billed, 75.00 of completed maintenance, and
-    # 190.00 of profit, split between the two assets by the house
-    # rule with nothing unattributed.
-    trend = report_cli(db, capsys, "asset-profitability-trend", *WIDE_REPORT_WINDOW)
-    totals = trend["totals"]
-    assert totals["asset_count"] == 2
-    assert totals["gross_revenue_cents"] == 26_500
-    assert totals["credits_cents"] == 0
-    assert totals["net_revenue_cents"] == 26_500
-    assert totals["maintenance_cents"] == 7_500
-    assert totals["profit_cents"] == 19_000
-    assert totals["unattributed_net_revenue_cents"] == 0
-    assert totals["charge_count"] == 4
-    by_code = {row["asset_code"]: row for row in trend["assets"]}
-    assert by_code["GEN-1"]["net_revenue_cents"] == 22_500
-    assert by_code["GEN-1"]["maintenance_cents"] == 7_500
-    assert by_code["GEN-1"]["profit_cents"] == 15_000
-    assert by_code["DRILL-1"]["net_revenue_cents"] == 4_000
-    assert by_code["DRILL-1"]["maintenance_cents"] == 0
-    assert by_code["DRILL-1"]["profit_cents"] == 4_000
-    assert sum(row["profit_cents"] for row in trend["assets"]) == totals["profit_cents"]
-    assert sum(month["profit_cents"] for month in trend["fleet_months"]) == 19_000

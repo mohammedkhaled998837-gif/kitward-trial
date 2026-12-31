@@ -19,142 +19,35 @@ from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
-from kitward.asset_charge_trend import _checked_moment
-from kitward.asset_revenue_trend import _require_filter
-from kitward.category_demand_trend import _checked_limit
-from kitward.depot_booking_trend_entry import fleet_shapes as _fleet_shapes
 from kitward.errors import NotFoundError, ValidationError
 from kitward.scoped_trend_support import cohort_fleet_months as _cohort_fleet_months
 from kitward.scoped_trend_support import complete_flags as _complete_flags
 from kitward.scoped_trend_support import depot_register as _depot_register
 from kitward.scoped_trend_support import direction_counts as _direction_counts
-from kitward.scoped_trend_support import entity_month_rows as _entity_month_rows
 from kitward.scoped_trend_support import filled_month
 from kitward.scoped_trend_support import finish_exact as _finish_exact
+from kitward.scoped_trend_support import fleet_shapes as _fleet_shapes
 from kitward.scoped_trend_support import kind_fields as _kind_fields
 from kitward.scoped_trend_support import kind_totals as _kind_totals
-from kitward.scoped_trend_support import money_direction_counts as _money_direction_counts
 from kitward.scoped_trend_support import month_head as _month_head
 from kitward.scoped_trend_support import month_sums as _month_sums
 from kitward.scoped_trend_support import rank_entries as _rank_entries
 from kitward.scoped_trend_support import rate_window as _rate_window
-from kitward.scoped_trend_support import report_window as _report_window
 from kitward.scoped_trend_support import require_category_code as _require_category_code
-from kitward.scoped_trend_support import require_known_code as _require_known_code
-from kitward.scoped_trend_support import scoped_fleet_months_fn as _scoped_fleet_months_fn
-from kitward.scoped_trend_support import scoped_money_rows_fn as _scoped_money_rows_fn
-from kitward.scoped_trend_support import scoped_money_single as _money_single
 from kitward.scoped_trend_support import scoped_rate_single_fn as _rate_single_fn
 from kitward.scoped_trend_support import scoped_report as _scoped_report
 from kitward.scoped_trend_support import scoped_rows_fn as _scoped_rows_fn
 from kitward.scoped_trend_support import scoped_single_fn as _scoped_single_fn
 from kitward.scoped_trend_support import select_entries as _select_entries
-from kitward.scoped_trend_support import trend_report as _trend_report
 from kitward.store import Store
 from kitward.timeparse import format_instant
-from kitward.trend_support import CohortWindow as _CohortWindow
 from kitward.trend_support import Instant as Instant
+from kitward.trend_support import checked_limit as _checked_limit
 from kitward.validation import require_code
 
 # (store, window, category) -> (cohort data, entry extra)
-Load = Callable[[Store, tuple[Any, ...], "str | None"], tuple[dict[str, Any], Any]]
 # (register row, entity id, months, cohort data, entry extra) -> entry
-Entry = Callable[
-    [Mapping[str, Any], Any, list[dict[str, Any]], dict[str, Any], Any], dict[str, Any]
-]
 # (entries, fleet months, cohort data, segments) -> (ranked, totals)
-Finish = Callable[
-    [list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]],
-    tuple[list[dict[str, Any]], dict[str, Any]],
-]
-
-
-def depot_trend_report_fn(
-    *,
-    name: str,
-    doc: str,
-    blank_month: Callable[..., dict[str, Any]],
-    sum_keys: tuple[str, ...],
-    count_keys: tuple[str, ...],
-    fleet_kwargs: Mapping[str, Any] | None = None,
-    load: Load,
-    entry: Entry,
-    finish: Finish,
-    rows_key: str,
-    defaults: tuple[str, ...] = (),
-    id_key: str = "id",
-    depot_filter: bool = False,
-    money_single: bool = False,
-    rows_fn: Callable[..., Any] | None = None,
-) -> tuple[Callable[..., dict[str, Any]], Callable[..., dict[str, Any]], Callable[..., Any]]:
-    """Bind one depot trend report, its single reader and its rows.
-
-    ``depot_filter`` reports (insurance, warranty) check the depot as
-    a register filter after the window; the money reports check it
-    inside the window and refuse an unknown depot by name.
-    """
-    fleet_months_fn = _scoped_fleet_months_fn(
-        blank_month, sum_keys, "depot", count_keys, **(fleet_kwargs or {})
-    )
-
-    def report(
-        store: Store,
-        starts_at: Instant,
-        ends_at: Instant,
-        *,
-        depot_code: str | None = None,
-        category_code: str | None = None,
-        limit: int | None = None,
-    ) -> dict[str, Any]:
-        if depot_filter:
-            win = _report_window(starts_at, ends_at, limit, moment_fn=_checked_moment)
-            wanted = _require_filter(store, depot_code, field="depot")
-        else:
-            win = _report_window(
-                starts_at, ends_at, limit, depot_code, field="depot_code", moment_fn=_checked_moment
-            )
-            wanted = win[3]
-        category = _require_filter(store, category_code, field="category")
-        depots = _depot_register(store, "asset_count")
-        if not depot_filter:
-            _require_known_code(
-                depots, wanted, message=f"depot {wanted!r} does not exist", code="depot_not_found"
-            )
-        segments = win[6]
-        data, extra = load(store, win, category)
-        entries = [
-            entry(row, entity_id, months, data, extra)
-            for row, entity_id, months in _entity_month_rows(
-                depots, data, segments, blank_month, defaults, id_key=id_key
-            )
-        ]
-        fleet_months = fleet_months_fn(entries, data, segments)
-        ranked, totals = finish(entries, fleet_months, data, segments)
-        return _trend_report(
-            ranked,
-            "depot",
-            win,
-            fleet_months,
-            totals,
-            head=dict(depot_code=wanted, category_code=category),
-            wanted=wanted if depot_filter else None,
-        )
-
-    report.__name__ = name
-    report.__qualname__ = name
-    report.__doc__ = doc
-    if money_single:
-
-        def single(
-            store: Store, depot_code: str, starts_at: Instant, ends_at: Instant
-        ) -> dict[str, Any]:
-            """One depot's entry at fleet rank, with fleet months and totals."""
-            return _money_single(report, store, starts_at, ends_at, depot_code)
-
-    else:
-        single = _scoped_single_fn(report, "depot", "depot_code")
-    rows = rows_fn if rows_fn is not None else _scoped_money_rows_fn("depot", rows_key, name)
-    return report, single, rows
 
 
 # Rate reports (cancellation, damage, late, maintenance): the same
@@ -479,125 +372,7 @@ def depot_allocation_report_fn(
     return report, single, rows
 
 
-def decorate_money_entries(
-    entries: list[dict[str, Any]],
-    fleet_months: list[dict[str, Any]],
-    *,
-    scope_key: str,
-    decorate: Callable[..., Any],
-    trend: Callable[..., Any],
-    entry_fields: Callable[[dict[str, Any], int], None],
-    reasons: Callable[..., Any],
-) -> None:
-    """Decorate money-trend months and entries against the fleet scope."""
-    scope_totals = [int(fleet[scope_key]) for fleet in fleet_months]
-    grand_total = sum(scope_totals)
-    for entry in entries:
-        decorate(entry["months"], scope_totals)
-        entry.update(trend(entry["months"]))
-        entry_fields(entry, grand_total)
-        entry["reasons"] = reasons(entry)
-    decorate(fleet_months, None)
-
-
 # Scoped-money reports (invoice, tax): window, tax, filters, register,
 # aggregates, one entry per depot, fleet months, decorated entries and
 # the scoped envelope. Each report supplies its window refusal order,
 # aggregates, entry shape, entry fields and totals.
-MoneyContext = dict[str, Any]
-
-
-def depot_money_trend_fn(
-    *,
-    name: str,
-    doc: str,
-    window_fn: Callable[[Instant, Instant], tuple[Any, Any]],
-    checked_tax: Callable[..., Any],
-    checked_limit: Callable[..., Any],
-    month_segments: Callable[..., Any],
-    require_filter: Callable[..., Any],
-    aggregates: Callable[..., dict[str, Any]],
-    blank_month: Callable[..., dict[str, Any]],
-    defaults: tuple[str, ...] = (),
-    entry_fn: Callable[..., dict[str, Any]],
-    fleet_months_fn: Callable[..., list[dict[str, Any]]],
-    scope_key: str,
-    decorate: Callable[..., Any],
-    trend: Callable[..., Any],
-    entry_fields: Callable[[dict[str, Any], int], None],
-    reasons: Callable[..., Any],
-    rank_key: Callable[[Mapping[str, Any]], Any],
-    totals_fn: Callable[[MoneyContext], dict[str, Any]],
-    rows_key: str,
-) -> tuple[Callable[..., dict[str, Any]], Callable[..., dict[str, Any]], Callable[..., Any]]:
-    """Bind one depot scoped-money trend report, its single reader and rows."""
-
-    def report(
-        store: Store,
-        starts_at: Instant,
-        ends_at: Instant,
-        *,
-        tax_percent: int = 0,
-        depot_code: str | None = None,
-        category_code: str | None = None,
-        limit: int | None = None,
-    ) -> dict[str, Any]:
-        start, end = window_fn(starts_at, ends_at)
-        checked_tax_value = checked_tax(tax_percent)
-        checked = checked_limit(limit)
-        wanted = None if depot_code is None else require_code(depot_code, field="depot_code")
-        category = require_filter(store, category_code, field="category")
-        start_text, end_text = format_instant(start), format_instant(end)
-        segments = month_segments(start, end)
-        depots = _depot_register(store, "asset_count")
-        _require_known_code(
-            depots, wanted, message=f"depot {wanted!r} does not exist", code="depot_not_found"
-        )
-        data = aggregates(
-            store, _CohortWindow(start_text, end_text, segments), category, checked_tax_value
-        )
-        entries = [
-            entry_fn(depot, depot_id, months, data)
-            for depot, depot_id, months in _entity_month_rows(
-                depots, data, segments, blank_month, defaults
-            )
-        ]
-        fleet_months = fleet_months_fn(entries, data, segments)
-        decorate_money_entries(
-            entries,
-            fleet_months,
-            scope_key=scope_key,
-            decorate=decorate,
-            trend=trend,
-            entry_fields=entry_fields,
-            reasons=reasons,
-        )
-        ranked = _rank_entries(entries, rank_key)
-        totals = totals_fn(
-            dict(
-                entries=entries,
-                ranked=ranked,
-                segments=segments,
-                fleet_months=fleet_months,
-                data=data,
-                checked_tax=checked_tax_value,
-                direction_counts=_money_direction_counts(entries),
-            )
-        )
-        return _scoped_report(
-            ranked,
-            code_key="depot_code",
-            wanted=wanted,
-            limit=checked,
-            window=(start_text, end_text),
-            months=(segments, fleet_months),
-            totals=totals,
-            head=dict(tax_percent=checked_tax_value, depot_code=wanted, category_code=category),
-        )
-
-    report.__name__ = name
-    report.__qualname__ = name
-    report.__doc__ = doc
-    single = _scoped_single_fn(report, "depot", "depot_code", extra_keys=("tax_percent",))
-    rows = _scoped_money_rows_fn("depot", rows_key, name)
-    return report, single, rows

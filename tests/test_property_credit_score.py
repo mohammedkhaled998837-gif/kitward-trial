@@ -1,14 +1,15 @@
 """Property credit score: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_charge, insert_customer,
+from conftest import (insert_charge, insert_customer,
     insert_payment, insert_returned_rental, raises_code, run_cli_json, seed_cli,
     UTC, fraction_2dp as rnd, stamp,
-    unchanged, md_h as M,
+    md_h as M,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, assert_bad_instants_refused, seeded_unchanged, sweep_cases
 from kitward import customer_credit_score as cs
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -166,13 +167,9 @@ def model(moment, terms=14):
             "overdue_customer_count": sum(r["overdue_cents"] > 0 for r in rows),
             "writeoff_cents": sum(r["writeoff_cents"] for r in rows), "blocked_count": sum(r["blocked"] for r in rows)}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260701)
-        cases = [(M(1, 1), 14), (M(2, 1, 0), 0), (M(7, 1), 14), (M(9, 1), 365), (BASE, 90)]
-        for _ in range(160):
-            moment = BASE + timedelta(days=rng.randrange(245), hours=rng.choice((0, 9)))
-            cases.append((moment, rng.choice((0, 7, 14, 30, 90, 365))))
+    with seeded_unchanged(store, world):
+        cases, _ = sweep_cases([(M(1, 1), 14), (M(2, 1, 0), 0), (M(7, 1), 14), (M(9, 1), 365), (BASE, 90)],
+            lambda rng: (BASE + timedelta(days=rng.randrange(245), hours=rng.choice((0, 9))), rng.choice((0, 7, 14, 30, 90, 365))), seed=20260701)
         seen: dict[str, Any] = {"bands": set(), "confidence": set(), "reasons": set(),
             "watch": 0, "overdue": 0, "writeoff": 0, "credit": 0, "refunds": 0, "unrated": 0}
         for moment, terms in cases:
@@ -206,18 +203,12 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             "average_late_days balance_cents overdue_cents oldest_overdue_days "
             "credit_limit_cents recommended_limit_cents").split()
     assert cs.credit_score_rows(report) == [{k: r[k] for k in keys} for r in report["customers"]]
-    for foreign in ({}, {"customers": "x"}, [], None, {"customers": [{"band": "good"}]},
-                    {"customers": [{"customer_code": "X-1"}]}):
-        with raises_code(ValidationError, "bad_report"): cs.credit_score_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(cs.credit_score_rows, {}, {"customers": "x"}, [], None,
+        {"customers": [{"band": "good"}]}, {"customers": [{"customer_code": "X-1"}]})
     for bad_terms in (-1, 366, True, 1.5, "14", None, 10**5000):
         with raises_code(ValidationError, "bad_int", short=True):  # terms before as_of
             cs.credit_score_report(store, as_of="junk", payment_terms_days=bad_terms)  # type: ignore
-    for bad in ("2026-07-01T09:00:00.500Z", "2026-07-01T09:00:00", "2026-07-01", "", "x" * 5000,
-                20260701, datetime(2026, 7, 1),
-                *(datetime(2026, 7, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
-                datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time", short=True):
-            cs.credit_score_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: cs.credit_score_report(store, as_of=bad), bad_instants(moment, *broken_tz_instants(moment)))
     with raises_code(ValidationError, "bad_code"):  # code shape before terms/as_of
         cs.customer_credit_score(store, "not a code", as_of="junk", payment_terms_days=-1)
     with raises_code(ValidationError, "bad_int"):  # unknown judged after terms
@@ -240,8 +231,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     opened = Store.open(db)
     assert code == 0 and rows == cs.credit_score_rows(
         cs.credit_score_report(opened, as_of=M(7, 1), payment_terms_days=0)); opened.close()
-    for extra in (("--payment-terms-days", "366"), ("--payment-terms-days", "-1")):
-        code, payload = run_cli_json(db, capsys, "report", "credit-score", "--at", "2026-07-01T09:00:00Z", *extra)
-        assert code == 2 and payload["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "credit-score", "--at", "junk")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys,
+        ("report", "credit-score", "--at", "2026-07-01T09:00:00Z"),
+        bad_int=(("--payment-terms-days", "366"),
+                 ("--payment-terms-days", "-1")),
+        junk=(("report", "credit-score", "--at", "junk"),))

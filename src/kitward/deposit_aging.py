@@ -71,8 +71,8 @@ from kitward.deposit_aging_support import Instant
 from kitward.deposit_aging_support import customer_filter as _customer_filter
 from kitward.deposit_aging_support import evaluation_instant as _evaluation_instant
 from kitward.deposit_aging_support import load as _load
-from kitward.errors import ValidationError
 from kitward.ledger import deposit_applied_positions
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_int
@@ -272,11 +272,9 @@ def unrefunded_deposits(
 
 def deposit_aging_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat rows for CSV/table rendering, one per listed rental."""
-    entries = report.get("entries") if isinstance(report, Mapping) else None
-    if not isinstance(entries, list) or any(
-        not isinstance(entry, Mapping) or "rental_id" not in entry for entry in entries
-    ):
-        raise ValidationError("expected a deposit aging report", code="bad_report")
+    entries = _checked_report_entries(
+        report, "entries", "expected a deposit aging report", ("rental_id",)
+    )
     return [
         {
             "rental_id": entry["rental_id"],

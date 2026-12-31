@@ -35,7 +35,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store, utc_now
+from kitward.store import Store, coded_id, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import MAX_ID as _MAX_ID
 from kitward.validation import require_actor, require_code, require_int, require_text
@@ -144,9 +144,7 @@ def unread_digest(
     )
     checked_kind = _checked_kind(kind)
     if checked_customer is not None:
-        customer = store.fetch_one("SELECT id FROM customers WHERE code = ?", (checked_customer,))
-        if customer is None:
-            raise NotFoundError(f"customer {checked_customer!r} does not exist")
+        coded_id(store, "customers", checked_customer, exists_message=True)
     rows = store.fetch_all(
         _UNREAD_SELECT + "AND (? IS NULL OR c.code = ?) AND (? IS NULL OR n.kind = ?) "
         "ORDER BY n.created_at, n.id",

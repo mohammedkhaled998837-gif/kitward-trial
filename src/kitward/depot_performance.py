@@ -37,7 +37,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from kitward import customer_surveys, markers, reports
+from kitward.asset_report_support import window_fields
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
@@ -152,9 +154,7 @@ def depot_scorecard(store: Store, starts_at: Instant, ends_at: Instant) -> dict[
     )
     totals["overdue_rate_percent"] = _percent(totals["overdue_lines"], totals["due_lines"])
     return {
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "depots": depots,
         "totals": totals,
         "survey_unreadable_records": surveys["unreadable_records"],
@@ -199,9 +199,7 @@ def _scorecard_row(
 
 def scorecard_rows(scorecard: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a scorecard to one row per depot for CSV/table output."""
-    depots = scorecard.get("depots")
-    if not isinstance(depots, list) or not all(
-        isinstance(row, Mapping) and "depot_code" in row for row in depots
-    ):
-        raise ValidationError("scorecard_rows needs a depot_scorecard result", code="bad_report")
+    depots = _checked_report_entries(
+        scorecard, "depots", "scorecard_rows needs a depot_scorecard result", ("depot_code",)
+    )
     return [dict(row) for row in depots]

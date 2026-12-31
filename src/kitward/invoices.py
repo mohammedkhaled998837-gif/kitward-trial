@@ -15,9 +15,13 @@ same year yields the same number; the amounts reflect the ledger at
 build time, so an invoice rebuilt after new charges land is a revised
 document under the same number, not a new invoice.
 
-Money is integer cents throughout. Tax is charged on a positive
-subtotal only: a rental whose adjustments outweigh its charges owes no
-tax and is not owed a tax credit by this document.
+Money is integer cents throughout. Tax is charged on the charges
+recorded as taxed (an addition carries its tax or it does not; a late
+fee recorded untaxed stays untaxed), floored at zero: a rental whose
+taxed adjustments outweigh its taxed charges owes no tax and is not
+owed a tax credit by this document. Charges written before the taxed
+answer was recorded carry no answer and keep their historical reading
+on this document, taxed with the subtotal.
 """
 
 from __future__ import annotations
@@ -163,11 +167,16 @@ def build_invoice(
     statement = rental_statement(store, rental_id)
     lines = _grouped_lines(statement["charges"])
     subtotal_cents = int(statement["charges_cents"])
+    taxable_cents = sum(
+        int(charge["amount_cents"])
+        for charge in statement["charges"]
+        if charge.get("taxable") is None or int(charge["taxable"]) == 1
+    )
     tax_cents = (
         None
         if tax_percent is None
-        else percent_of(subtotal_cents, tax_percent)
-        if subtotal_cents > 0
+        else percent_of(taxable_cents, tax_percent)
+        if taxable_cents > 0
         else 0
     )
     total_cents = subtotal_cents + (tax_cents or 0)

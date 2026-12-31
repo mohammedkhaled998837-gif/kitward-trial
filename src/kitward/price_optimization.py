@@ -38,12 +38,14 @@ from typing import Any
 
 from kitward import price_elasticity
 from kitward.asset_report_support import RENTABLE as _RENTABLE
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.errors import NotFoundError, ValidationError
 from kitward.price_elasticity import _booked, _evaluation, _percent, _revenue_events, _rounded
 from kitward.price_optimization_entries import Row
 from kitward.price_optimization_entries import cents as _cents
 from kitward.price_optimization_entries import checked_int as _checked_int
 from kitward.price_optimization_entries import entry as _entry
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
@@ -199,8 +201,7 @@ def price_optimization_report(
             str(e["asset_code"]),
         )
     )
-    for position, entry in enumerate(ranked, start=1):
-        entry["rank"] = position
+    _assign_ranks(ranked)
     actions = Counter(str(e["action"]) for e in ranked)
     modelled = [e for e in ranked if e["_projected_exact"] is not None]
     baseline_total = sum((e["_baseline_exact"] for e in modelled), Fraction(0))
@@ -252,13 +253,12 @@ def price_optimization_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Refuses mappings that did not come from the report function.
     """
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list) or not all(
-        isinstance(e, Mapping) and "asset_code" in e and "action" in e for e in assets
-    ):
-        raise ValidationError(
-            "report did not come from price_optimization_report", code="bad_report"
-        )
+    assets = _checked_report_entries(
+        report,
+        "assets",
+        "report did not come from price_optimization_report",
+        ("asset_code", "action"),
+    )
     keys = [
         "rank",
         "asset_code",

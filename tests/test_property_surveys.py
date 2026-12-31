@@ -13,6 +13,7 @@ from conftest import (
     Capsys,
     all_tables_snapshot,
     assert_refusals,
+    fulfilled_rental_row,
     insert_asset,
     insert_depot,
     raises_code,
@@ -61,25 +62,20 @@ def build_world(store: Store) -> dict[str, Any]:
 
 
 def make_rental(s: Store, cust: int, assets: list[int], returned: datetime | None) -> int:
-    cursor = s.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-        "VALUES (?, '2026-01-02T09:00:00Z', '2026-01-04T09:00:00Z', 'fulfilled', "
-        "'2026-01-02T09:00:00Z')",
-        (cust,),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    s.connection.executemany(
-        "INSERT INTO reservation_lines(reservation_id, asset_id, "
-        "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)",
-        [(reservation_id, asset_id) for asset_id in assets],
-    )
-    cursor = s.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-        "created_at) VALUES (?, '2026-01-02T09:00:00Z', '2026-01-04T09:00:00Z', ?, ?, "
-        "'2026-01-02T09:00:00Z')",
-        (reservation_id, stamp(returned) if returned else None, "returned" if returned else "out"),
-    )
-    return int(cursor.lastrowid or 0)
+    return fulfilled_rental_row(
+        s,
+        cust,
+        starts_at="2026-01-02T09:00:00Z",
+        ends_at="2026-01-04T09:00:00Z",
+        reservation_created_at="2026-01-02T09:00:00Z",
+        checked_out_at="2026-01-02T09:00:00Z",
+        due_at="2026-01-04T09:00:00Z",
+        returned_at=stamp(returned) if returned else None,
+        status="returned" if returned else "out",
+        rental_created_at="2026-01-02T09:00:00Z",
+        asset_ids=assets,
+        line_deposit_cents=0,
+    )[1]
 
 
 def snapshot(store: Store) -> tuple[tuple[str, list[dict[str, Any]]], ...]:

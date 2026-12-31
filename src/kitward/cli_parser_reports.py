@@ -1,9 +1,13 @@
 """Report command group for the CLI parser.
 
 Registered from kitward.cli_parser at the same position the group
-always occupied, so command order and help output are unchanged.
-The rest of the group lives in kitward.cli_parser_reports2 and
-kitward.cli_parser_reports3 and is registered from here in place.
+always occupied. The rest of the group lives in
+kitward.cli_parser_reports2 and is registered from here in place;
+the trend reports close the group as the one ``trend`` command
+(--metric/--scope, --rows for the flat rows) over the four trend
+metrics, served by kitward.trend_registry. Removed metric names
+stay accepted here so the registry can refuse them by name with
+the ordinary report for the topic.
 """
 
 from __future__ import annotations
@@ -12,8 +16,14 @@ from collections.abc import Callable
 from datetime import datetime
 
 from kitward.cli_parser_reports2 import register_report2
-from kitward.cli_parser_reports3 import register_report3
-from kitward.cli_parser_support import Option, SubParsers, add_report_pair, add_window
+from kitward.cli_parser_support import (
+    Option,
+    SubParsers,
+    add_options,
+    add_report_pair,
+    add_window,
+)
+from kitward.trend_registry import METRICS, REMOVED_METRICS, SCOPES
 
 
 def _valuation(
@@ -95,13 +105,6 @@ def register_report(sub: SubParsers, *, _instant: Callable[[str], datetime]) -> 
     )
     add(("depot-scorecard", "depot-scorecard-rows"), "window")
     add(("replacement", "replacement-rows"), "at", ("life-years", 10), ("min-score", 60))
-    add(
-        ("utilization-trend", "utilization-trend-rows"),
-        "at",
-        ("weeks", 8),
-        "category",
-        ("idle-threshold-percent", 0),
-    )
     add(("deposit-aging", "deposit-aging-rows"), "at", "customer")
     add(("unrefunded-deposits",), "at", ("min-days", 0), "customer")
     add(("customer-profitability", "customer-profitability-rows"), "window", "customer", "limit")
@@ -152,4 +155,27 @@ def register_report(sub: SubParsers, *, _instant: Callable[[str], datetime]) -> 
         "limit",
     )
     register_report2(report, _instant=_instant)
-    register_report3(report, _instant=_instant)
+    trend = report.add_parser(
+        "trend",
+        help="one trend report by metric and scope: revenue, profit, utilization and damage",
+    )
+    add_options(
+        trend,
+        _instant,
+        ("metric", "choices", (*METRICS, *sorted(REMOVED_METRICS))),
+        ("scope", "choices", SCOPES),
+        "flag:rows",
+        "window?",
+        "at",
+        ("life-years", 10),
+        ("weeks", 8),
+        ("idle-threshold-percent", 0),
+        "customer",
+        "depot",
+        "category",
+        "kit",
+        "limit",
+    )
+    disposals = report.add_parser("disposals")
+    disposals.add_argument("--from", dest="starts_at", type=_instant, default=None)
+    disposals.add_argument("--to", dest="ends_at", type=_instant, default=None)

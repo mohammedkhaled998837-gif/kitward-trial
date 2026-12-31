@@ -22,15 +22,14 @@ from datetime import datetime
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     UTC,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
     raises_code,
     unchanged,
 )
@@ -72,10 +71,7 @@ def _maintenance(store: Store, asset_id: int, starts_at: str, ends_at: str, stat
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    east = insert_depot(store, "EAST", active=0)
-    power, lift = insert_categories(store, "POWER", "LIFT")
-    insert_category(store, "EMPTY")
+    north, south, power, lift, east = seed_pair_registry(store, "LIFT", east=0, empty=True)
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)

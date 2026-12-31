@@ -10,7 +10,6 @@ so the next order can be placed before the shelf is empty.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from kitward.errors import (
@@ -21,7 +20,7 @@ from kitward.errors import (
     ValidationError,
 )
 from kitward.registry_places import check_duplicate
-from kitward.store import Store, utc_now
+from kitward.store import Store, read_fetchers, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import bounded_whole as _checked_int
 from kitward.validation import require_actor, require_code, require_text
@@ -34,6 +33,9 @@ def _read_failed(exc: Exception) -> EnvironmentError_:
     return EnvironmentError_(
         f"spare parts could not be read: {exc}", code="spare_parts_read_failed"
     )
+
+
+_fetch_all, _fetch_one = read_fetchers(_read_failed)
 
 
 def _part_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -56,10 +58,7 @@ def _part_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fetch_part(store: Store, code: str) -> dict[str, Any]:
-    try:
-        row = store.fetch_one("SELECT * FROM spare_parts WHERE code = ?", (code,))
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+    row = _fetch_one(store, "SELECT * FROM spare_parts WHERE code = ?", (code,))
     if row is None:
         raise NotFoundError(f"spare part {code!r} does not exist", code="not_found")
     return _part_row(row)
@@ -104,10 +103,7 @@ def add_spare_part(
 
 def list_spare_parts(store: Store, low_only: bool = False) -> list[dict[str, Any]]:
     """Shelf parts by code, optionally only those at reorder level."""
-    try:
-        rows = store.fetch_all("SELECT * FROM spare_parts ORDER BY code")
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+    rows = _fetch_all(store, "SELECT * FROM spare_parts ORDER BY code")
     parts = [_part_row(row) for row in rows]
     return [part for part in parts if part["low_stock"]] if low_only else parts
 
@@ -157,13 +153,11 @@ def issue_spare_part(
     order_id = _checked_int(order_id, field="order_id", minimum=1, maximum=2**63 - 1)
     quantity = _checked_int(quantity, field="quantity", minimum=1, maximum=_MAX_QUANTITY)
     with store.transaction():
-        try:
-            order = store.fetch_one(
-                "SELECT id, asset_id, status, cost_cents FROM maintenance_orders WHERE id = ?",
-                (order_id,),
-            )
-        except sqlite3.Error as exc:
-            raise _read_failed(exc) from exc
+        order = _fetch_one(
+            store,
+            "SELECT id, asset_id, status, cost_cents FROM maintenance_orders WHERE id = ?",
+            (order_id,),
+        )
         if order is None:
             raise NotFoundError(f"maintenance order {order_id} does not exist", code="not_found")
         if order["status"] not in ("scheduled", "in_progress"):
@@ -218,16 +212,14 @@ def issue_spare_part(
 def list_spare_part_issues(store: Store, order_id: int) -> list[dict[str, Any]]:
     """Parts issued to one maintenance order, in issue order."""
     order_id = _checked_int(order_id, field="order_id", minimum=1, maximum=2**63 - 1)
-    try:
-        order = store.fetch_one("SELECT id FROM maintenance_orders WHERE id = ?", (order_id,))
-        if order is None:
-            raise NotFoundError(f"maintenance order {order_id} does not exist", code="not_found")
-        return store.fetch_all(
-            "SELECT i.id, i.maintenance_order_id, p.code AS spare_part_code, i.quantity, "
-            "i.unit_cost_cents, i.total_cents, i.issued_by, i.created_at "
-            "FROM spare_part_issues i JOIN spare_parts p ON p.id = i.spare_part_id "
-            "WHERE i.maintenance_order_id = ? ORDER BY i.id",
-            (order_id,),
-        )
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+    order = _fetch_one(store, "SELECT id FROM maintenance_orders WHERE id = ?", (order_id,))
+    if order is None:
+        raise NotFoundError(f"maintenance order {order_id} does not exist", code="not_found")
+    return _fetch_all(
+        store,
+        "SELECT i.id, i.maintenance_order_id, p.code AS spare_part_code, i.quantity, "
+        "i.unit_cost_cents, i.total_cents, i.issued_by, i.created_at "
+        "FROM spare_part_issues i JOIN spare_parts p ON p.id = i.spare_part_id "
+        "WHERE i.maintenance_order_id = ? ORDER BY i.id",
+        (order_id,),
+    )

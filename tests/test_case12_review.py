@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from kitward import bookings, deposit_instalments, extensions, price_history, pricing
 from kitward.store import Store
 from test_case12_old_terms import _asset, _book, _invoice, _shop
-from test_webui import assert_ok, form_fields, rows
+from test_webui import assert_ok, form_fields, post_setup, rows
 
 CAIRO = ZoneInfo("Africa/Cairo")
 
@@ -69,18 +69,7 @@ def test_review_tax_change_and_word_correction(tmp_path: Path) -> None:
     assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "200.00", "at": "2026-05-01T09:00"}))
     assert_ok(screen.post(f"{base}/return", {"at": "2026-05-11T09:00"}))
     assert "Tax 10%: 100.00 EGP" in _invoice(screen, base)
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "20",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, "20"))
     fields = form_fields(screen.get().text, "/customers/CUST-1/edit")
     fields["name"] = "Harbor Build Limited"
     assert_ok(screen.post("/customers/CUST-1/edit", fields))

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from analytics_seeders import seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     audit_count,
@@ -42,32 +43,13 @@ def _seed(store: Store) -> None:
     insert_customer(store, "QUIET-1")
     blocked = insert_customer(store, "BLOCKED-1", blocked=1)
 
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        payer1,
-        [gen],
-        checked_out_at="2026-01-02T09:00:00Z",
-        due_at="2026-01-05T09:00:00Z",
-        deposit_held_cents=50000,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        payer1,
-        [gen],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-05T09:00:00Z",
-        deposit_held_cents=50000,
-    )
-    insert_returned_rental(
-        store,
-        3,
-        payer2,
-        [gen],
-        checked_out_at="2026-01-10T09:00:00Z",
-        due_at="2026-01-12T09:00:00Z",
-        deposit_held_cents=50000,
+        [
+            (1, payer1, [gen], "2026-01-02T09:00:00Z", "2026-01-05T09:00:00Z", 50000),
+            (2, payer1, [gen], "2026-02-02T09:00:00Z", "2026-02-05T09:00:00Z", 50000),
+            (3, payer2, [gen], "2026-01-10T09:00:00Z", "2026-01-12T09:00:00Z", 50000),
+        ],
     )
 
     # PAYER-1: four Monday payments a fortnight apart, one untied.

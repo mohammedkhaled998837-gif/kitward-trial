@@ -37,8 +37,9 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from kitward import ledger, pricing, selection
+from kitward import selection
 from kitward.asset_report_support import category_codes as _category_codes
+from kitward.asset_report_support import grouped_by_key
 from kitward.contract_rates_register import (
     MAX_WITHIN_DAYS,
     expiring_contracts,
@@ -49,11 +50,8 @@ from kitward.contract_rates_register import customer_row as _customer_row
 from kitward.contract_records import CONTRACT_ACTION
 from kitward.contract_records import contracts as _contracts
 from kitward.contract_records import refuse_unreadable as _refuse_unreadable
-from kitward.errors import ValidationError
 from kitward.money import percent_of
 from kitward.store import Store
-from kitward.trend_support import checked_asset_codes as _checked_asset_codes
-from kitward.validation import require_code
 
 __all__ = [
     "CONTRACT_ACTION",
@@ -64,7 +62,6 @@ __all__ = [
     "record_contract",
 ]
 
-_MAX_SELECTION = 1000
 _MAX_PREVIEW_DAYS = 3660
 
 
@@ -89,33 +86,20 @@ def price_preview(
     standard), and the contracts that priced at least one day.
     Nothing is written.
     """
-    checked_customer = require_code(customer_code, field="customer_code")
-    starts_text, ends_text = selection.checked_window(starts_at, ends_at)
-    wanted = _checked_asset_codes(asset_codes)
+    checked_customer, starts_text, ends_text, wanted = selection.preview_inputs(
+        customer_code, asset_codes, starts_at, ends_at
+    )
 
     customer = _customer_row(store, checked_customer)
     contracts, unreadable = _contracts(store, int(customer["id"]))
     _refuse_unreadable(customer, unreadable)
-    selected = selection.expand_selection(store, wanted, [])
-    category_by_id = _category_codes(store, selected)
-
-    standard = pricing.quote_window(
-        starts_at,
-        ends_at,
-        [int(asset["daily_rate_cents"]) for asset in selected],
-        [int(asset["deposit_cents"]) for asset in selected],
+    selected, standard, days = selection.preview_standard(
+        store, wanted, starts_at, ends_at, max_days=_MAX_PREVIEW_DAYS
     )
-    days = standard["days"]
-    if days > _MAX_PREVIEW_DAYS:
-        raise ValidationError(
-            f"a preview covers at most {_MAX_PREVIEW_DAYS} billable days, got {days}",
-            code="bad_window",
-        )
+    category_by_id = _category_codes(store, selected)
     first_block = starts_at.astimezone(timezone.utc)
 
-    by_category: dict[str, list[dict[str, Any]]] = {}
-    for contract in contracts:
-        by_category.setdefault(str(contract["category_code"]), []).append(contract)
+    by_category = grouped_by_key(contracts, "category_code")
 
     lines: list[dict[str, Any]] = []
     contract_rental = 0
@@ -169,23 +153,16 @@ def price_preview(
             }
         )
 
-    standard_rental = ledger.require_storable_cents(
-        standard["rental_cents"], field="standard_rental_cents"
+    return selection.preview_result(
+        checked_customer=checked_customer,
+        customer=customer,
+        starts_text=starts_text,
+        ends_text=ends_text,
+        days=days,
+        lines=lines,
+        standard=standard,
+        adjusted_name="contract",
+        adjusted_cents=contract_rental,
+        saving=True,
+        extra={"fully_covered": all(line["fully_covered"] for line in lines)},
     )
-    contract_rental = ledger.require_storable_cents(contract_rental, field="contract_rental_cents")
-    deposit = standard["deposit_cents"]
-    return {
-        "customer_code": checked_customer,
-        "customer_blocked": bool(customer["blocked"]),
-        "starts_at": starts_text,
-        "ends_at": ends_text,
-        "days": days,
-        "lines": lines,
-        "fully_covered": all(line["fully_covered"] for line in lines),
-        "standard_rental_cents": standard_rental,
-        "contract_rental_cents": contract_rental,
-        "saving_cents": standard_rental - contract_rental,
-        "deposit_cents": deposit,
-        "standard_upfront_cents": standard_rental + deposit,
-        "contract_upfront_cents": contract_rental + deposit,
-    }

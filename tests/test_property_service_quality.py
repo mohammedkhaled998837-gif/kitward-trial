@@ -1,15 +1,14 @@
 """Property customer service quality: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, ensure_depot_category, insert_asset,
-    insert_customer, raises_code, run_cli_json, seed_cli,
-    stamp,
+from conftest import (assert_validation_refusals, ensure_depot_category, insert_asset,
+    insert_customer, raises_code, run_cli_json, stamp,
     ymd_h as D,
-    unchanged,
 )
+from cli_law_helpers import assert_bad_limits_refused, assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_fulfilled_rental, sweep_cases, assert_bad_instants_refused, seeded_unchanged, seed_cli_customer
 from kitward import customer_service_quality as sq; from kitward import customer_surveys
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 def pts(fr):  # exact fraction presented half-up at 2dp
@@ -40,15 +39,9 @@ def seed(store):
         store.connection.execute("UPDATE customers SET contact = ? WHERE id = ?", (f"{code.lower()}@example.test", cid))
     for cust, returned, quoted, charges, survey, deliveries, claims in RENTALS:
         out = (returned or D(2026, 5, 3)) - timedelta(days=2); ex = store.connection.execute
-        cur = ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, "
-            "created_at) VALUES (?, ?, ?, 'fulfilled', ?, 0, ?)",
-            (ids[cust], stamp(out), stamp(out + timedelta(days=2)), quoted, stamp(out)))
-        cur = ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-            "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)", (cur.lastrowid, stamp(out),
-            stamp(out + timedelta(days=2)), stamp(returned) if returned else None,
-            "returned" if returned else "out", stamp(out))); rid = int(cur.lastrowid)
-        for kind, amount in charges: ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, ?, ?, '', ?)", (rid, kind, amount, stamp(out)))
+        _, rid = seed_fulfilled_rental(store, ids[cust], out, out + timedelta(days=2),
+            returned, [(kind, amount, out) for kind, amount in charges],
+            quoted_cents=quoted)
         for status, offset in deliveries: ex("INSERT INTO deliveries(rental_id, kind, address, scheduled_at, "
             "status, created_at, completed_at) VALUES (?, 'delivery', '1 Site Road', ?, ?, ?, ?)",
             (rid, stamp(out), status, stamp(out), stamp(out + timedelta(seconds=offset)) if offset is not None else None))
@@ -120,15 +113,15 @@ def model(starts, ends, limit=None):
     return {"starts_at": stamp(starts), "ends_at": stamp(ends), "customers": listed, "listed_customers": len(listed),
         "band_counts": band_counts, "watchlist": watchlist, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):  # reads write nothing
-        rng = random.Random(20261227)
-        cases = [(D(2025, 12, 1), D(2026, 7, 1), None), (D(2026, 2, 1), D(2026, 3, 1), 1), (D(2026, 3, 1), D(2026, 4, 1), None),
-            (D(2026, 4, 1), D(2026, 5, 1), 2), (D(2025, 12, 1), D(2026, 3, 1), None), (D(2026, 7, 1), D(2026, 8, 1), None),
-            (D(2026, 1, 1), D(2026, 2, 1), 3), (D(2026, 5, 1), D(2026, 6, 2), None)]
-        for _ in range(160):
-            starts = D(2025, 12, 15, rng.choice((0, 9, 10))) + timedelta(days=rng.randrange(190))
-            cases.append((starts, starts + timedelta(days=rng.randrange(1, 181)), rng.choice((None, 1, 2, 3, 1000))))
+    with seeded_unchanged(store, seed):
+        cases, _ = sweep_cases([(D(2025, 12, 1), D(2026, 7, 1), None), (D(2026, 2, 1), D(2026, 3, 1), 1),
+                (D(2026, 3, 1), D(2026, 4, 1), None), (D(2026, 4, 1), D(2026, 5, 1), 2),
+                (D(2025, 12, 1), D(2026, 3, 1), None), (D(2026, 7, 1), D(2026, 8, 1), None),
+                (D(2026, 1, 1), D(2026, 2, 1), 3), (D(2026, 5, 1), D(2026, 6, 2), None)],
+            lambda rng: ((starts := D(2025, 12, 15, rng.choice((0, 9, 10)))
+                + timedelta(days=rng.randrange(190))),
+                starts + timedelta(days=rng.randrange(1, 181)),
+                rng.choice((None, 1, 2, 3, 1000))), seed=20261227)
         cnt = dict.fromkeys(("truncated", "unrated", "watchlist", "no_surveys", "renorm", "empty"), 0); bands, reasons = set(), set()
         for starts, ends, limit in cases:
             expected = model(starts, ends, limit)
@@ -174,19 +167,14 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         "average_survey_score": e["average_survey_score"], "quoted_cents": e["quoted_cents"],
         "friction_cents": e["friction_cents"], "deliveries_failed": e["deliveries_failed"], "open_claims": e["open_claims"],
         "reasons": ",".join(e["reasons"])} for e in report["customers"]]
-    for foreign in ({}, {"customers": "x"}, {"customers": [{"nope": 1}]}, [], None):
-        with raises_code(ValidationError, "bad_report"): sq.service_quality_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(sq.service_quality_rows, {}, {"customers": "x"}, {"customers": [{"nope": 1}]}, [], None)
     # Precedence: start, end, window, limit; single judges window before code.
     starts, ends = stamp(D(2026, 2, 1)), stamp(D(2026, 3, 1))
     for args, kwargs, code in ((("junk", "junk"), {"limit": 0}, "bad_time"), ((starts, "junk"), {"limit": 0}, "bad_time"),
             ((ends, starts), {"limit": 0}, "bad_window"), ((starts, starts), {}, "bad_window")):
         with raises_code(ValidationError, code): sq.service_quality_report(store, *args, **kwargs)  # type: ignore[arg-type]
-    for bad_limit in (0, 1001, -1, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"): sq.service_quality_report(store, starts, ends, limit=bad_limit)  # type: ignore[arg-type]
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, None, 7, b"2026-02-01",
-            datetime(2026, 2, 1), D(2026, 2, 1).replace(microsecond=1), datetime(2026, 2, 1, tzinfo=OffsetlessTz())):
-        for args in ((bad, ends), (starts, bad)):
-            with raises_code(ValidationError, "bad_time", short=True): sq.service_quality_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: sq.service_quality_report(store, starts, ends, limit=bad))
+    assert_bad_instants_refused(lambda s, e: sq.service_quality_report(store, s, e), bad_instants(D(2026, 2, 1), None, 7, b"2026-02-01"), (starts, ends))
     # Exactly 3660 days admitted model-exact; one second more refused.
     wide = (D(2026, 1, 1, 0), D(2026, 1, 1, 0) + timedelta(days=3660))
     assert sq.service_quality_report(store, stamp(wide[0]), stamp(wide[1])) == model(*wide)
@@ -202,26 +190,18 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     for code, hires in (("TIE-A", 1), ("TIE-B", 2), ("TIE-C", 1)):
         cid = insert_customer(tie, code)
         for day in range(hires):
-            out = D(2026, 2, 2 + day); ex = tie.connection.execute
-            cur = ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, "
-                "created_at) VALUES (?, ?, ?, 'fulfilled', 10000, 0, ?)", (cid, stamp(out), stamp(out + timedelta(days=1)), stamp(out)))
-            cur = ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-                "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-                (cur.lastrowid, stamp(out), stamp(out + timedelta(days=1)), stamp(out + timedelta(days=1)), stamp(out)))
-            ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES (?, 'rental', 10000, '', ?)",
-                (cur.lastrowid, stamp(out)))
+            out = D(2026, 2, 2 + day)
+            seed_fulfilled_rental(tie, cid, out, out + timedelta(days=1),
+                out + timedelta(days=1), (("rental", 10000, out),),
+                quoted_cents=10000)
     tie.connection.commit(); tied = sq.service_quality_report(tie, starts, ends)["customers"]; tie.close()
     assert [(e["customer_code"], e["rank"], e["score"]) for e in tied] == [("TIE-B", 1, 100.0), ("TIE-A", 2, 100.0), ("TIE-C", 3, 100.0)]
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); store = Store.open(db)
-    cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
+    store, cid = seed_cli_customer(db, capsys)
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; ex = store.connection.execute
-    cur = ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) "
-        "VALUES (?, '2026-02-02T09:00:00Z', '2026-02-04T09:00:00Z', 'fulfilled', 10000, 0, '2026-02-02T09:00:00Z')", (cid,))
-    cur = ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, "
-        "created_at) VALUES (?, '2026-02-02T09:00:00Z', '2026-02-04T09:00:00Z', '2026-02-04T09:00:00Z', 'returned', 0, "
-        "'2026-02-02T09:00:00Z')", (cur.lastrowid,)); rid = int(cur.lastrowid)
-    ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES (?, 'rental', 12000, '', '2026-02-04T10:00:00Z')", (rid,))
+    _, rid = seed_fulfilled_rental(store, cid, "2026-02-02T09:00:00Z",
+        "2026-02-04T09:00:00Z", "2026-02-04T09:00:00Z",
+        (("rental", 12000, "2026-02-04T10:00:00Z"),), quoted_cents=10000)
     ex("INSERT INTO claims(rental_id, asset_id, status, claimed_cents, created_at) VALUES (?, ?, 'open', 5000, '2026-02-04T10:00:00Z')", (rid, asset))
     store.connection.commit(); customer_surveys.record_survey(store, "tester", rid, 1, at=D(2026, 2, 5))
     expected = sq.service_quality_report(store, "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"); store.close()
@@ -232,11 +212,9 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
         "--from", "2026-02-01T02:00:00+02:00", "--to", "2026-03-01T02:00:00+02:00", "--limit", "1")
     assert code == 0 and len(rows) == 1 and rows[0]["customer_code"] == "CUST-1"
     assert rows[0]["satisfaction"] == 0.0 and "open_claims" in rows[0]["reasons"]
-    code, doc = run_cli_json(db, capsys, "report", "customer-service-quality", "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and doc["error"] == "bad_window"
-    code, doc = run_cli_json(db, capsys, "report", "customer-service-quality",
-        "--from", "2026-02-01T00:00:00Z", "--to", "2026-03-01T00:00:00Z", "--limit", "0")
-    assert code == 2 and doc["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "customer-service-quality",
-        "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys,
+        ("report", "customer-service-quality",
+         "--from", "2026-02-01T00:00:00Z", "--to", "2026-03-01T00:00:00Z"),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "customer-service-quality"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

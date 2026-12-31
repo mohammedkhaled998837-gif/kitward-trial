@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any
 
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store, row_or_refuse, utc_now
+from kitward.store import Store, coded_id, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import require_actor, require_code
 
@@ -56,13 +56,11 @@ def list_notifications(
     checked_customer = require_code(customer_code, field="customer_code")
     if not isinstance(unread_only, bool):
         raise ValidationError("unread_only must be true or false", code="bad_bool")
-    customer = store.fetch_one("SELECT id FROM customers WHERE code = ?", (checked_customer,))
-    if customer is None:
-        raise NotFoundError(f"customer {checked_customer!r} does not exist")
+    customer_id = coded_id(store, "customers", checked_customer, exists_message=True)
     return store.fetch_all(
         _NOTIFICATION_SELECT + "WHERE n.customer_id = ? AND (? = 0 OR n.read_at IS NULL) "
         "ORDER BY n.created_at, n.id",
-        (customer["id"], 1 if unread_only else 0),
+        (customer_id, 1 if unread_only else 0),
     )
 
 

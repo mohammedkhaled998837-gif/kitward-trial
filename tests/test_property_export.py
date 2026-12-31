@@ -10,6 +10,7 @@ import random
 from typing import Any
 
 from conftest import (
+    all_tables_snapshot,
     insert_asset,
     insert_category,
     insert_depot,
@@ -83,11 +84,7 @@ def _read_csv(text: str, *, as_dict: bool = False) -> list[Any]:
 
 
 def _snapshot(store: Store) -> tuple[Any, ...]:
-    names = store.fetch_all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-    return tuple(
-        store.fetch_all(f"SELECT * FROM {row['name']} ORDER BY rowid")  # noqa: S608
-        for row in names
-    )
+    return all_tables_snapshot(store)
 
 
 def _insert(store: Store, table: str, columns: str, rows: list[tuple[Any, ...]]) -> None:

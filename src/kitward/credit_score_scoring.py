@@ -16,6 +16,7 @@ from kitward.credit_score_allocation import Episode as _Episode
 from kitward.credit_score_allocation import allocate as _allocate
 from kitward.timeparse import parse_instant
 from kitward.trend_support import rounded_places as two_decimals
+from kitward.trend_support import threshold_band
 
 _LATE_HORIZON_DAYS = 60
 _LIMIT_FACTORS = {
@@ -31,10 +32,8 @@ _LIMIT_FACTORS = {
 def band(score: Fraction | None) -> str:
     if score is None:
         return "unrated"
-    for floor, name in ((85, "excellent"), (70, "good"), (55, "fair"), (40, "poor")):
-        if score >= floor:
-            return name
-    return "critical"
+    floors = ((85, "excellent"), (70, "good"), (55, "fair"), (40, "poor"))
+    return threshold_band(score, floors, "critical")
 
 
 def score_row(

@@ -12,11 +12,13 @@ from typing import Any
 import pytest
 
 from conftest import (
-    BrokenTz, OffsetlessTz, WideTz, insert_asset, insert_category, insert_charge,
+    insert_asset, insert_category, insert_charge,
     insert_customer, insert_depot, insert_maintenance_order, insert_returned_rental,
     raises_code, UTC, stamp,
     fraction_2dp as two, assert_single_asset_cli_law,
 )
+from cli_law_helpers import (assert_bad_instants_refused, assert_foreign_rows_refused,
+    bad_instants, broken_tz_instants)
 from kitward import asset_roi_ranking as roi
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -207,11 +209,8 @@ def test_boundaries_validation_and_single(store: Store) -> None:
                       (1.5, "bad_int"), ("2", "bad_int"), (10**5000, "bad_int")):
         with raises_code(ValidationError, code):
             roi.roi_ranking(store, as_of=moment, limit=bad)  # type: ignore[arg-type]
-    for bad_as_of in ("2026-01-01T00:00:00.500Z", "2026-01-01", "", "x" * 5000,
-                      datetime(2026, 1, 1), 20260101, *[datetime(2026, 1, 1, tzinfo=tz)
-                      for tz in (OffsetlessTz(), BrokenTz(), WideTz())]):
-        with raises_code(ValidationError, "bad_time", short=True):
-            roi.roi_ranking(store, as_of=bad_as_of)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: roi.roi_ranking(store, as_of=bad),
+        bad_instants(BORN, *broken_tz_instants(BORN)))
     # Limit is judged after as_of, depot before category (stacked faults).
     with raises_code(ValidationError, "bad_time"):
         roi.roi_ranking(store, as_of="junk", limit=0)
@@ -219,9 +218,7 @@ def test_boundaries_validation_and_single(store: Store) -> None:
         roi.roi_ranking(store, as_of=moment, depot_code="EAST", category_code="AIR")
     with raises_code(NotFoundError, "asset_not_found"):
         roi.ranked_asset_roi(store, "NOPE-1", as_of=moment)
-    for foreign in ({}, {"assets": "x"}, {"assets": [{"nope": 1}]}, []):
-        with raises_code(ValidationError, "bad_report"):
-            roi.roi_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(roi.roi_rows, {}, {"assets": "x"}, {"assets": [{"nope": 1}]}, [])
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert_single_asset_cli_law(db, capsys, "roi-ranking", "no_return",
         count_in_totals=False, rows_rank=True,

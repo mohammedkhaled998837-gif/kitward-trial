@@ -11,7 +11,6 @@ business rules live here.
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from kitward import (
     asset_condition,
@@ -19,7 +18,6 @@ from kitward import (
     asset_replacement,
     asset_reports,
     asset_transfers_report,
-    asset_utilization_trend,
     asset_valuation_history,
     booking_lead_time,
     budget,
@@ -35,7 +33,6 @@ from kitward import (
 )
 from kitward.cli_dispatch_commerce import dispatch_invoice as dispatch_invoice
 from kitward.cli_dispatch_commerce import dispatch_procurement as dispatch_procurement
-from kitward.cli_dispatch_ops import _json_mapping_file
 from kitward.cli_dispatch_registers import dispatch_accessory as dispatch_accessory
 from kitward.cli_dispatch_registers import dispatch_cash_drawer as dispatch_cash_drawer
 from kitward.cli_dispatch_registers import dispatch_customer_group as dispatch_customer_group
@@ -46,116 +43,91 @@ from kitward.cli_dispatch_registers import dispatch_lost_property as dispatch_lo
 from kitward.cli_dispatch_report_analytics import dispatch_report_analytics
 from kitward.cli_dispatch_report_core import dispatch_report_core
 from kitward.cli_dispatch_report_support import Now as Now
-from kitward.cli_dispatch_report_support import Pair, Result, action_of, dispatch_pairs
+from kitward.cli_dispatch_report_support import Result, action_of, dispatch_pairs, report_pairs
 from kitward.cli_dispatch_service_plans import dispatch_service_plan as dispatch_service_plan
 from kitward.store import Store
+from kitward.trend_registry import run_trend
 
-
-def _transfer_suggestions(store: Store, args: argparse.Namespace) -> Any:
-    limits = _json_mapping_file(args.limits_file) if args.limits_file else None
-    return depot_transfer_suggestions.transfer_suggestions(
-        store, as_of=args.at, within_days=args.within_days, limits=limits
-    )
-
-
-def _condition(store: Store, args: argparse.Namespace) -> Any:
-    return asset_condition.condition_report(
-        store,
-        as_of=args.at,
-        window_days=args.window_days,
-        compare_days=args.compare_days,
-        deterioration_threshold=args.deterioration_threshold,
-    )
-
-
-def _budget(store: Store, args: argparse.Namespace) -> Any:
-    return budget.budget_report(store, _json_mapping_file(args.budgets_file), args.year, args.month)
-
-
-_PAIRS: dict[tuple[str, ...], Pair] = {
-    ("transfer-suggestions", "transfer-suggestion-rows"): (
+_PAIRS = report_pairs(
+    (
+        ("transfer-suggestions", "transfer-suggestion-rows"),
         depot_transfer_suggestions.transfer_suggestions,
         depot_transfer_suggestions.suggestion_rows,
-        _transfer_suggestions,
+        "A within_days limits=+limits_file",
         "totals.assets_to_move",
     ),
-    ("revenue-by-category", "revenue-by-category-rows"): (
-        revenue_by_category.revenue_breakdown,
-        revenue_by_category.revenue_rows,
-        "W",
-    ),
-    ("booking-lead-time", "booking-lead-time-rows"): (
-        booking_lead_time.booking_lead_time,
-        booking_lead_time.lead_time_rows,
-        "W C L",
-    ),
-    ("operator-activity", "operator-activity-rows"): (
+    (revenue_by_category.revenue_breakdown, revenue_by_category.revenue_rows, "W"),
+    (booking_lead_time.booking_lead_time, booking_lead_time.lead_time_rows, "W C L"),
+    (
         operator_activity.operator_activity,
         operator_activity.operator_activity_rows,
         "starts_at ends_at actor action entity",
     ),
-    ("condition", "condition-rows"): (
+    (
+        ("condition", "condition-rows"),
         asset_condition.condition_report,
         asset_condition.condition_rows,
-        _condition,
+        "A window_days compare_days deterioration_threshold",
         "deteriorating_count",
     ),
-    ("customer-profitability", "customer-profitability-rows"): (
+    (
         customer_profitability.customer_profitability,
         customer_profitability.profitability_rows,
         "W C L",
     ),
-    ("deposit-aging", "deposit-aging-rows"): (
+    (
         deposit_aging.deposit_aging,
         deposit_aging.deposit_aging_rows,
         "A C",
         "totals.awaiting_refund_count",
     ),
-    ("utilization-trend", "utilization-trend-rows"): (
-        asset_utilization_trend.utilization_trend,
-        asset_utilization_trend.utilization_trend_rows,
-        "A weeks G idle_threshold_percent",
-    ),
-    ("replacement", "replacement-rows"): (
+    (
+        ("replacement", "replacement-rows"),
         asset_replacement.replacement_report,
         asset_replacement.replacement_rows,
         "A life_years min_score",
         "candidate_count",
     ),
-    ("depot-scorecard", "depot-scorecard-rows"): (
+    (
+        ("depot-scorecard", "depot-scorecard-rows"),
         depot_performance.depot_scorecard,
         depot_performance.scorecard_rows,
         "W",
     ),
-    ("maintenance-forecast", "maintenance-forecast-rows"): (
+    (
         maintenance_forecast.maintenance_forecast,
         maintenance_forecast.forecast_rows,
         "A within_days trend_window_days asset_code=asset",
         lambda result: result["overdue_count"] + result["due_count"],
     ),
-    ("revenue-forecast", "revenue-forecast-rows"): (
+    (
         revenue_forecast.revenue_forecast,
         revenue_forecast.revenue_forecast_rows,
         "A horizon_weeks history_weeks",
     ),
-    ("transfers", "transfer-pairs"): (
+    (
+        ("transfers", "transfer-pairs"),
         asset_transfers_report.transfer_report,
         asset_transfers_report.transfer_pair_rows,
         "starts_at ends_at A from_depot_code=from_depot to_depot_code=to_depot",
         "totals.overdue_count",
     ),
-    ("maintenance-costs", "maintenance-cost-rows"): (
+    (
+        ("maintenance-costs", "maintenance-cost-rows"),
         maintenance_costs.maintenance_cost_report,
         maintenance_costs.maintenance_cost_rows,
         "W asset_code=asset G repeat_window_days",
         "totals.has_repeat_failure",
     ),
-    ("budget", "budget-rows"): (budget.budget_report, budget.budget_rows, _budget, "over_budget"),
-}
+    (budget.budget_report, budget.budget_rows, "+budgets_file @year @month", "over_budget"),
+)
 
 
 def dispatch_report(store: Store, _actor: str, args: argparse.Namespace, *, now: Now) -> Result:
     action = action_of(args)
+    if action == "trend":
+        result = run_trend(store, args.metric, args.scope, rows=args.rows, options=vars(args))
+        return result, 0
     core = dispatch_report_core(store, args, now=now)
     if core is not None:
         return core

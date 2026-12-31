@@ -47,6 +47,7 @@ from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant
@@ -148,8 +149,7 @@ def working_capital_report(
             }
         )
     rows.sort(key=lambda entry: (-entry["receivable_cents"], entry["customer_code"]))
-    for rank, entry in enumerate(rows, start=1):
-        entry["rank"] = rank
+    _assign_ranks(rows)
     top1 = sum(entry["receivable_cents"] for entry in rows[:1])
     top5 = sum(entry["receivable_cents"] for entry in rows[:5])
 

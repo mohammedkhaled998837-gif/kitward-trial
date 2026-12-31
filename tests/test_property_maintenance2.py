@@ -16,7 +16,7 @@ import random
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from conftest import CREATED, OffsetlessTz, raises_code, stamp, unchanged
+from conftest import CREATED, OffsetlessTz, fulfilled_rental_row, raises_code, stamp, unchanged
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
 from kitward.ledger import MAX_AMOUNT_CENTS
 from kitward.maintenance import (
@@ -209,24 +209,21 @@ def test_due_report_matches_register_model(store: Store, actor: str, yard: dict[
 
 
 def send_out(store: Store, yard: dict[str, int], asset_id: int) -> int:
-    reservation = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-        "VALUES (?, ?, ?, 'fulfilled', ?)",
-        (yard["customer"], stamp(moment(0)), stamp(moment(3)), CREATED),
-    )
-    reservation_id = int(reservation.lastrowid or 0)
-    store.connection.execute(
-        "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-        "deposit_cents) VALUES (?, ?, 10000, 50000)",
-        (reservation_id, asset_id),
-    )
-    rental = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, created_at) "
-        "VALUES (?, ?, ?, 'out', ?)",
-        (reservation_id, stamp(moment(0)), stamp(moment(3)), CREATED),
+    _, rental_id = fulfilled_rental_row(
+        store,
+        yard["customer"],
+        starts_at=stamp(moment(0)),
+        ends_at=stamp(moment(3)),
+        reservation_created_at=CREATED,
+        checked_out_at=stamp(moment(0)),
+        due_at=stamp(moment(3)),
+        returned_at=None,
+        status="out",
+        rental_created_at=CREATED,
+        asset_ids=[asset_id],
     )
     store.connection.commit()
-    return int(rental.lastrowid or 0)
+    return rental_id
 
 
 def send_in_transit(store: Store, asset_id: int) -> int:

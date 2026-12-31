@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from cli_law_helpers import assert_cli_law_tail, fleet_valuation_model
 from conftest import (
     OffsetlessTz,
     audit_count,
@@ -81,29 +82,8 @@ def schedule_model(asset: dict[str, Any], method: str, life: int, percent: int,
             **valued(asset, method, life, percent, as_of)}  # whole schedule dict
 def fleet_model(world: World, method: str, life: int, percent: int,
                 as_of: datetime) -> dict[str, Any]:
-    assets, excluded = [], 0
-    for asset in sorted(world.assets, key=lambda entry: entry["code"]):
-        if moment(asset["created"]) > as_of:
-            excluded += 1; continue  # noqa: E702
-        figures = valued(asset, method, life, percent, as_of)
-        assets.append({"asset_code": asset["code"], "depot_code": asset["depot"],
-                       "status": asset["status"], "in_service_at": asset["created"],
-                       **{key: figures[key] for key in ("cost_cents", "salvage_cents",
-                          "accumulated_cents", "book_value_cents", "fully_depreciated")}})
-    def totals(group: list[dict[str, Any]]) -> dict[str, Any]:
-        return {"asset_count": len(group), **{key: sum(a[key] for a in group) for key in
-                ("cost_cents", "accumulated_cents", "book_value_cents")}}
-    return {"method": method, "life_years": life, "salvage_percent": percent,
-            "as_of": stamp(as_of), "assets": assets,
-            "by_depot": [{"depot_code": depot, **totals(
-                [a for a in assets if a["depot_code"] == depot])}
-                for depot in sorted(world.depots)],
-            "by_status": [{"status": status, **totals(
-                [a for a in assets if a["status"] == status])} for status in STATUSES],
-            "totals": {**totals(assets), "excluded_not_in_service": excluded,
-                       "salvage_cents": sum(a["salvage_cents"] for a in assets),
-                       "fully_depreciated_count":
-                           sum(1 for a in assets if a["fully_depreciated"])}}
+    return fleet_valuation_model(world.assets, world.depots, method, life,
+                                 percent, as_of)
 
 def percent_present(delta: int, opening: int) -> float | None:
     """Book change percent, two decimals half away from zero."""
@@ -439,7 +419,8 @@ def test_cli_law(store: Store, tmp_path: Path,
         "--as-of", "2026-04-01T02:00:00+02:00")
     assert code == 0 and offset_doc["as_of"] == "2026-04-01T00:00:00Z"
     assert offset_doc["totals"] == fleet_model(world, "declining_balance", 5, 10, at)["totals"]
-    for args, exit_code, error in [
+    assert_cli_law_tail(db, capsys, ("report", "fleet-valuation"),
+        refusals=[
             (("report", "book-value", "NOPE-1", *terms), 1, "asset_not_found"),
             (("report", "depreciation", "FUTURE-1", *terms), 2, "bad_time"),
             (("report", "fleet-valuation", "--method", "straight_line",
@@ -453,14 +434,9 @@ def test_cli_law(store: Store, tmp_path: Path,
             (("report", "valuation-history", "--method", "straight_line",
               "--life-years", "1", "--salvage-percent", "0",
               "--from", "2026-01-01T00:00:00Z", "--to", "2026-04-01T00:00:00Z",
-              "--step-days", "0"), 2, "bad_int")]:
-        code, doc = run_cli_json(db, capsys, *args)
-        assert code == exit_code and doc["error"] == error, (args, doc)
-    for args in (("report", "book-value", "GEN-1", "--method", "sum_of_years",
-                  "--life-years", "1", "--salvage-percent", "0"),
-                 ("report", "fleet-valuation", "--method", "straight_line",
-                  "--life-years", "1", "--salvage-percent", "0",
-                  "--as-of", "garbage")):
-        with pytest.raises(SystemExit) as caught:  # argparse refuses first
-            run_cli_json(db, capsys, *args)
-        assert caught.value.code == 2
+              "--step-days", "0"), 2, "bad_int")],
+        junk=(("report", "book-value", "GEN-1", "--method", "sum_of_years",
+               "--life-years", "1", "--salvage-percent", "0"),
+              ("report", "fleet-valuation", "--method", "straight_line",
+               "--life-years", "1", "--salvage-percent", "0",
+               "--as-of", "garbage")))

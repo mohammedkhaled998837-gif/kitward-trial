@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from kitward import selection
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import parse_instant
 from kitward.validation import require_code
@@ -265,19 +265,7 @@ def kit_status(store: Store, kit_code: str, at: datetime | str | None = None) ->
     """
     cleaned = require_code(kit_code, field="kit code")
     at_text = _checked_at(at)
-    kit = store.fetch_one("SELECT id, code, name FROM kits WHERE code = ?", (cleaned,))
-    if kit is None:
-        raise NotFoundError(f"no kit with code {cleaned!r}", code="kit_not_found")
-    rows = store.fetch_all(
-        "SELECT a.id, a.code, a.name, a.status, a.daily_rate_cents, a.deposit_cents, "
-        "c.code AS category_code, d.code AS depot_code "
-        "FROM kit_items AS ki "
-        "JOIN assets AS a ON a.id = ki.asset_id "
-        "JOIN categories AS c ON c.id = a.category_id "
-        "JOIN depots AS d ON d.id = a.depot_id "
-        "WHERE ki.kit_id = ? ORDER BY a.code",
-        (kit["id"],),
-    )
+    kit, rows = selection.kit_component_rows(store, cleaned)
     blockers = _blockers(store, [int(row["id"]) for row in rows], at_text)
     components = [_component(row, blockers.get(int(row["id"]))) for row in rows]
     missing = [item for item in components if not item["available"]]

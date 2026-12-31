@@ -201,6 +201,25 @@ def assert_ok(reply: Reply) -> Reply:
     return reply
 
 
+def post_setup(
+    screen: Screen,
+    tax_percent: str = "0",
+    terms_days: str = "14",
+    timezone: str = "Africa/Cairo",
+) -> Reply:
+    """Post the full Harbor Hire setup form with the given tax/terms/zone."""
+    return screen.post(
+        "/setup",
+        {
+            "name": "Harbor Hire",
+            "timezone": timezone,
+            "currency": "EGP",
+            "tax_percent": tax_percent,
+            "terms_days": terms_days,
+        },
+    )
+
+
 def assert_refused(reply: Reply) -> Reply:
     assert reply.status >= 400, reply
     return reply
@@ -242,18 +261,7 @@ def count(db_path: Path, table: str) -> int:
 def make_screen(tmp_path: Path, *, setup: bool = True) -> Screen:
     screen = Screen(tmp_path / "kitward.db")
     if setup:
-        assert_ok(
-            screen.post(
-                "/setup",
-                {
-                    "name": "Harbor Hire",
-                    "timezone": "Africa/Cairo",
-                    "currency": "EGP",
-                    "tax_percent": "0",
-                    "terms_days": "14",
-                },
-            )
-        )
+        assert_ok(post_setup(screen))
     return screen
 
 
@@ -296,18 +304,7 @@ def test_full_day_on_screen(tmp_path: Path) -> None:
 
     # Setup is explicit: the shop's own name, timezone, currency, tax
     # percent and payment terms, typed in rather than assumed.
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "0",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen))
     home = screen.get()
     for shown in ("Harbor Hire", "Africa/Cairo", "EGP"):
         assert shown in home.text
@@ -515,18 +512,7 @@ def test_setup_form_reopens_with_saved_values(tmp_path: Path) -> None:
         before[field] for field in ("name", "timezone", "currency", "tax_percent", "terms_days")
     ] == [""] * 5
 
-    saved = assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "14",
-                "terms_days": "30",
-            },
-        )
-    )
+    saved = assert_ok(post_setup(screen, "14", "30"))
 
     # After saving, the form carries the saved values back — in the
     # save response and on a fresh page load — so changing one field
@@ -791,18 +777,7 @@ def test_restore_over_existing_names_the_overwrite_box(tmp_path: Path) -> None:
 def taxed_rental(tmp_path: Path) -> tuple[Screen, str]:
     """A returned 2-day drill rental: charges 50.00, tax 10% = 5.00."""
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "10",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, "10"))
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
     preview = assert_ok(
@@ -1000,18 +975,7 @@ def test_currency_change_refused_once_rentals_exist(tmp_path: Path) -> None:
     # correction is still allowed.
     assert_ok(screen.post("/setup", {"tax_percent": "20"}))
     fresh = Screen(tmp_path / "fresh.db")
-    assert_ok(
-        fresh.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "10",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(fresh, "10"))
     assert_ok(fresh.post("/setup", {"currency": "USD"}))
     assert rows(fresh.db_path, "SELECT currency FROM shop_settings") == [("USD",)]
 
@@ -1021,18 +985,7 @@ def test_deposit_held_differing_needs_confirmation(tmp_path: Path) -> None:
     # 200.00 against 150.00) was recorded with no word, so a dropped
     # digit left the shop under-secured and unflagged.
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "10",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, "10"))
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
     preview = assert_ok(
@@ -1084,18 +1037,7 @@ def test_over_holding_deposit_needs_the_box_ticked(tmp_path: Path) -> None:
     # liability the shop never took. The form is filled as rendered,
     # so the unticked box sends nothing, as a browser sends it.
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "14",
-                "terms_days": "30",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, "14", "30"))
     add_registry(screen)
     assert_ok(
         screen.post(

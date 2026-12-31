@@ -35,7 +35,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from kitward.errors import ValidationError
 from kitward.late_return_analytics_data import _cohort, _still_out_overdue
 from kitward.late_return_analytics_support import BUCKETS as _BUCKETS
 from kitward.late_return_analytics_support import WEEKDAYS as _WEEKDAYS
@@ -46,6 +45,8 @@ from kitward.late_return_analytics_support import months as _months
 from kitward.late_return_analytics_support import percent as _percent
 from kitward.late_return_analytics_support import summarise as _summarise
 from kitward.rentals import LATE_GRACE
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import TrendCall, trend_report
@@ -67,10 +68,9 @@ def late_return_report(call: TrendCall) -> dict[str, Any]:
     report that reads as a quiet period.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    start = _moment(starts_at, field="starts_at")
-    end = _moment(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("ends_at must be after starts_at", code="bad_window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, _moment, refusal="ends_at must be after starts_at"
+    )
     months = _months(start, end)
     checked_limit = _checked_limit(call.limit)
     customer = _known_code(store, "customers", call.customer_code, field="customer")
@@ -221,12 +221,11 @@ def customer_late_returns(
 
 def late_return_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten the per-customer ranking for CSV/table rendering."""
-    if not isinstance(report, Mapping) or "by_customer" not in report:
-        raise ValidationError("not a late return report", code="bad_report")
+    entries = _checked_report_entries(
+        report, "by_customer", "not a late return report", ("customer_code",)
+    )
     rows = []
-    for row in report["by_customer"]:
-        if not isinstance(row, Mapping) or "customer_code" not in row:
-            raise ValidationError("not a late return report", code="bad_report")
+    for row in entries:
         rows.append(
             {
                 "customer_code": row["customer_code"],

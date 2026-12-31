@@ -1,15 +1,16 @@
 """Property depot inventory: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, cli_ok, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
+from conftest import (cli_ok, insert_asset, insert_category, insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
     UTC,
     stamp,
     md_h as D,
-    unchanged, percent_2dp as pct,
+    percent_2dp as pct,
 )
+from cli_law_helpers import assert_bad_limits_refused, assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_fulfilled_rental, sweep_cases, assert_bad_instants_refused, seeded_unchanged, insert_reservation_lines
 from kitward import depot_inventory as inv
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 DEPOTS = [("NORTH", 1), ("SOUTH", 1), ("EAST", 0), ("WEST", 1)]; CATS = ["POWER", "TOOL", "EMPTYCAT"]
@@ -41,11 +42,9 @@ def seed(store):
         ex = store.connection.execute
         ex("UPDATE assets SET created_at = ? WHERE code = 'NEW-1'", (stamp(D(8, 1, 0)),))
         for lines, out, due, returned in RENT:
-            rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-                (customer, stamp(out), stamp(max(due, out + timedelta(hours=1))), stamp(out))).lastrowid)
-            for line in lines: ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, assets[line]))
-            ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-                (rid, stamp(out), stamp(due), stamp(returned) if returned else None, "returned" if returned else "out", stamp(out)))
+            rid, _ = seed_fulfilled_rental(store, customer, out, due, returned,
+                ends=max(due, out + timedelta(hours=1)))
+            insert_reservation_lines(ex, rid, [(assets[line], 10000, 0) for line in lines])
         for asset, source, target, starts, ends, status in TRANS:
             ex("INSERT INTO transfers(asset_id, from_depot_id, to_depot_id, starts_at, ends_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (assets[asset], depots[source], depots[target], stamp(starts), stamp(ends), status, stamp(starts)))
@@ -120,17 +119,15 @@ def model(as_of, depot=None, category=None, limit=None):
             "overdue_out_count": sum(r["overdue_out_count"] for r in depots.values()),
             "overdue_transit_count": sum(r["overdue_transit_count"] for r in depots.values()), **excluded, **future}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260701)
+    with seeded_unchanged(store, seed):
         fixed = [(D(6, 19), None, None, None), (D(7, 1), None, None, None), (D(7, 1), "NORTH", None, 1),
             (D(7, 6), None, "POWER", None), (D(7, 11), "EAST", None, None), (D(8, 2), None, None, 1000),
             (D(6, 26), None, "EMPTYCAT", None), (D(7, 21), None, "TOOL", 2)]
-        cases = list(fixed)
-        for _ in range(160):
-            cases.append((D(6, 18) + timedelta(days=rng.randrange(50), hours=rng.choice((0, 1, 7, 23))),
+        cases, _ = sweep_cases(fixed,
+            lambda rng: (D(6, 18) + timedelta(days=rng.randrange(50), hours=rng.choice((0, 1, 7, 23))),
                 rng.choice((None, None, "NORTH", "SOUTH", "EAST", "WEST")),
-                rng.choice((None, None, "POWER", "TOOL", "EMPTYCAT")), rng.choice((None, 1, 2, 3, 1000))))
+                rng.choice((None, None, "POWER", "TOOL", "EMPTYCAT")),
+                rng.choice((None, 1, 2, 3, 1000))), seed=20260701)
         cnt = dict.fromkeys(("truncated", "depot_filtered", "category_filtered", "shelf_empty", "inactive", "overdue_out",
             "overdue_transit", "inbound", "planned", "maintenance_pile", "excluded", "future", "share_none", "transit", "out"), 0)
         reasons: set[str] = set()
@@ -165,8 +162,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     rows = inv.inventory_rows(expected)
     assert rows == [{**{k: v for k, v in r.items() if k not in ("name", "active", "by_category", "reasons", *PILES)},
         **{f"{p}_{k}": v for p in PILES for k, v in r[p].items()}} for r in expected["depots"]]
-    for foreign in ({}, {"nope": []}, []):
-        with raises_code(ValidationError, "bad_report"): inv.inventory_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(inv.inventory_rows, {}, {"nope": []}, [])
     for entry in expected["depots"]:
         assert inv.depot_inventory(store, f"  {entry['code']}  ", as_of=as_of) == {**entry, "as_of": stamp(as_of),
             "fleet_on_hand_count": expected["totals"]["on_hand"]["count"],
@@ -180,13 +176,8 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     with raises_code(NotFoundError, "category_not_found"): inv.inventory_report(store, as_of=as_of, category_code="north")
     with raises_code(NotFoundError, "depot_not_found"): inv.depot_inventory(store, "NOWHERE", as_of="junk")
     with raises_code(ValidationError, "bad_code"): inv.depot_inventory(store, "bad code!", as_of="junk")
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"): inv.inventory_report(store, as_of=as_of, limit=bad_limit)  # type: ignore[arg-type]
-    bad_instants = ("2026-07-01T09:00:00.500Z", "2026-07-01T09:00:00", "2026-07-01", "", "x" * 5000, 7,
-        b"2026-07-01T09:00:00Z", as_of.replace(microsecond=1), as_of.replace(tzinfo=None),
-        as_of.replace(tzinfo=OffsetlessTz()))
-    for bad in bad_instants:
-        with raises_code(ValidationError, "bad_time", short=True): inv.inventory_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: inv.inventory_report(store, as_of=as_of, limit=bad))
+    assert_bad_instants_refused(lambda bad: inv.inventory_report(store, as_of=bad), bad_instants(as_of, 7, b"2026-07-01T09:00:00Z"))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     seed_cli(db, capsys)
     cli_ok(db, capsys, "depot", "add", "--code", "EAST", "--name", "East depot")
@@ -196,11 +187,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     with opened.transaction():
         ex = opened.connection.execute
         ex("UPDATE assets SET created_at = ?", (stamp(D(1, 1, 0)),))
-        rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (1, ?, ?, 'fulfilled', 0, 0, ?)",
-            (stamp(D(6, 28)), stamp(D(6, 30)), stamp(D(6, 28)))).lastrowid)
-        ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, 1, 2500, 0)", (rid,))
-        ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, 'out', 0, ?)",
-            (rid, stamp(D(6, 28)), stamp(D(6, 30)), stamp(D(6, 28))))
+        rid, _ = seed_fulfilled_rental(opened, 1, D(6, 28), D(6, 30), None)
+        insert_reservation_lines(ex, rid, [(1, 2500, 0)])
         ex("INSERT INTO transfers(asset_id, from_depot_id, to_depot_id, starts_at, ends_at, status, created_at) VALUES (2, 2, 1, ?, ?, 'in_transit', ?)",
             (stamp(D(6, 30)), stamp(D(7, 2)), stamp(D(6, 30))))
         ex("INSERT INTO transfers(asset_id, from_depot_id, to_depot_id, starts_at, ends_at, status, created_at) VALUES (1, 1, 2, ?, ?, 'planned', ?)",
@@ -214,11 +202,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
         "depots": [r for r in expected["depots"] if r["code"] == "EAST"]})
     code, payload = run_cli_json(db, capsys, *args, "--category", "TOOLS")
     assert code == 0 and payload["totals"]["homed"]["count"] == 2
-    code, payload = run_cli_json(db, capsys, *args, "--depot", "NOWHERE")
-    assert code == 1 and payload["error"] == "depot_not_found"
-    code, payload = run_cli_json(db, capsys, *args, "--category", "NOWHERE")
-    assert code == 1 and payload["error"] == "category_not_found"
-    code, payload = run_cli_json(db, capsys, *args, "--limit", "0")
-    assert code == 2 and payload["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "depot-inventory", "--at", "junk")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, args,
+        not_found=((("--depot", "NOWHERE"), "depot_not_found"),
+                   (("--category", "NOWHERE"), "category_not_found")),
+        bad_int=(("--limit", "0"),),
+        junk=(("report", "depot-inventory", "--at", "junk"),))

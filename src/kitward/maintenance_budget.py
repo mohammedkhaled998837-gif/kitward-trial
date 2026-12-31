@@ -47,6 +47,8 @@ from kitward.maintenance_budget_lines import instant as _instant
 from kitward.maintenance_budget_lines import line as _line
 from kitward.maintenance_budget_lines import percent as _percent
 from kitward.maintenance_budget_lines import two_places as _two_places
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import require_window_cap
@@ -76,10 +78,9 @@ def maintenance_budget_report(
     pacing; ``limit`` caps the top-assets list only. Read-only.
     """
     checked = validate_budgets(store, budgets)
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("window must end after it starts", code="bad_window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, _instant, refusal="window must end after it starts"
+    )
     window_seconds = int((end - start).total_seconds())
     require_window_cap(start, end)
     judged = end if as_of is None else _instant(as_of, field="as_of")
@@ -270,15 +271,14 @@ def category_maintenance_budget(
 
 def maintenance_budget_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report to one row per category; foreign maps refused."""
-    categories = report.get("categories") if isinstance(report, Mapping) else None
-    if not isinstance(categories, list):
-        raise ValidationError("report must come from maintenance_budget_report", code="bad_report")
+    categories = _checked_report_entries(
+        report,
+        "categories",
+        "report must come from maintenance_budget_report",
+        mapping_keys=("total",),
+    )
     rows: list[dict[str, Any]] = []
     for category in categories:
-        if not isinstance(category, Mapping) or not isinstance(category.get("total"), Mapping):
-            raise ValidationError(
-                "report must come from maintenance_budget_report", code="bad_report"
-            )
         total = category["total"]
         fields = (
             "budget_cents",

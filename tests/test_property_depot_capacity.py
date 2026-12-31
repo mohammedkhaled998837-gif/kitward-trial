@@ -9,6 +9,7 @@ from conftest import (audit_count, cli_ok, insert_asset, insert_category, insert
     UTC,
     unchanged, percent_2dp as pct,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused
 from kitward import depot_capacity as cap
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 DEPOTS = [("NORTH", "North depot", 1), ("SOUTH", "South depot", 1), ("EAST", "East depot", 0), ("WEST", "West depot", 1)]
@@ -161,8 +162,7 @@ def test_boundaries_validation_rows_register(store: Store, tmp_path: Path) -> No
             ({"NORTH": {"ALSO_NOPE": 1}}, "category_not_found"),
             ({"north": {"POWER": 1}}, "depot_not_found")]:
         with raises_code(NotFoundError, code, short=True): cap.capacity_report(store, limits)
-    for foreign in ({}, {"depots": "NORTH"}, [], {"depots": [{"categories": {}}]}, {"depots": ["x"]}):
-        with raises_code(ValidationError, "bad_report"): cap.capacity_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(cap.capacity_rows, {}, {"depots": "NORTH"}, [], {"depots": [{"categories": {}}]}, {"depots": ["x"]})
     # Current register restates at once: rename, deactivate, re-home, retire.
     with store.transaction() as conn:
         conn.execute("UPDATE depots SET name = 'North yard' WHERE code = 'NORTH'")
@@ -192,13 +192,12 @@ def test_cli_law(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, doc = run_cli_json(db, capsys, "report", "capacity", "--limits-file", roomy)
     assert code == 0 and doc["totals"]["headroom"] == 2
     unknown = write_json_file(tmp_path / "unknown.json", {"NOPE": {"TOOLS": 1}})
-    code, doc = run_cli_json(db, capsys, "report", "capacity", "--limits-file", unknown)
-    assert code == 1 and doc["error"] == "depot_not_found"
     bad = write_json_file(tmp_path / "bad.json", {"MAIN": {"TOOLS": -1}})
-    code, doc = run_cli_json(db, capsys, "report", "capacity", "--limits-file", bad)
-    assert code == 2 and doc["error"] == "bad_int"
-    code, doc = run_cli_json(db, capsys, "report", "capacity", "--limits-file", str(tmp_path / "gone.json"))
-    assert code == 2 and doc["error"] == "bad_file"
     not_obj = write_json_file(tmp_path / "list.json", [1, 2])
-    code, doc = run_cli_json(db, capsys, "report", "capacity", "--limits-file", not_obj)
-    assert code == 2 and doc["error"] == "bad_file"
+    assert_cli_law_tail(db, capsys, ("report", "capacity", "--limits-file"),
+        not_found=(((unknown,), "depot_not_found"),),
+        bad_int=((bad,),),
+        refusals=[
+            (("report", "capacity", "--limits-file", str(tmp_path / "gone.json")),
+             2, "bad_file"),
+            (("report", "capacity", "--limits-file", not_obj), 2, "bad_file")])

@@ -29,6 +29,7 @@ from conftest import (
     charges_for,
     delivery_rental,
     raises_code,
+    tables_snapshot,
     unchanged,
 )
 from kitward.deliveries import (
@@ -58,15 +59,7 @@ def seed_rental(store: Store, *, status: str = "out") -> int:
 
 def snapshot(store: Store) -> tuple[Any, ...]:
     """Everything a delivery mutation could touch, for refusal proofs."""
-    deliveries = store.fetch_all(
-        "SELECT id, rental_id, kind, address, scheduled_at, status, fee_cents, "
-        "note, completed_at FROM deliveries ORDER BY id"
-    )
-    charges = store.fetch_all(
-        "SELECT id, rental_id, kind, amount_cents, note FROM charges ORDER BY id"
-    )
-    rentals = store.fetch_all("SELECT id, status, returned_at FROM rentals ORDER BY id")
-    return (deliveries, charges, rentals, audit_count(store))
+    return tables_snapshot(store, "deliveries", "charges", "rentals", "audit_log")
 
 
 def drive_to(store: Store, actor: str, job_id: int, status: str) -> None:

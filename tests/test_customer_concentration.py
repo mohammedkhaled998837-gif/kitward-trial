@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from analytics_seeders import seed_reservations, seed_returned_rentals
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
@@ -16,7 +17,6 @@ from conftest import (
     insert_customer,
     insert_depot,
     insert_payment,
-    insert_reservation,
     insert_returned_rental,
     raises_code,
     unchanged,
@@ -40,32 +40,13 @@ def _seed(store: Store) -> None:
     beta = insert_customer(store, "BETA")
     gamma = insert_customer(store, "GAMMA")
     insert_customer(store, "NEVER")
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        acme,
-        [gen],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-12T09:00:00Z",
-        deposit_held_cents=50000,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        beta,
-        [saw],
-        checked_out_at="2026-02-03T09:00:00Z",
-        due_at="2026-02-08T09:00:00Z",
-        deposit_held_cents=40000,
-    )
-    insert_returned_rental(
-        store,
-        3,
-        gamma,
-        [gen],
-        checked_out_at="2026-02-04T09:00:00Z",
-        due_at="2026-02-09T09:00:00Z",
-        deposit_held_cents=0,
+        [
+            (1, acme, [gen], "2026-02-02T09:00:00Z", "2026-02-12T09:00:00Z", 50000),
+            (2, beta, [saw], "2026-02-03T09:00:00Z", "2026-02-08T09:00:00Z", 40000),
+            (3, gamma, [gen], "2026-02-04T09:00:00Z", "2026-02-09T09:00:00Z", 0),
+        ],
     )
     # Window charges: ACME net 55,000, BETA 30,000, GAMMA -5,000.
     insert_charge(store, 1, "rental", 60000, "2026-02-02T09:00:00Z")
@@ -84,41 +65,14 @@ def _seed(store: Store) -> None:
     insert_payment(store, acme, 1, "refund", 20000, "2026-02-13T09:00:00Z", "deposit refund")
     insert_payment(store, beta, 2, "payment", 20000, "2026-02-20T09:00:00Z")
     # Forward pipeline: confirmed from 1 March only.
-    insert_reservation(
+    seed_reservations(
         store,
-        acme,
-        [(gen, 10000)],
-        starts_at="2026-03-05T09:00:00Z",
-        ends_at="2026-03-09T09:00:00Z",
-        status="confirmed",
-        quoted_cents=40000,
-    )
-    insert_reservation(
-        store,
-        beta,
-        [(saw, 10000)],
-        starts_at="2026-03-06T09:00:00Z",
-        ends_at="2026-03-07T09:00:00Z",
-        status="confirmed",
-        quoted_cents=10000,
-    )
-    insert_reservation(
-        store,
-        gamma,
-        [(gen, 10000)],
-        starts_at="2026-03-06T09:00:00Z",
-        ends_at="2026-03-07T09:00:00Z",
-        status="draft",
-        quoted_cents=99999,
-    )
-    insert_reservation(
-        store,
-        beta,
-        [(saw, 10000)],
-        starts_at="2026-02-20T09:00:00Z",
-        ends_at="2026-02-21T09:00:00Z",
-        status="confirmed",
-        quoted_cents=7777,
+        [
+            (acme, [(gen, 10000)], "2026-03-05T09:00:00Z", "2026-03-09T09:00:00Z", 40000),
+            (beta, [(saw, 10000)], "2026-03-06T09:00:00Z", "2026-03-07T09:00:00Z", 10000),
+            (gamma, [(gen, 10000)], "2026-03-06T09:00:00Z", "2026-03-07T09:00:00Z", 99999, "draft"),
+            (beta, [(saw, 10000)], "2026-02-20T09:00:00Z", "2026-02-21T09:00:00Z", 7777),
+        ],
     )
 
 

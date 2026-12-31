@@ -6,11 +6,11 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.errors import EnvironmentError_, NotFoundError, ValidationError
@@ -708,6 +708,39 @@ def coded_row(
     return row
 
 
+def coded_id(
+    store: Store,
+    table: str,
+    code: str,
+    *,
+    message: str | None = None,
+    error_code: str | None = None,
+    exists_message: bool = False,
+) -> int:
+    """Id of the register row carrying ``code``, refused when unknown.
+
+    The one code-to-id lookup behind the customer/asset/depot/category
+    checks: ``code`` arrives already cleaned by the caller, so the
+    refusal wording and code stay exactly the caller's own. The noun
+    and field follow the register table (``customers`` -> ``customer``
+    / ``customer_code``).
+    """
+    noun = {"categories": "category"}.get(table, table.removesuffix("s"))
+    row = coded_row(
+        store,
+        table,
+        code,
+        field=f"{noun}_code",
+        noun=noun,
+        columns="id",
+        clean=False,
+        exists_message=exists_message,
+        message=message,
+        error_code=error_code,
+    )
+    return int(row["id"])
+
+
 def registered_code(
     store: Store,
     table: str,
@@ -749,3 +782,40 @@ def row_or_refuse(
     if row is None:
         raise NotFoundError(message, code=error_code)
     return row
+
+
+class _FetchAll(Protocol):
+    def __call__(
+        self, store: Store, sql: str, params: tuple[Any, ...] = ()
+    ) -> list[dict[str, Any]]: ...
+
+
+class _FetchOne(Protocol):
+    def __call__(
+        self, store: Store, sql: str, params: tuple[Any, ...] = ()
+    ) -> dict[str, Any] | None: ...
+
+
+def read_fetchers(
+    refuse: Callable[[sqlite3.Error], EnvironmentError_],
+) -> tuple[_FetchAll, _FetchOne]:
+    """Fetch-all/fetch-one pair turning a read failure into ``refuse``.
+
+    A register whose table cannot be read must refuse by its own
+    name, never read as empty; the wording and code stay the calling
+    module's own, this pair only owns the catching.
+    """
+
+    def fetch_all(store: Store, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        try:
+            return store.fetch_all(sql, params)
+        except sqlite3.Error as exc:
+            raise refuse(exc) from exc
+
+    def fetch_one(store: Store, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        try:
+            return store.fetch_one(sql, params)
+        except sqlite3.Error as exc:
+            raise refuse(exc) from exc
+
+    return fetch_all, fetch_one

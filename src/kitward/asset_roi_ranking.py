@@ -50,7 +50,8 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
-from kitward.asset_report_support import CHARGE_SHARE_SQL, LINE_POSITIONS_CTE
+from kitward.asset_report_support import CHARGE_SHARE_SQL, LINE_POSITIONS_CTE, grouped_by_key
+from kitward.asset_report_support import limited_asset_fields as _limited_asset_fields
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
 from kitward.asset_report_support import scoped_assets as _scoped_assets
@@ -58,8 +59,7 @@ from kitward.asset_report_support import two_decimals as _two_decimals
 from kitward.asset_roi_ranking_scoring import BANDS, MAX_LIMIT, Instant
 from kitward.asset_roi_ranking_scoring import checked_instant as _checked_instant
 from kitward.asset_roi_ranking_scoring import entry as _entry
-from kitward.errors import NotFoundError
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import none_last_key
 from kitward.validation import require_code, require_int
@@ -124,15 +124,11 @@ def roi_ranking(
     depot_filter: str | None = None
     if depot_code is not None:
         depot_filter = require_code(depot_code, field="depot_code")
-        if store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_filter,)) is None:
-            raise NotFoundError(f"no depot with code {depot_filter!r}", code="depot_not_found")
+        coded_id(store, "depots", depot_filter)
     category_filter: str | None = None
     if category_code is not None:
         category_filter = require_code(category_code, field="category_code")
-        if store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_filter,)) is None:
-            raise NotFoundError(
-                f"no category with code {category_filter!r}", code="category_not_found"
-            )
+        coded_id(store, "categories", category_filter)
 
     rows = _scoped_assets(
         store,
@@ -201,9 +197,7 @@ def roi_ranking(
         entries.append({"rank": rank, **entry})
 
     def rollup(key: str) -> list[dict[str, Any]]:
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for entry in entries:
-            groups.setdefault(str(entry[key]), []).append(entry)
+        groups = grouped_by_key(entries, key)
         result = []
         for name, group in sorted(groups.items()):
             replacement = sum(int(entry["replacement_cents"]) for entry in group)
@@ -228,12 +222,7 @@ def roi_ranking(
         "as_of": moment_text,
         "depot_code": depot_filter,
         "category_code": category_filter,
-        "assets": entries[:limit] if limit is not None else entries,
-        "asset_count": len(entries),
-        "truncated": limit is not None and len(entries) > limit,
-        "by_band": {band: sum(1 for entry in entries if entry["band"] == band) for band in BANDS},
-        "by_depot": rollup("depot_code"),
-        "by_category": rollup("category_code"),
+        **_limited_asset_fields(entries, limit, BANDS, rollup),
         "totals": {
             "replacement_cents": total_replacement,
             "revenue_cents": sum(int(entry["revenue_cents"]) for entry in entries),

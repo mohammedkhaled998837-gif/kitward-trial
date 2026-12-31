@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from analytics_seeders import seed_pair_registry
 from conftest import OffsetlessTz as _NoOffset
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_customer,
-    insert_depots,
     insert_maintenance_order,
     insert_returned_rental,
     raises_code,
@@ -68,8 +67,7 @@ def _returned(
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     customer = insert_customer(store, "CUST-1")
     dead = _asset(store, "DEAD-1", north, power, "2024-01-01T09:00:00Z", replacement_cents=1000000)
     dormant = _asset(

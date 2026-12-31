@@ -21,6 +21,7 @@ from kitward.trend_support import merged_seconds as merged_seconds
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as two_decimals
 from kitward.trend_support import rounded_cents as rounded_cents
+from kitward.trend_support import threshold_band
 
 BANDS = ("strong", "healthy", "marginal", "loss_making", "no_spend", "idle")
 
@@ -28,13 +29,8 @@ BANDS = ("strong", "healthy", "marginal", "loss_making", "no_spend", "idle")
 def band(revenue_cents: int, roi: Fraction | None) -> str:
     if roi is None:
         return "no_spend" if revenue_cents > 0 else "idle"
-    return (
-        "strong"
-        if roi >= 300
-        else "healthy"
-        if roi >= 100
-        else ("marginal" if roi >= 0 else "loss_making")
-    )
+    floors = ((300, "strong"), (100, "healthy"), (0, "marginal"))
+    return threshold_band(roi, floors, "loss_making")
 
 
 SUM_FIELDS = (

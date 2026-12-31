@@ -51,6 +51,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import window_fields
 from kitward.errors import NotFoundError
 from kitward.kit_utilization_entry import kit_entry as _kit_entry
 from kitward.kit_utilization_support import Instant
@@ -159,8 +161,7 @@ def kit_utilization_report(
         (entry for entry in entries if entry["_utilization"] is not None),
         key=lambda entry: (-entry["_utilization"], -entry["_whole"], entry["kit_code"]),
     )
-    for rank, entry in enumerate(ranked, start=1):
-        entry["rank"] = rank
+    _assign_ranks(ranked)
     ordered = ranked + [entry for entry in entries if entry["_utilization"] is None]
 
     totals_booked = sum(int(entry["component_booked_seconds"]) for entry in entries)
@@ -192,9 +193,7 @@ def kit_utilization_report(
         del entry["_whole"]
     shown = ordered[:checked_limit] if checked_limit is not None else ordered
     return {
-        "starts_at": format_instant(start),
-        "ends_at": format_instant(end),
-        "window_seconds": window_seconds,
+        **window_fields(format_instant(start), format_instant(end), window_seconds),
         "kits": shown,
         "totals": totals,
     }

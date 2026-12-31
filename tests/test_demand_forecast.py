@@ -12,15 +12,14 @@ from datetime import datetime
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     UTC,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
     raises_code,
     unchanged,
 )
@@ -45,9 +44,7 @@ def _seed(store: Store) -> None:
     LIFT (fleet 1): demand 1 every day, no weekday effect, forecast
     1 daily against a fleet of 1, which is tight. EMPTY: nothing.
     """
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
-    insert_category(store, "EMPTY")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", empty=True)
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)

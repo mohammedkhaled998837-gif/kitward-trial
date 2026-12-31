@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from analytics_seeders import seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     audit_count,
@@ -13,10 +14,9 @@ from conftest import (
     insert_customer,
     insert_depot,
     insert_payment,
-    insert_purchase_order,
-    insert_returned_rental,
     insert_vendor,
     raises_code,
+    seed_purchase_orders,
     unchanged,
 )
 from kitward.errors import ValidationError
@@ -34,51 +34,16 @@ def _seed(store: Store) -> None:
     cust2 = insert_customer(store, "CUST-2")
     cust3 = insert_customer(store, "CUST-3")
     cust4 = insert_customer(store, "CUST-4")
-    insert_returned_rental(
+    # Rental 5 checked out after as_of: its deposit was not held then.
+    seed_returned_rentals(
         store,
-        1,
-        cust1,
-        [asset],
-        checked_out_at="2026-06-01T09:00:00Z",
-        due_at="2026-06-03T09:00:00Z",
-        deposit_held_cents=50000,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        cust2,
-        [asset],
-        checked_out_at="2026-05-01T09:00:00Z",
-        due_at="2026-05-03T09:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        3,
-        cust3,
-        [asset],
-        checked_out_at="2026-06-05T09:00:00Z",
-        due_at="2026-06-06T09:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        4,
-        cust4,
-        [asset],
-        checked_out_at="2026-06-15T09:00:00Z",
-        due_at="2026-06-16T09:00:00Z",
-        deposit_held_cents=10000,
-    )
-    # Checked out after as_of: its deposit was not held then.
-    insert_returned_rental(
-        store,
-        5,
-        cust1,
-        [asset],
-        checked_out_at="2026-07-05T09:00:00Z",
-        due_at="2026-07-06T09:00:00Z",
-        deposit_held_cents=99999,
+        [
+            (1, cust1, [asset], "2026-06-01T09:00:00Z", "2026-06-03T09:00:00Z", 50000),
+            (2, cust2, [asset], "2026-05-01T09:00:00Z", "2026-05-03T09:00:00Z", 0),
+            (3, cust3, [asset], "2026-06-05T09:00:00Z", "2026-06-06T09:00:00Z", 0),
+            (4, cust4, [asset], "2026-06-15T09:00:00Z", "2026-06-16T09:00:00Z", 10000),
+            (5, cust1, [asset], "2026-07-05T09:00:00Z", "2026-07-06T09:00:00Z", 99999),
+        ],
     )
     insert_charge(store, 1, "rental", 100000, "2026-06-03T09:00:00Z")
     insert_charge(store, 1, "damage", -10000, "2026-06-04T09:00:00Z")
@@ -98,65 +63,16 @@ def _seed(store: Store) -> None:
     insert_payment(store, cust1, 1, "payment", 50000, "2026-07-02T10:00:00Z")
 
     vendor = insert_vendor(store, "VEND-1", "Vendor One")
-    insert_purchase_order(
+    seed_purchase_orders(
         store,
-        vendor,
-        category,
-        status="placed",
-        ordered_at="2026-06-10T09:00:00Z",
-        quantity=10,
-        received=4,
-        unit_cost_cents=10000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="received",
-        ordered_at="2026-05-01T09:00:00Z",
-        quantity=2,
-        received=2,
-        unit_cost_cents=5000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="draft",
-        ordered_at=None,
-        quantity=5,
-        received=0,
-        unit_cost_cents=1000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="cancelled",
-        ordered_at="2026-06-01T09:00:00Z",
-        quantity=1,
-        received=0,
-        unit_cost_cents=2000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="placed",
-        ordered_at=None,
-        quantity=1,
-        received=0,
-        unit_cost_cents=7000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        category,
-        status="placed",
-        ordered_at="2026-08-01T09:00:00Z",
-        quantity=3,
-        received=0,
-        unit_cost_cents=9000,
+        [
+            (vendor, category, "placed", "2026-06-10T09:00:00Z", 10, 4, 10000),
+            (vendor, category, "received", "2026-05-01T09:00:00Z", 2, 2, 5000),
+            (vendor, category, "draft", None, 5, 0, 1000),
+            (vendor, category, "cancelled", "2026-06-01T09:00:00Z", 1, 0, 2000),
+            (vendor, category, "placed", None, 1, 0, 7000),
+            (vendor, category, "placed", "2026-08-01T09:00:00Z", 3, 0, 9000),
+        ],
     )
 
 

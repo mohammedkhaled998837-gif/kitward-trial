@@ -7,18 +7,16 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_reservations
 from conftest import (
     UTC,
     OffsetlessTz,
     assert_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
-    insert_reservation,
     raises_code,
     unchanged,
 )
@@ -37,48 +35,44 @@ END = "2027-01-01T00:00:00Z"
 
 def seed_world(store: Store) -> None:
     """Two years: POWER 60 demand days (Jan/Jul), LIFT 20 (April)."""
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
-    insert_category(store, "EMPTY")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", empty=True)
     customer = insert_customer(store, "CUST-1")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
-    for starts, ends in (
-        ("2025-01-01T00:00:00Z", "2025-01-11T00:00:00Z"),  # 10 January days
-        ("2026-01-01T00:00:00Z", "2026-01-21T00:00:00Z"),  # 20, doubled
-        ("2025-07-01T00:00:00Z", "2025-07-16T00:00:00Z"),  # 15 July days
-        ("2026-07-01T00:00:00Z", "2026-07-16T00:00:00Z"),  # 15, flat
-    ):
-        insert_reservation(
-            store, customer, [(gen, 10000)], starts_at=starts, ends_at=ends, quoted_cents=100000
-        )
-    for year in (2025, 2026):
-        insert_reservation(
-            store,
-            customer,
-            [(saw, 2500)],
-            starts_at=f"{year}-04-01T00:00:00Z",
-            ends_at=f"{year}-04-11T00:00:00Z",
-            quoted_cents=25000,
-        )
-    # Drafts and cancellations never count as demand.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(gen, 10000)],
-        starts_at="2025-03-01T00:00:00Z",
-        ends_at="2025-03-31T00:00:00Z",
-        status="draft",
-        quoted_cents=300000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(saw, 2500)],
-        starts_at="2026-08-01T00:00:00Z",
-        ends_at="2026-08-31T00:00:00Z",
-        status="cancelled",
-        quoted_cents=75000,
+        [
+            (customer, [(gen, 10000)], starts, ends, 100000)
+            for starts, ends in (
+                ("2025-01-01T00:00:00Z", "2025-01-11T00:00:00Z"),  # 10 January days
+                ("2026-01-01T00:00:00Z", "2026-01-21T00:00:00Z"),  # 20, doubled
+                ("2025-07-01T00:00:00Z", "2025-07-16T00:00:00Z"),  # 15 July days
+                ("2026-07-01T00:00:00Z", "2026-07-16T00:00:00Z"),  # 15, flat
+            )
+        ]
+        + [
+            (customer, [(saw, 2500)], f"{year}-04-01T00:00:00Z", f"{year}-04-11T00:00:00Z", 25000)
+            for year in (2025, 2026)
+        ]
+        + [
+            # Drafts and cancellations never count as demand.
+            (
+                customer,
+                [(gen, 10000)],
+                "2025-03-01T00:00:00Z",
+                "2025-03-31T00:00:00Z",
+                300000,
+                "draft",
+            ),
+            (
+                customer,
+                [(saw, 2500)],
+                "2026-08-01T00:00:00Z",
+                "2026-08-31T00:00:00Z",
+                75000,
+                "cancelled",
+            ),
+        ],
     )
 
 
@@ -235,13 +229,9 @@ def test_partial_window_clipping_and_coverage(store: Store) -> None:
     customer = insert_customer(store, "CUST-1")
     gen = insert_asset(store, "GEN-1", north, power)
     # Straddles the window start and the January/February boundary.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(gen, 10000)],
-        starts_at="2026-01-30T12:00:00Z",
-        ends_at="2026-02-02T12:00:00Z",
-        quoted_cents=30000,
+        [(customer, [(gen, 10000)], "2026-01-30T12:00:00Z", "2026-02-02T12:00:00Z", 30000)],
     )
     report = seasonal_demand_report(store, "2026-01-31T00:00:00Z", "2026-02-03T00:00:00Z")
     assert [row["label"] for row in report["monthly_series"]] == ["2026-01", "2026-02"]
@@ -267,15 +257,19 @@ def test_flat_demand_band_and_ratio(store: Store) -> None:
     customer = insert_customer(store, "CUST-1")
     gen = insert_asset(store, "GEN-1", north, power)
     # Five demand days in every month of 2026: near-flat profile.
-    for month in range(1, 13):
-        insert_reservation(
-            store,
-            customer,
-            [(gen, 10000)],
-            starts_at=f"2026-{month:02d}-01T00:00:00Z",
-            ends_at=f"2026-{month:02d}-06T00:00:00Z",
-            quoted_cents=50000,
-        )
+    seed_reservations(
+        store,
+        [
+            (
+                customer,
+                [(gen, 10000)],
+                f"2026-{month:02d}-01T00:00:00Z",
+                f"2026-{month:02d}-06T00:00:00Z",
+                50000,
+            )
+            for month in range(1, 13)
+        ],
+    )
     report = seasonal_demand_report(store, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
     assert report["totals"]["demand_seconds"] == 60 * DAY
     # February's daily rate (5/28) peaks; 31-day months trough at 5/31.

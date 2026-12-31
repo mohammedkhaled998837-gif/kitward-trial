@@ -1,10 +1,11 @@
 """Property value matrix: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import assert_validation_refusals, OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, ymd_h as D, unchanged, fraction_2dp_or_none as present, percent_2dp as pct
+from conftest import assert_validation_refusals, insert_customer, raises_code, run_cli_json, stamp, ymd_h as D, fraction_2dp_or_none as present, percent_2dp as pct
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_fulfilled_rental, sweep_cases, assert_bad_instants_refused, seeded_unchanged, seed_cli_customer
 from kitward import customer_value_matrix as vm
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 YEAR = timedelta(days=365)
@@ -44,16 +45,8 @@ CELLS = {("high", "growing"): "stars", ("high", "stable"): "core", ("high", "dec
     ("medium", "declining"): "slipping", ("medium", "new"): "promising", ("low", "growing"): "nurture",
     ("low", "stable"): "transactional", ("low", "declining"): "dormant", ("low", "new"): "trial"}
 def hire(store, cid, out, back, charges):
-    cur = store.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, "
-        "status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-        (cid, stamp(out), stamp(back or out + timedelta(days=7)), stamp(out)))
-    cur = store.connection.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-        "returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (cur.lastrowid, stamp(out), stamp(back or out + timedelta(days=7)),
-         stamp(back) if back else None, "returned" if back else "out", stamp(out)))
-    for kind, amount, when in charges:
-        store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, note, "
-            "created_at) VALUES (?, ?, ?, '', ?)", (cur.lastrowid, kind, amount, stamp(when)))
+    seed_fulfilled_rental(store, cid, out, back or out + timedelta(days=7),
+        back, charges)
 def seed(store):
     ids = []
     for code, reg, blocked in CUSTOMERS:
@@ -153,18 +146,15 @@ def model(as_of, limit=None):
         "matrix": {band: [c for c in cells if c["value_band"] == band] for band in ("high", "medium", "low")},
         "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         seen = dict.fromkeys(("truncated", "excluded", "unrated", "negative", "growth_none",
             "blocked", "empty"), 0)
         band_seen = dict.fromkeys(("high", "medium", "low"), 0)
         trend_seen = dict.fromkeys(("growing", "stable", "declining", "new"), 0); cells_seen = set()
         fixed = [D(2023, 12, 1), D(2024, 2, 3), D(2025, 7, 1, 0), D(2026, 7, 1, 0), D(2027, 7, 1)]
-        cases = [(at, lim) for at in fixed for lim in (None, 1, 1000)]
-        for _ in range(160):
-            at = D(2024, 1, 1) + timedelta(days=rng.randrange(0, 1400), hours=rng.randrange(0, 24))
-            cases.append((at, rng.choice((None, 1, 3, 1000))))
+        cases, _ = sweep_cases([(at, lim) for at in fixed for lim in (None, 1, 1000)],
+            lambda rng: (D(2024, 1, 1) + timedelta(days=rng.randrange(0, 1400),
+                hours=rng.randrange(0, 24)), rng.choice((None, 1, 3, 1000))), seed=20261227)
         for at, limit in cases:
             expected = model(at, limit); got = vm.value_matrix_report(store, as_of=stamp(at), limit=limit)
             assert got == expected
@@ -206,8 +196,7 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         "balance_cents", "friction_cents", "friction_percent")
     rows = vm.value_matrix_rows(vm.value_matrix_report(store, as_of=stamp(at)))
     assert rows == [{key: r[key] for key in keys} for r in model(at)["customers"]]
-    for foreign in ({}, {"customers": "x"}, [], {"customers": [{"customer_code": "X"}]}):
-        with raises_code(ValidationError, "bad_report"): vm.value_matrix_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(vm.value_matrix_rows, {}, {"customers": "x"}, [], {"customers": [{"customer_code": "X"}]})
     with raises_code(NotFoundError, "customer_not_found"): vm.customer_value_cell(store, "NOPE", as_of=stamp(at))
     with raises_code(NotFoundError, "customer_not_found"): vm.customer_value_cell(store, "Hotel-1", as_of=stamp(at))
     assert_validation_refusals(
@@ -222,16 +211,10 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
             vm.value_matrix_report(store, as_of=stamp(at), limit=bad)  # type: ignore[arg-type]
     assert vm.value_matrix_report(store, as_of=stamp(at), limit=1) == model(at, 1)
     assert vm.value_matrix_report(store, as_of=stamp(at), limit=1000) == model(at, 1000)
-    for bad in ("2026-07-01T00:00:00.500Z", "2026-07-01T00:00:00", "2026-07-01", "", "x" * 5000,
-            20260701, datetime(2026, 7, 1), datetime(2026, 7, 1, tzinfo=OffsetlessTz()),
-            datetime(2026, 7, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time", short=True):
-            vm.value_matrix_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: vm.value_matrix_report(store, as_of=bad), bad_instants(at))
     assert vm.value_matrix_report(store)["totals"]["customer_count"] >= 11
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys)
-    store = Store.open(db)
-    cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
+    store, cid = seed_cli_customer(db, capsys)
     hire(store, cid, D(2026, 6, 1), D(2026, 6, 3), [("rental", 12345, D(2026, 6, 1))]); store.connection.commit()
     expected = vm.value_matrix_report(store, as_of="2027-07-01T09:00:00Z"); store.close()
     code, doc = run_cli_json(db, capsys, "report", "customer-value-matrix", "--at", "2027-07-01T09:00:00Z")
@@ -240,7 +223,6 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "customer-value-matrix-rows", "--at",
         "2027-07-01T11:00:00+02:00", "--limit", "1")
     assert code == 0 and len(rows) == 1 and rows[0]["customer_code"] == "CUST-1"
-    code, doc = run_cli_json(db, capsys, "report", "customer-value-matrix", "--limit", "0")
-    assert code == 2 and doc["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "customer-value-matrix", "--at", "junk")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "customer-value-matrix"),
+        bad_int=(("--limit", "0"),),
+        junk=(("report", "customer-value-matrix", "--at", "junk"),))

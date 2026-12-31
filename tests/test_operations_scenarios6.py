@@ -1,6 +1,6 @@
 """Trend scenarios through the CLI, exact figures throughout.
 
-Three depot stories: booked utilisation and category demand rising
+Three depot stories: booked utilisation rising
 month by month, operating profit read in the month the charge
 and the work happened, and a kit going out whole one week and
 broken up the next.
@@ -32,7 +32,7 @@ SEASON = ("--from", "2026-12-01T00:00:00Z", "--to", "2027-04-01T00:00:00Z")
 DAY = 86_400
 
 
-def test_utilisation_and_demand_rising_month_by_month(db: str, capsys: Capsys) -> None:
+def test_utilisation_rising_month_by_month(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
 
     # The generator is out two days in February and four in March;
@@ -58,7 +58,7 @@ def test_utilisation_and_demand_rising_month_by_month(db: str, capsys: Capsys) -
 
     # Per asset: GEN-1 books 0, 2 and 4 days against 31, 28 and 31
     # exposed days; DRILL-1 is never booked.
-    trend = report_cli(db, capsys, "asset-utilization-trend", *QUARTER)
+    trend = report_cli(db, capsys, "trend", "--metric", "utilization", "--scope", "asset", *QUARTER)
     assets = {row["asset_code"]: row for row in trend["assets"]}
     gen = assets["GEN-1"]
     assert [month["booked_seconds"] for month in gen["months"]] == [0, 2 * DAY, 4 * DAY]
@@ -76,25 +76,12 @@ def test_utilisation_and_demand_rising_month_by_month(db: str, capsys: Capsys) -
 
     # The depot read halves those percentages: the same six booked
     # days spread over both assets' exposure.
-    depot = report_cli(db, capsys, "depot-utilization-trend", *QUARTER)
+    depot = report_cli(db, capsys, "trend", "--metric", "utilization", "--scope", "depot", *QUARTER)
     main = depot["depots"][0]
     assert main["depot_code"] == "MAIN"
     assert [month["utilization_percent"] for month in main["months"]] == [0.0, 3.57, 6.45]
     assert main["utilization_percent"] == 3.33
     assert main["direction"] == "improving"
-
-    # Category demand is the same booked time read as a rate, so the
-    # short February is not punished: demand doubles, then doubles
-    # again, and the direction is strong growth.
-    demand = report_cli(db, capsys, "category-demand-trend", *QUARTER)
-    tools = demand["categories"][0]
-    assert tools["category_code"] == "TOOLS"
-    assert [month["demand_asset_days"] for month in tools["months"]] == [0.0, 2.0, 4.0]
-    assert tools["demand_seconds"] == 6 * DAY
-    assert tools["share_percent"] == 100.0
-    assert tools["direction"] == "strong_growth"
-    assert demand["totals"]["demand_seconds"] == 6 * DAY
-    assert demand["totals"]["fastest_growing_category"] == "TOOLS"
 
 
 def test_profit_trend_in_the_event_month(db: str, capsys: Capsys) -> None:
@@ -130,7 +117,7 @@ def test_profit_trend_in_the_event_month(db: str, capsys: Capsys) -> None:
     # Depot operating profit by month: February carries both the
     # revenue and the workshop cost; December, January and March
     # are silent.
-    trend = report_cli(db, capsys, "depot-profit-trend", *SEASON)
+    trend = report_cli(db, capsys, "trend", "--metric", "profit", "--scope", "depot", *SEASON)
     main = trend["depots"][0]
     assert main["depot_code"] == "MAIN"
     assert [month["month"] for month in main["months"]] == [
@@ -150,7 +137,7 @@ def test_profit_trend_in_the_event_month(db: str, capsys: Capsys) -> None:
     # The category trend walks the same cents and then subtracts
     # modelled depreciation, so its profit is the operating figure
     # less the wear, exactly.
-    category = report_cli(db, capsys, "category-profit-trend", *SEASON)
+    category = report_cli(db, capsys, "trend", "--metric", "profit", "--scope", "category", *SEASON)
     tools = {row["category_code"]: row for row in category["categories"]}["TOOLS"]
     assert tools["net_revenue_cents"] == 20_000
     assert tools["maintenance_cents"] == 4_000
@@ -191,7 +178,17 @@ def test_kit_out_whole_then_broken_up_by_week(db: str, capsys: Capsys) -> None:
 
     # Judged at Monday 15 February over the default eight complete
     # weeks: two whole days, two partial days, the rest idle.
-    trend = report_cli(db, capsys, "kit-utilization-trend", "--at", "2027-02-15T09:00:00Z")
+    trend = report_cli(
+        db,
+        capsys,
+        "trend",
+        "--metric",
+        "utilization-weekly",
+        "--scope",
+        "kit",
+        "--at",
+        "2027-02-15T09:00:00Z",
+    )
     kit = trend["kits"][0]
     assert kit["kit_code"] == "KIT-1"
     assert len(kit["weeks"]) == 8

@@ -13,6 +13,7 @@ from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import score_band
 from kitward.errors import ValidationError
 from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
 from kitward.trend_support import Instant as Instant
@@ -46,13 +47,7 @@ def band(annualised_percent: Fraction | None, revenue: int) -> str:
         return "negative"
     if revenue == 0:
         return "no_revenue"
-    if annualised_percent >= 100:
-        return "fast"
-    if annualised_percent >= 50:
-        return "steady"
-    if annualised_percent >= 20:
-        return "slow"
-    return "sluggish"
+    return score_band(annualised_percent, BANDS[:4], (100, 50, 20))
 
 
 def rollup(entries: list[dict[str, Any]], window: int) -> dict[str, Any]:

@@ -34,6 +34,7 @@ from conftest import (
     insert_payment,
     insert_returned_rental,
     raises_code,
+    tables_snapshot,
     unchanged,
 )
 from kitward.claims import (
@@ -103,15 +104,7 @@ def make_rental(
 
 def snapshot(store: Store) -> tuple[Any, ...]:
     """Claims, charges and audit exactly as they stand."""
-    claims = store.fetch_all(
-        "SELECT id, rental_id, asset_id, status, claimed_cents, assessed_cents, "
-        "insurer, policy_ref, note, settled_at FROM claims ORDER BY id"
-    )
-    charges = store.fetch_all("SELECT rental_id, kind, amount_cents, note FROM charges ORDER BY id")
-    audit = store.fetch_all(
-        "SELECT actor, action, entity, entity_id, detail FROM audit_log ORDER BY id"
-    )
-    return (claims, charges, audit)
+    return tables_snapshot(store, "claims", "charges", "audit_log")
 
 
 def expect_refusal(store: Store, error: type[Exception], code: str, call: Callable[[], Any]) -> Any:

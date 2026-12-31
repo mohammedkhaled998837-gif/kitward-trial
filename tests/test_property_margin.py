@@ -10,12 +10,14 @@ from typing import Any
 
 import pytest
 
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, fraction_2dp as _round,
+from conftest import (audit_count, fraction_2dp as _round,
     insert_asset, insert_category,
     insert_charge, insert_customer, insert_depot, insert_maintenance_order, insert_payment,
     insert_returned_rental, raises_code,
     stamp as _stamp,
 )
+from cli_law_helpers import (assert_cli_law_tail, assert_foreign_rows_refused, bad_instants,
+    broken_tz_instants)
 from kitward import margin_analysis
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -201,10 +203,8 @@ def test_validation_boundaries_rows_single(store: Store) -> None:
     for kwargs in ([{"target_margin_percent": bad} for bad in (-1, 101, True, 1.5, "50", 10**5000)]
             + [{"limit": bad} for bad in (0, 1001, True, 1.5, "2", 10**5000)]):
         _refuses(store, "bad_int", start, end, **kwargs)
-    bad_bounds = ("2026-02-01T00:00:00.500Z", "2026-02-01", "", "x" * 5000, 7, datetime(2026, 2, 1),
-        datetime(2026, 2, 1, tzinfo=OffsetlessTz()), datetime(2026, 2, 1, tzinfo=BrokenTz()),
-        datetime(2026, 2, 1, tzinfo=WideTz()), datetime(2026, 2, 1, microsecond=500000, tzinfo=UTC))
-    for bad_bound in bad_bounds: _refuses(store, "bad_time", bad_bound, end)
+    for bad_bound in bad_instants(start, 7, *broken_tz_instants(start)):
+        _refuses(store, "bad_time", bad_bound, end)
     for target, limit in ((0, None), (100, None), (50, 1), (50, 1000)):  # bounds admitted
         _check(_report(store, start, end, target_margin_percent=target, limit=limit),
             start, end, target, limit)
@@ -214,9 +214,8 @@ def test_validation_boundaries_rows_single(store: Store) -> None:
     _check(plain, start, end, 50, None)
     rows = margin_analysis.margin_rows(plain)
     assert rows == plain["by_category"] and rows[0] is not plain["by_category"][0]
-    for foreign in ({}, {"by_category": "x"}, {"by_category": [{"category_code": "X"}]}, [], None):
-        with raises_code(ValidationError, "bad_report"):
-            margin_analysis.margin_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(margin_analysis.margin_rows, {}, {"by_category": "x"},
+        {"by_category": [{"category_code": "X"}]}, [], None)
     single, expected = (margin_analysis.category_margin(store, " POWER ", start, end,
         target_margin_percent=50),
         next(r for r in plain["by_category"] if r["category_code"] == "POWER"))
@@ -239,11 +238,7 @@ def test_cli_law(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
         "--from", "2026-02-01T02:00:00+02:00",
         "--to", "2026-04-01T02:00:00+02:00", "--target-margin-percent", "50", "--limit", "2")
     assert code == 0 and rows == document["by_category"][:2]
-    code, error = run(db, capsys, "report", "margin-analysis", "--from", "2026-04-01T00:00:00Z",
-        "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and error["error"] == "bad_window"
-    code, error = run(db, capsys, "report", "margin-analysis", *window, "--limit", "0")
-    assert code == 2 and error["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught:
-        run(db, capsys, "report", "margin-analysis", "--from", "junk", "--to", window[3])
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "margin-analysis", *window),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "margin-analysis"),
+                         "2026-02-01T00:00:00Z", window[3]))

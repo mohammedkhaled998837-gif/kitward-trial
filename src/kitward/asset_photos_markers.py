@@ -15,7 +15,7 @@ from typing import Any
 
 from kitward import markers
 from kitward.errors import ValidationError
-from kitward.markers import asset_marker_rows
+from kitward.markers import marker_register_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 
@@ -85,26 +85,10 @@ def photos(store: Store, *, asset_id: int | None = None) -> list[dict[str, Any]]
     One set-based query for the whole register, so listing and the
     pair report always agree on what evidence exists.
     """
-    rows = asset_marker_rows(store, (REGISTERED_ACTION,), asset_id)
-    result: list[dict[str, Any]] = []
-    for row in rows:
-        parsed = parse_marker(row)
-        result.append(
-            {
-                "id": int(row["id"]),
-                "asset_code": row["asset_code"],
-                "asset_name": row["asset_name"],
-                "asset_status": row["asset_status"],
-                "category_code": row["category_code"],
-                "depot_code": row["depot_code"],
-                "kind": parsed["kind"] if parsed else None,
-                "reference": parsed["reference"] if parsed else None,
-                "taken_at": parsed["taken_at"] if parsed else None,
-                "rental_id": parsed["rental_id"] if parsed else None,
-                "note": parsed["note"] if parsed else None,
-                "registered_by": row["actor"],
-                "registered_at": row["created_at"],
-                "readable": parsed is not None,
-            }
-        )
-    return result
+    return marker_register_entries(
+        store,
+        REGISTERED_ACTION,
+        asset_id,
+        parse_marker,
+        ("kind", "reference", "taken_at", "rental_id", "note"),
+    )

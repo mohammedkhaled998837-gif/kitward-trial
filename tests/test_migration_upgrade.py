@@ -59,7 +59,7 @@ def test_branch_migration_11_database_upgrades_to_main(tmp_path: Path) -> None:
             )
         }
         depot = store.connection.execute("SELECT code FROM depots").fetchone()
-    assert versions == list(range(1, 23))
+    assert versions == list(range(1, 24))
     assert "rental_line_returns" in tables
     assert "deposit_instalment_plans" in tables
     assert depot is not None and depot[0] == "MAIN"

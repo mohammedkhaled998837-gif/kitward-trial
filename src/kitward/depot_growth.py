@@ -32,6 +32,8 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.depot_growth_data import load as _load
 from kitward.depot_growth_support import Instant
 from kitward.depot_growth_support import annualised as _annualised
@@ -41,6 +43,7 @@ from kitward.depot_growth_support import merged_seconds as _merged_seconds
 from kitward.depot_growth_support import moment as _moment
 from kitward.depot_growth_support import share as _share
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
@@ -188,22 +191,12 @@ def growth_report(call: TrendCall) -> dict[str, Any]:
             }
         )
     entries.sort(key=lambda e: (-e["net_change_cents"], -e["net_cents"], e["depot_code"]))
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
 
-    band_counts = {
-        name: sum(1 for e in entries if e["band"] == name)
-        for name in (
-            "surging",
-            "growing",
-            "steady",
-            "shrinking",
-            "collapsing",
-            "new",
-            "negative",
-            "dormant",
-        )
-    }
+    band_counts = _band_counts(
+        entries,
+        ("surging", "growing", "steady", "shrinking", "collapsing", "new", "negative", "dormant"),
+    )
     totals = {
         "depot_count": len(entries),
         "gross_cents": sum(e["gross_cents"] for e in entries) + unattributed["gross"][1],
@@ -271,11 +264,9 @@ def depot_growth(
 
 def growth_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report to one scalar row per depot for CSV/table."""
-    depots = report.get("depots") if isinstance(report, Mapping) else None
-    if not isinstance(depots, list) or not all(
-        isinstance(entry, Mapping) and "depot_code" in entry for entry in depots
-    ):
-        raise ValidationError("report is not a depot growth report", code="bad_report")
+    depots = _checked_report_entries(
+        report, "depots", "report is not a depot growth report", ("depot_code",)
+    )
     keys = (
         "rank",
         "depot_code",

@@ -1,10 +1,11 @@
 """Property customer growth: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction; import pytest
-from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, ymd_h as D, unchanged
+from conftest import insert_customer, raises_code, run_cli_json, stamp, ymd_h as D
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_fulfilled_rental, sweep_cases, assert_bad_instants_refused, seeded_unchanged, seed_cli_customer
 from kitward import customer_growth as cg
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 def pct(fr):
@@ -32,14 +33,8 @@ def seed(store):
     ids = [insert_customer(store, code, blocked=blocked) for code, blocked in CUSTOMERS]
     for cust, amount, at, out in EVENTS:
         out = out or at
-        cur = store.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, "
-            "status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-            (ids[cust], stamp(out), stamp(out + timedelta(days=2)), stamp(out)))
-        cur = store.connection.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-            "returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-            (cur.lastrowid, stamp(out), stamp(out + timedelta(days=2)), stamp(out + timedelta(days=2)), stamp(out)))
-        store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, note, "
-            "created_at) VALUES (?, 'rental', ?, '', ?)", (cur.lastrowid, amount, stamp(at)))
+        seed_fulfilled_rental(store, ids[cust], out, out + timedelta(days=2),
+            out + timedelta(days=2), (("rental", amount, at),))
     store.connection.commit(); return store
 def band(cur, pri):
     if pri <= 0: return "new" if cur > 0 else "dormant"
@@ -77,18 +72,16 @@ def model(start, end, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "prior_starts_at": stamp(prior_start),
         "customers": rows[:limit] if limit is not None else rows, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         seen = dict.fromkeys((*BANDS, "truncated", "no_contribution", "no_share", "tie"), 0)
         fixed = [(D(2026, 3, 1, 0), D(2026, 4, 1, 0)), (D(2026, 1, 1, 0), D(2027, 1, 1, 0)),
             (D(2025, 1, 1, 0), D(2025, 7, 1, 0)), (D(2026, 10, 1, 0), D(2027, 1, 1, 0)),
             (D(2024, 1, 1, 0), D(2024, 4, 1, 0))]
-        cases = [(s, e, lim) for s, e in fixed for lim in (None, 1, 1000)]
-        for _ in range(160):
-            start = D(2024, 6, 1, 0) + timedelta(days=rng.randrange(0, 900), hours=rng.randrange(0, 24))
-            cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365, 730))),
-                rng.choice((None, 1, 3, 1000))))
+        cases, _ = sweep_cases([(s, e, lim) for s, e in fixed for lim in (None, 1, 1000)],
+            lambda rng: ((start := D(2024, 6, 1, 0) + timedelta(days=rng.randrange(0, 900),
+                hours=rng.randrange(0, 24))), start + timedelta(
+                days=rng.choice((1, 7, 28, 90, 365, 730))), rng.choice((None, 1, 3, 1000))),
+            seed=20261227)
         for start, end, limit in cases:
             got = cg.growth_report(store, stamp(start), stamp(end), limit=limit)
             assert got == model(start, end, limit)
@@ -111,8 +104,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     single = cg.customer_growth(store, " ALPHA-1 ", stamp(start), stamp(end))
     assert single == next(r for r in model(start, end)["customers"] if r["customer_code"] == "ALPHA-1")
     assert cg.growth_rows(cg.growth_report(store, stamp(start), stamp(end), limit=2)) == model(start, end, 2)["customers"]
-    for foreign in ({}, {"customers": []}, {"totals": {}}, []):
-        with raises_code(ValidationError, "bad_report"): cg.growth_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(cg.growth_rows, {}, {"customers": []}, {"totals": {}}, [])
     with raises_code(NotFoundError, "customer_not_found"): cg.customer_growth(store, "NOPE", stamp(start), stamp(end))
     with raises_code(NotFoundError, "customer_not_found"): cg.customer_growth(store, "alpha-1", stamp(start), stamp(end))
     # precedence: start, end, window, limit; single judges code shape first
@@ -129,25 +121,13 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         model(start, start + timedelta(days=3660), 1000)
     with raises_code(ValidationError, "bad_window"):
         cg.growth_report(store, stamp(start), stamp(start + timedelta(days=3660, seconds=1)))
-    for bad in ("2026-03-01T00:00:00.500Z", "2026-03-01T00:00:00", "2026-03-01", "", "x" * 5000, 20260301,
-            datetime(2026, 3, 1), datetime(2026, 3, 1, tzinfo=OffsetlessTz()),
-            datetime(2026, 3, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        for args in ((bad, stamp(end)), (stamp(start), bad)):
-            with raises_code(ValidationError, "bad_time", short=True): cg.growth_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: cg.growth_report(store, s, e), bad_instants(start), (stamp(start), stamp(end)))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys)
-    store = Store.open(db)
-    cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
+    store, cid = seed_cli_customer(db, capsys)
     for at, until, amount in (("2026-02-10T09:00:00Z", "2026-02-12T09:00:00Z", 10000),
             ("2026-03-10T09:00:00Z", "2026-03-12T09:00:00Z", 15000)):
-        cur = store.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, "
-            "status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-            (cid, at, until, at))
-        cur = store.connection.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-            "returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-            (cur.lastrowid, at, at, at, at))
-        store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, note, "
-            "created_at) VALUES (?, 'rental', ?, '', ?)", (cur.lastrowid, amount, at))
+        seed_fulfilled_rental(store, cid, at, at, at, (("rental", amount, at),),
+            ends=until)
     store.connection.commit()
     expected = cg.growth_report(store, "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z"); store.close()
     code, doc = run_cli_json(db, capsys, "report", "customer-growth",
@@ -157,12 +137,9 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "customer-growth-rows",
         "--from", "2026-03-01T02:00:00+02:00", "--to", "2026-04-01T00:00:00Z", "--limit", "1")
     assert code == 0 and len(rows) == 1 and rows[0]["customer_code"] == "CUST-1"
-    code, doc = run_cli_json(db, capsys, "report", "customer-growth",
-        "--from", "2026-04-01T00:00:00Z", "--to", "2026-03-01T00:00:00Z")
-    assert code == 2 and doc["error"] == "bad_window"
-    code, doc = run_cli_json(db, capsys, "report", "customer-growth",
-        "--from", "2026-03-01T00:00:00Z", "--to", "2026-04-01T00:00:00Z", "--limit", "0")
-    assert code == 2 and doc["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "customer-growth", "--from", "junk", "--to", "2026-04-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys,
+        ("report", "customer-growth", "--from", "2026-03-01T00:00:00Z",
+         "--to", "2026-04-01T00:00:00Z"),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "customer-growth"),
+                         "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z"))

@@ -6,22 +6,21 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_payment,
-    insert_purchase_order,
     insert_returned_rental,
     insert_vendor,
     order_row,
     raises_code,
+    seed_purchase_orders,
     unchanged,
 )
 from kitward import cost_structure
@@ -40,30 +39,16 @@ def _maintenance(
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST", active=0)
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", east=0, empty=True)
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, tool)
     acme = insert_customer(store, "ACME")
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        acme,
-        [gen],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-12T09:00:00Z",
-        deposit_held_cents=50000,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        acme,
-        [saw],
-        checked_out_at="2026-02-03T09:00:00Z",
-        due_at="2026-02-08T09:00:00Z",
-        deposit_held_cents=50000,
+        [
+            (1, acme, [gen], "2026-02-02T09:00:00Z", "2026-02-12T09:00:00Z", 50000),
+            (2, acme, [saw], "2026-02-03T09:00:00Z", "2026-02-08T09:00:00Z", 50000),
+        ],
     )
     insert_charge(store, 1, "rental", 100000, "2026-02-02T09:00:00Z")
     insert_charge(store, 1, "damage", -5000, "2026-02-12T09:00:00Z")
@@ -78,25 +63,12 @@ def _seed(store: Store) -> None:
     insert_payment(store, acme, 1, "writeoff", 8000, "2026-02-15T09:00:00Z")
     insert_payment(store, acme, 1, "writeoff", 2222, "2026-01-15T09:00:00Z")
     vendor = insert_vendor(store, "VEND", "Vendor")
-    insert_purchase_order(
+    seed_purchase_orders(
         store,
-        vendor,
-        power,
-        status="placed",
-        ordered_at="2026-02-06T09:00:00Z",
-        quantity=2,
-        received=1,
-        unit_cost_cents=30000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        power,
-        status="draft",
-        ordered_at="2026-02-06T09:00:00Z",
-        quantity=9,
-        received=0,
-        unit_cost_cents=99999,
+        [
+            (vendor, power, "placed", "2026-02-06T09:00:00Z", 2, 1, 30000),
+            (vendor, power, "draft", "2026-02-06T09:00:00Z", 9, 0, 99999),
+        ],
     )
 
 

@@ -22,7 +22,7 @@ from conftest import (
     create_payment_plan_cli,
     create_reservation_cli,
     customer_balance_cli,
-    hire_cli,
+    hire_february_cli,
     pay_payment_plan_cli,
     pay_rental_cli,
     refund_deposit_cli,
@@ -129,15 +129,7 @@ def test_pricing_stack_discount_code_and_plain_late_rate(tmp_path: Path, capsys:
 def test_payment_plan_arrears_catch_up_and_complete(tmp_path: Path, capsys: Capsys) -> None:
     db = str(tmp_path / "kitward.db")
     seed_cli(db, capsys)
-    _, rental_id = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "DRILL-1",
-        deposit="100.00",
-    )
+    _, rental_id = hire_february_cli(db, capsys, "DRILL-1", "100.00")
     # Rental 50.00 plus 70.00 damage: a 120.00 balance to spread.
     return_rental_cli(db, capsys, str(rental_id), at="2026-02-04T09:00:00Z", damage="70.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 12_000
@@ -203,15 +195,7 @@ def test_profit_waterfall_and_rental_profitability_agree(db: str, capsys: Capsys
     # Replacement 3650.00 over a ten-year life is exactly 1.00 of
     # depreciation per hire day.
     seed_cli(db, capsys, assets=(("GEN-1", "Generator", "50.00", "100.00", "3650.00"),))
-    _, rental_id = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="100.00",
-    )
+    _, rental_id = hire_february_cli(db, capsys, "GEN-1", "100.00")
     # Rental 100.00 plus 20.00 damage, less a 10.00 goodwill credit:
     # gross billed 120.00, credits 10.00, net revenue 110.00.
     return_rental_cli(db, capsys, str(rental_id), at="2026-02-04T09:00:00Z", damage="20.00")

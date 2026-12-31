@@ -5,17 +5,17 @@ from functools import partial
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_depot,
-    insert_depots,
     order_row,
     raises_code,
+    report_by_code,
     service_plan_row,
     unchanged,
 )
@@ -43,8 +43,7 @@ _plan = partial(
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, tool)
     insert_asset(store, "IDLE-1", south, power)
@@ -92,10 +91,6 @@ def _seed(store: Store) -> None:
     )
 
 
-def _by_code(report: dict) -> dict:
-    return {entry["asset_code"]: entry for entry in report["assets"]}
-
-
 def test_exact_effectiveness_ranking_and_bands(store: Store) -> None:
     _seed(store)
     with unchanged(store, audit_count):  # read-only
@@ -112,7 +107,7 @@ def test_exact_effectiveness_ranking_and_bands(store: Store) -> None:
         "unrated": 1,
     }
 
-    gen = _by_code(report)["GEN-1"]
+    gen = report_by_code(report, "assets", "asset_code")["GEN-1"]
     assert gen["rank"] == 1
     assert (gen["orders"], gen["preventive_orders"], gen["corrective_orders"]) == (5, 2, 3)
     assert gen["planned_share_percent"] == 40.0
@@ -140,7 +135,7 @@ def test_exact_effectiveness_ranking_and_bands(store: Store) -> None:
         "availability": 18.67,
     }
 
-    saw = _by_code(report)["SAW-1"]
+    saw = report_by_code(report, "assets", "asset_code")["SAW-1"]
     assert saw["planned_share_percent"] == 100.0
     assert saw["first_time_fix_percent"] == 100.0
     assert saw["repeat_rate_percent"] is None  # nothing corrective
@@ -149,7 +144,7 @@ def test_exact_effectiveness_ranking_and_bands(store: Store) -> None:
     assert saw["band"] == "excellent"
     assert saw["flags"] == []
 
-    idle = _by_code(report)["IDLE-1"]
+    idle = report_by_code(report, "assets", "asset_code")["IDLE-1"]
     assert idle["orders"] == 0
     assert idle["effectiveness_score"] is None
     assert idle["band"] == "unrated"

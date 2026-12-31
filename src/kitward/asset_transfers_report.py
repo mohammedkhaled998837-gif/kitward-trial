@@ -33,8 +33,10 @@ from kitward.asset_transfers_report_sections import live_sections as _live_secti
 from kitward.asset_transfers_report_sections import pair_rows as _pair_rows
 from kitward.blocks import depot_by_code
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant, parse_instant, require_window
+from kitward.timeparse import format_instant, parse_instant
 from kitward.transfers import TRANSFER_STATUSES
 from kitward.trend_support import Instant as Instant
 
@@ -126,9 +128,7 @@ def transfer_report(
     start_text: str | None = None
     end_text: str | None = None
     if starts_at is not None and ends_at is not None:
-        start = _checked_instant(starts_at, field="starts_at")
-        end = _checked_instant(ends_at, field="ends_at")
-        require_window(start, end)
+        start, end = checked_window_pair(starts_at, ends_at, _checked_instant)
         start_text, end_text = format_instant(start), format_instant(end)
     moment = (
         _checked_instant(as_of, field="as_of")
@@ -184,8 +184,7 @@ def transfer_report(
 
 def transfer_pair_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten a transfer report's pair rows for CSV/table rendering."""
-    if not isinstance(report, dict) or not isinstance(report.get("pairs"), list):
-        raise ValidationError("not a transfer report", code="bad_report")
+    pairs = _checked_report_entries(report, "pairs", "not a transfer report")
     return [
         {
             "from_depot_code": pair["from_depot_code"],
@@ -201,5 +200,5 @@ def transfer_pair_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "earliest_start": pair["earliest_start"],
             "latest_end": pair["latest_end"],
         }
-        for pair in report["pairs"]
+        for pair in pairs
     ]

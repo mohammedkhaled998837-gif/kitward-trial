@@ -47,13 +47,14 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.seasonality_loading import Buckets as _Buckets
 from kitward.seasonality_loading import booked_intervals as _booked_intervals
 from kitward.seasonality_loading import revenue as _revenue
 from kitward.timeparse import WEEKDAY_NAMES as WEEKDAY_NAMES
 from kitward.timeparse import Instant as Instant
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.trend_support import MONTH_NAMES as MONTH_NAMES
 from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import category_depot_filters as _filters
@@ -145,9 +146,7 @@ def seasonality_report(call: TrendCall) -> dict[str, Any]:
     totals. Unknown filter codes are refused, never read as empty.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    starts = _instant(starts_at, field="starts_at")
-    ends = _instant(ends_at, field="ends_at")
-    require_window(starts, ends)
+    starts, ends = checked_window_pair(starts_at, ends_at, _instant)
     require_window_cap(starts, ends)
     category, depot = _filters(store, call.category_code, call.depot_code)
     window_seconds = int((ends - starts).total_seconds())
@@ -205,15 +204,12 @@ def seasonality_report(call: TrendCall) -> dict[str, Any]:
 
 def seasonality_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat month and weekday rows for CSV/table rendering."""
-    months = report.get("months") if isinstance(report, Mapping) else None
-    weekdays = report.get("weekdays") if isinstance(report, Mapping) else None
-    if (
-        not isinstance(months, list)
-        or not isinstance(weekdays, list)
-        or any(not isinstance(entry, Mapping) or "month" not in entry for entry in months)
-        or any(not isinstance(entry, Mapping) or "weekday" not in entry for entry in weekdays)
-    ):
-        raise ValidationError("report is not a seasonality report", code="bad_report")
+    months = _checked_report_entries(
+        report, "months", "report is not a seasonality report", ("month",)
+    )
+    weekdays = _checked_report_entries(
+        report, "weekdays", "report is not a seasonality report", ("weekday",)
+    )
     fields = (
         "name",
         "exposure_seconds",

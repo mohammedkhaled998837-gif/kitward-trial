@@ -21,10 +21,14 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from kitward import pricing
 from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.ledger_rows import require_storable_cents
 from kitward.markers import stored_moment
 from kitward.store import Store, coded_row
 from kitward.timeparse import format_instant, require_window
+from kitward.trend_support import checked_asset_codes
+from kitward.validation import require_code
 
 # Statuses that hold an asset against other bookings. Drafts hold nothing,
 # and cancelled or expired reservations have released whatever they held.
@@ -34,6 +38,44 @@ BLOCKING_TRANSFER_STATUSES = ("planned", "in_transit")
 
 # Asset statuses that can never be promised to a customer.
 UNBOOKABLE_ASSET_STATUSES = ("maintenance", "retired", "lost")
+
+
+# SQL fragment: asset ``a`` has no blocking overlap with the window.
+# The window bounds are bound parameters, ends before starts in each
+# overlap test; blocking_overlap_params supplies them in order.
+# Availability search and waitlist promotion must refuse exactly the
+# same overlaps, so the fragment lives here once.
+NO_BLOCKING_OVERLAP_CLAUSE = (
+    "AND NOT EXISTS ("
+    "  SELECT 1 FROM reservation_lines AS rl "
+    "  JOIN reservations AS r ON r.id = rl.reservation_id "
+    "  WHERE rl.asset_id = a.id AND r.status IN (?, ?) "
+    "  AND r.starts_at < ? AND ? < r.ends_at"
+    ") AND NOT EXISTS ("
+    "  SELECT 1 FROM maintenance_orders AS m "
+    "  WHERE m.asset_id = a.id AND m.status IN (?, ?) "
+    "  AND m.starts_at < ? AND ? < m.ends_at"
+    ") AND NOT EXISTS ("
+    "  SELECT 1 FROM transfers AS t "
+    "  WHERE t.asset_id = a.id AND t.status IN (?, ?) "
+    "  AND t.starts_at < ? AND ? < t.ends_at"
+    ")"
+)
+
+
+def blocking_overlap_params(starts_text: str, ends_text: str) -> tuple[str, ...]:
+    """Bind parameters for ``NO_BLOCKING_OVERLAP_CLAUSE``, in order."""
+    return (
+        *BLOCKING_RESERVATION_STATUSES,
+        ends_text,
+        starts_text,
+        *BLOCKING_MAINTENANCE_STATUSES,
+        ends_text,
+        starts_text,
+        *BLOCKING_TRANSFER_STATUSES,
+        ends_text,
+        starts_text,
+    )
 
 
 def checked_instant(moment: datetime, *, field: str = "time") -> str:
@@ -86,6 +128,29 @@ def asset_row(store: Store, asset_code: str) -> dict[str, Any]:
         clean=False,
         exists_message=True,
     )
+
+
+def kit_component_rows(store: Store, kit_code: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The kit a read is for and its component rows in code order.
+
+    Kit completeness and kit bundle pricing judge the same components,
+    so both read them here: an unknown kit is ``kit_not_found`` naming
+    the code, and an empty kit yields no rows for the caller to judge.
+    """
+    kit = store.fetch_one("SELECT id, code, name FROM kits WHERE code = ?", (kit_code,))
+    if kit is None:
+        raise NotFoundError(f"no kit with code {kit_code!r}", code="kit_not_found")
+    rows = store.fetch_all(
+        "SELECT a.id, a.code, a.name, a.status, a.daily_rate_cents, a.deposit_cents, "
+        "c.code AS category_code, d.code AS depot_code "
+        "FROM kit_items AS ki "
+        "JOIN assets AS a ON a.id = ki.asset_id "
+        "JOIN categories AS c ON c.id = a.category_id "
+        "JOIN depots AS d ON d.id = a.depot_id "
+        "WHERE ki.kit_id = ? ORDER BY a.code",
+        (kit["id"],),
+    )
+    return kit, rows
 
 
 def _kit_asset_rows(store: Store, kit_code: str) -> list[dict[str, Any]]:
@@ -154,3 +219,97 @@ def expand_selection(
             add_asset(asset)
     selected.sort(key=lambda asset: str(asset["code"]))
     return selected
+
+
+def preview_inputs(
+    customer_code: str,
+    asset_codes: Sequence[str],
+    starts_at: datetime,
+    ends_at: datetime,
+) -> tuple[str, str, str, list[str]]:
+    """The checked head of a price preview, in refusal order.
+
+    What each preview validates before this and reads after it stays
+    its own, so error precedence is exactly what it was.
+    """
+    checked_customer = require_code(customer_code, field="customer_code")
+    starts_text, ends_text = checked_window(starts_at, ends_at)
+    wanted = checked_asset_codes(asset_codes)
+    return checked_customer, starts_text, ends_text, wanted
+
+
+def preview_standard(
+    store: Store,
+    wanted: Sequence[str],
+    starts_at: datetime,
+    ends_at: datetime,
+    *,
+    max_days: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], int]:
+    """The expanded selection and its standard quote for a preview.
+
+    A preview that caps its billable days passes ``max_days``; the
+    refusal words are the ones those previews have always used.
+    """
+    selected = expand_selection(store, wanted, [])
+    standard = pricing.quote_window(
+        starts_at,
+        ends_at,
+        [int(asset["daily_rate_cents"]) for asset in selected],
+        [int(asset["deposit_cents"]) for asset in selected],
+    )
+    days = standard["days"]
+    if max_days is not None and days > max_days:
+        raise ValidationError(
+            f"a preview covers at most {max_days} billable days, got {days}",
+            code="bad_window",
+        )
+    return selected, standard, days
+
+
+def preview_result(
+    *,
+    checked_customer: str,
+    customer: dict[str, Any],
+    starts_text: str,
+    ends_text: str,
+    days: int,
+    lines: list[dict[str, Any]],
+    standard: dict[str, Any],
+    adjusted_name: str,
+    adjusted_cents: int,
+    saving: bool,
+    extra: dict[str, Any] | None = None,
+    extra_before_lines: bool = False,
+) -> dict[str, Any]:
+    """The shared tail of a price preview: totals beside the standard.
+
+    ``adjusted_name`` names the preview's own price in its rental and
+    upfront keys; ``extra`` carries its own keys where it always put
+    them. The deposit is never adjusted.
+    """
+    standard_rental = require_storable_cents(
+        standard["rental_cents"], field="standard_rental_cents"
+    )
+    adjusted_rental = require_storable_cents(adjusted_cents, field=f"{adjusted_name}_rental_cents")
+    deposit = standard["deposit_cents"]
+    difference = standard_rental - adjusted_rental if saving else adjusted_rental - standard_rental
+    result: dict[str, Any] = {
+        "customer_code": checked_customer,
+        "customer_blocked": bool(customer["blocked"]),
+        "starts_at": starts_text,
+        "ends_at": ends_text,
+        "days": days,
+    }
+    if extra_before_lines and extra:
+        result.update(extra)
+    result["lines"] = lines
+    if extra and not extra_before_lines:
+        result.update(extra)
+    result["standard_rental_cents"] = standard_rental
+    result[f"{adjusted_name}_rental_cents"] = adjusted_rental
+    result["saving_cents" if saving else "difference_cents"] = difference
+    result["deposit_cents"] = deposit
+    result["standard_upfront_cents"] = standard_rental + deposit
+    result[f"{adjusted_name}_upfront_cents"] = adjusted_rental + deposit
+    return result

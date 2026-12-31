@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from kitward.asset_report_support import scoped_assets as _scoped_assets
+from kitward.asset_report_support import in_service_figures as _in_service_figures
+from kitward.asset_report_support import service_plan_names as _service_plan_names
+from kitward.asset_report_support import window_month_labels as _window_month_labels
 from kitward.maintenance_effectiveness_scoring import blank
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
@@ -37,29 +39,17 @@ def load(
 ) -> CohortData:  # fmt: skip
     """Load and accumulate the cohort for one report window."""
     end_text = format_instant(end)
-    figures: dict[int, dict[str, Any]] = {}
-    asset_rows: dict[int, dict[str, Any]] = {}
-    excluded = 0
-    for asset in _scoped_assets(
+    figures, asset_rows, excluded = _in_service_figures(
         store,
         "a.id, a.code, a.name, a.status, a.created_at, "
         "d.code AS depot_code, c.code AS category_code",
+        start,
+        end,
         depot_filter,
         category_filter,
-    ):
-        registered = parse_instant(str(asset["created_at"]), field="created_at")
-        if registered >= end:
-            excluded += 1
-            continue
-        asset_id = int(asset["id"])
-        bucket = blank()
-        bucket["exposure_seconds"] = int((end - max(registered, start)).total_seconds())
-        figures[asset_id] = bucket
-        asset_rows[asset_id] = asset
-
-    plan_names: dict[int, set[str]] = {}
-    for plan in store.fetch_all("SELECT asset_id, name FROM service_plans"):
-        plan_names.setdefault(int(plan["asset_id"]), set()).add(str(plan["name"]).casefold())
+        blank,
+    )
+    plan_names = _service_plan_names(store)
 
     # Every order that can judge or be judged: cohort orders start in
     # the window, repeat predecessors may end before it, and follow-up
@@ -90,10 +80,8 @@ def load(
 
     kind_buckets: dict[str, dict[str, Any]] = {}
     month_buckets: dict[str, dict[str, Any]] = {}
-    cursor = start.replace(day=1, hour=0, minute=0, second=0)
-    while cursor < end:
-        month_buckets.setdefault(cursor.strftime("%Y-%m"), blank())
-        cursor = (cursor + timedelta(days=32)).replace(day=1)
+    for label in _window_month_labels(start, end):
+        month_buckets.setdefault(label, blank())
 
     for asset_id, orders in orders_by_asset.items():
         bucket = figures[asset_id]

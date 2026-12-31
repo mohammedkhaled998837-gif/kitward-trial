@@ -200,9 +200,13 @@ Rental days bill in whole days with a two-hour grace on the last day.
   broken asset goes into maintenance on a breakdown order.
 - `rental list [--status out|returned] [--overdue-as-of TIME]`
 - `rental charge ID --kind rental|late|damage|cleaning|delivery|other
-  --amount 10.00 [--at TIME] [--note ...]` — negative amounts are explicit
-  adjustments; `--at` dates the charge when it happened (a correction
-  recorded in April belongs to April, not to the recording day).
+  --amount 10.00 --taxed yes|no [--at TIME] [--note ...]` — negative
+  amounts are explicit adjustments; `--taxed` is asked every time and
+  recorded with the charge, so an addition carries its tax (or a late
+  fee stays untaxed) the same way on the invoice and in the tax report,
+  dated the day it happened; `--at` dates the charge when it happened
+  (a correction recorded in April belongs to April, not to the
+  recording day).
 - `rental pay --customer CODE --amount 50.00
   [--kind payment|refund|writeoff] [--rental ID] [--method ...] [--at TIME]
   [--note ...]` — `--at` dates the movement when it happened.
@@ -518,10 +522,6 @@ cancelled only before any goods arrive. Receiving creates real assets,
 - `report demand-forecast-rows [--at TIME] [--history-days N]
   [--horizon-days N] [--alpha-percent N] [--beta-percent N]
   [--category CODE] [--depot CODE] [--limit N]`
-- `report customer-profitability-trend --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report customer-profitability-trend-rows --from TIME --to TIME
-  [--customer CODE] [--limit N]`
 - `report asset-utilization-gap --from TIME --to TIME
   [--target-utilization-percent N] [--depot CODE]
   [--category CODE] [--limit N]`
@@ -598,16 +598,10 @@ cancelled only before any goods arrive. Receiving creates real assets,
   [--horizon-years N] [--depot CODE] [--category CODE] [--limit N]`
 - `report fleet-renewal-rows [--at TIME] [--life-years N]
   [--horizon-years N] [--depot CODE] [--category CODE] [--limit N]`
-- `report working-capital-trend [--at TIME] [--months N] [--limit N]`
-- `report working-capital-trend-rows [--at TIME] [--months N]
-  [--limit N]`
 - `report depot-capacity-utilization --from TIME --to TIME
   --limits-file FILE [--depot CODE] [--category CODE] [--limit N]`
 - `report depot-capacity-utilization-rows --from TIME --to TIME
   --limits-file FILE [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-profitability-trend --from TIME --to TIME [--limit N]`
-- `report asset-profitability-trend-rows --from TIME --to TIME
-  [--limit N]`
 - `report customer-growth --from TIME --to TIME [--limit N]`
 - `report customer-growth-rows --from TIME --to TIME [--limit N]`
 - `report depot-profitability --from TIME --to TIME
@@ -638,357 +632,6 @@ cancelled only before any goods arrive. Receiving creates real assets,
   --to TIME [--at TIME] [--limit N]`
 - `report maintenance-budget-rows --budgets-file FILE --from TIME
   --to TIME [--at TIME] [--limit N]`
-- `report asset-utilization-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-utilization-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-lifetime-trend --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report customer-lifetime-trend-rows --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report depot-revenue-trend --from TIME --to TIME [--depot CODE]
-  [--limit N]`
-- `report depot-revenue-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report kit-utilization-trend [--at TIME] [--kit CODE] [--limit N]`
-- `report kit-utilization-trend-rows [--at TIME] [--kit CODE]
-  [--limit N]`
-- `report category-demand-trend --from TIME --to TIME [--depot CODE]
-  [--limit N]`
-- `report category-demand-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report asset-revenue-trend --from TIME --to TIME [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report asset-revenue-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-revenue-trend --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report customer-revenue-trend-rows --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report depot-utilization-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-utilization-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-revenue-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-revenue-trend-rows --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report category-revenue-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report category-revenue-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report asset-profit-trend --from TIME --to TIME
-  [--life-years N] [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-profit-trend-rows --from TIME --to TIME
-  [--life-years N] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-profit-trend --from TIME --to TIME
-  [--life-years N] [--customer CODE] [--limit N]`
-- `report customer-profit-trend-rows --from TIME --to TIME
-  [--life-years N] [--customer CODE] [--limit N]`
-- `report depot-profit-trend --from TIME --to TIME [--depot CODE]
-  [--limit N]`
-- `report depot-profit-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report kit-profit-trend --from TIME --to TIME [--life-years N]
-  [--kit CODE] [--limit N]`
-- `report kit-profit-trend-rows --from TIME --to TIME
-  [--life-years N] [--kit CODE] [--limit N]`
-- `report category-profit-trend --from TIME --to TIME
-  [--life-years N] [--category CODE] [--limit N]`
-- `report category-profit-trend-rows --from TIME --to TIME
-  [--life-years N] [--category CODE] [--limit N]`
-- `report asset-demand-trend --from TIME --to TIME [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report asset-demand-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-demand-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-demand-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-demand-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report depot-demand-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report kit-demand-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-demand-trend-rows --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report category-utilization-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-utilization-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report asset-booking-trend --from TIME --to TIME [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report asset-booking-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-booking-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-booking-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-booking-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report depot-booking-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report kit-booking-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-booking-trend-rows --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report category-booking-trend --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report category-booking-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report asset-cancellation-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-cancellation-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-cancellation-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-cancellation-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-cancellation-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report depot-cancellation-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report kit-cancellation-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-cancellation-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report category-cancellation-trend --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report category-cancellation-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report asset-late-trend --from TIME --to TIME [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report asset-late-trend-rows --from TIME --to TIME [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report customer-late-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-late-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-late-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report depot-late-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report kit-late-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-late-trend-rows --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report category-late-trend --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report category-late-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report asset-damage-trend --from TIME --to TIME [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report asset-damage-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-damage-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-damage-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-damage-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report depot-damage-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report kit-damage-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-damage-trend-rows --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report category-damage-trend --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report category-damage-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report asset-maintenance-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-maintenance-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-maintenance-trend --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report depot-maintenance-trend-rows --from TIME --to TIME
-  [--category CODE] [--limit N]`
-- `report customer-maintenance-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-maintenance-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-maintenance-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-maintenance-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report category-maintenance-trend --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report category-maintenance-trend-rows --from TIME --to TIME
-  [--depot CODE] [--limit N]`
-- `report asset-payment-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-payment-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-payment-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-payment-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-payment-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-payment-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report category-payment-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-payment-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report kit-payment-trend --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report kit-payment-trend-rows --from TIME --to TIME [--kit CODE]
-  [--limit N]`
-- `report asset-charge-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-charge-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-charge-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-charge-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-charge-trend --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report kit-charge-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report depot-charge-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-charge-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report category-charge-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-charge-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report depot-deposit-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-deposit-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-deposit-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-deposit-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-deposit-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-deposit-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report category-deposit-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-deposit-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report customer-balance-trend --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report customer-balance-trend-rows --from TIME --to TIME
-  [--customer CODE] [--limit N]`
-- `report kit-deposit-trend --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report kit-deposit-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report asset-balance-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-balance-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-balance-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-balance-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-balance-trend --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report kit-balance-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report category-balance-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-balance-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report asset-invoice-trend --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-invoice-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-invoice-trend --from TIME --to TIME
-  [--tax-percent N] [--customer CODE] [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report customer-invoice-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--customer CODE] [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report category-invoice-trend --from TIME --to TIME
-  [--tax-percent N] [--category CODE] [--depot CODE] [--limit N]`
-- `report category-invoice-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--category CODE] [--depot CODE] [--limit N]`
-- `report depot-invoice-trend --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-invoice-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-invoice-trend --from TIME --to TIME
-  [--tax-percent N] [--kit CODE] [--limit N]`
-- `report kit-invoice-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--kit CODE] [--limit N]`
-- `report customer-tax-trend --from TIME --to TIME
-  [--tax-percent N] [--customer CODE] [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report customer-tax-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--customer CODE] [--depot CODE]
-  [--category CODE] [--limit N]`
-- `report asset-tax-trend --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-tax-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report category-tax-trend --from TIME --to TIME
-  [--tax-percent N] [--category CODE] [--depot CODE] [--limit N]`
-- `report category-tax-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--category CODE] [--depot CODE] [--limit N]`
-- `report depot-tax-trend --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-tax-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-tax-trend --from TIME --to TIME
-  [--tax-percent N] [--kit CODE] [--limit N]`
-- `report kit-tax-trend-rows --from TIME --to TIME
-  [--tax-percent N] [--kit CODE] [--limit N]`
-- `report customer-discount-trend --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report customer-discount-trend-rows --from TIME --to TIME
-  [--customer CODE] [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-discount-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-discount-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-discount-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-discount-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report category-discount-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-discount-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report kit-discount-trend --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report kit-discount-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report asset-warranty-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-warranty-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-warranty-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-warranty-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-warranty-trend --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report kit-warranty-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report category-warranty-trend --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report category-warranty-trend-rows --from TIME --to TIME
-  [--category CODE] [--depot CODE] [--limit N]`
-- `report asset-insurance-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report asset-insurance-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-insurance-trend --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report depot-insurance-trend-rows --from TIME --to TIME
-  [--depot CODE] [--category CODE] [--limit N]`
-- `report kit-insurance-trend --from TIME --to TIME
-  [--kit CODE] [--limit N]`
-- `report kit-insurance-trend-rows --from TIME --to TIME
-  [--kit CODE] [--limit N]`
 - `report booking-lead-time --from TIME --to TIME [--customer CODE]
   [--limit N]`
 - `report booking-lead-time-rows --from TIME --to TIME
@@ -1012,10 +655,6 @@ cancelled only before any goods arrive. Receiving creates real assets,
   [--customer CODE] [--limit N]`
 - `report customer-profitability-rows --from TIME --to TIME
   [--customer CODE] [--limit N]`
-- `report utilization-trend [--at TIME] [--weeks N] [--category CODE]
-  [--idle-threshold-percent N]`
-- `report utilization-trend-rows [--at TIME] [--weeks N]
-  [--category CODE] [--idle-threshold-percent N]`
 - `report replacement [--at TIME] [--life-years N] [--min-score N]` —
   exits 1 when candidates exist.
 - `report replacement-rows [--at TIME] [--life-years N]
@@ -1045,6 +684,26 @@ cancelled only before any goods arrive. Receiving creates real assets,
 - `report valuation-history --method straight_line|declining_balance
   --life-years N --salvage-percent N --from TIME --to TIME
   --step-days N` — fleet book value over time.
+- `report trend --metric METRIC --scope SCOPE [--rows]
+  [--from TIME --to TIME] [--at TIME] [--life-years N] [--weeks N]
+  [--idle-threshold-percent N] [--customer CODE] [--depot CODE]
+  [--category CODE] [--kit CODE] [--limit N]` — the one trend
+  command, `--rows` for the flat rows of the same selection.
+  Metrics: damage, profit, revenue, utilization and
+  utilization-weekly. Scopes: asset, category, customer, depot
+  and kit. Only combinations that exist run -- utilization is
+  asset, category or depot monthly and category or kit weekly as
+  utilization-weekly -- and any other combination is refused by
+  name. The seventeen removed metrics (balance, booking,
+  cancellation, charge, demand, deposit, discount, insurance,
+  invoice, late, lifetime, maintenance, payment, profitability,
+  tax, warranty, working-capital) are refused by name with the
+  ordinary report for the topic. Window metrics need `--from`
+  and `--to`; utilization-weekly reads `--at` instead (weekly
+  category utilization also `--weeks` and
+  `--idle-threshold-percent`). Profit reads `--life-years`.
+  Filters and `--limit` apply where the selected report takes
+  them.
 - `report disposals [--from TIME] [--to TIME]` — completed disposals
   with proceeds, book value and gain/loss.
 

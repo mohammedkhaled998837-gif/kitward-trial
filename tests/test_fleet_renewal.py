@@ -6,14 +6,11 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     UTC,
     audit_count,
     insert_asset,
-    insert_categories,
-    insert_category,
-    insert_depot,
-    insert_depots,
     raises_code,
     unchanged,
 )
@@ -39,10 +36,7 @@ def _asset(
 
 
 def _world(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST")
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", east=1, empty=True)
     # Five 365-day years from 2021-01-01 ends 2025-12-31: one day overdue.
     _asset(store, "OLD-1", north, power, created="2021-01-01T00:00:00Z", replacement=1000000)
     _asset(store, "SOON-1", north, tool, created="2021-07-01T00:00:00Z", replacement=500000)

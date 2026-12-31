@@ -21,7 +21,7 @@ from kitward.timeparse import parse_instant
 
 
 def checked_instant(value: Instant | None, *, field: str) -> datetime:
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         fractional_message=f"{field} must be a whole second",
@@ -31,8 +31,6 @@ def checked_instant(value: Instant | None, *, field: str) -> datetime:
         now_if_none=True,
         micro_message=f"{field} must be a whole second",
     )
-    assert result is not None  # None defaults to now
-    return result
 
 
 def mean_cents(costs: list[int]) -> int:

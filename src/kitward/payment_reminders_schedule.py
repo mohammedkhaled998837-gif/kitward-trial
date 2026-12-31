@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from kitward import markers
+from kitward.asset_report_support import grouped_by_key
 from kitward.ledger_reports import receivables_aging
 from kitward.payment_reminders_markers import ESCALATION_LEVELS
 from kitward.payment_reminders_markers import level_for_age as _level_for_age
@@ -147,9 +148,7 @@ def reminder_schedule(
         str(row["customer_code"]): row for row in receivables_aging(store, moment)["customers"]
     }
     reminders, unreadable = _reminders(store)
-    sent_by_customer: dict[str, list[dict[str, Any]]] = {}
-    for reminder in reminders:
-        sent_by_customer.setdefault(str(reminder["customer_code"]), []).append(reminder)
+    sent_by_customer = grouped_by_key(reminders, "customer_code")
     rows = [
         schedule_row(
             register[str(balance["customer_code"])],

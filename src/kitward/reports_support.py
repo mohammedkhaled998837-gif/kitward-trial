@@ -1,14 +1,19 @@
 """Shared support for the operational reports in :mod:`kitward.reports`.
 
 Window validation (instants may be aware datetimes or ISO-8601 text with
-an explicit offset; windows are half-open ``[starts_at, ends_at)``) and
-the depot charge split the revenue and depot-profit reports share.
+an explicit offset; windows are half-open ``[starts_at, ends_at)``), the
+depot charge split the revenue and depot-profit reports share, and the
+entry-list check every report's flat-rows function applies before it
+renders a mapping it did not produce.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import datetime
+from typing import Any
 
+from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import aware_instant, format_instant, require_window
@@ -26,6 +31,36 @@ PROFIT_COLUMNS = (
 )
 
 
+def checked_report_entries(
+    report: object,
+    collection: str,
+    message: str,
+    required_keys: tuple[str, ...] = (),
+    *,
+    mapping_keys: tuple[str, ...] = (),
+    list_keys: tuple[str, ...] = (),
+) -> list[Mapping[str, Any]]:
+    """The entries of one report collection, foreign mappings refused.
+
+    A report is recognised by its ``collection`` list whose entries are
+    mappings carrying every ``required_keys`` entry, a mapping at each
+    ``mapping_keys`` entry, and a list at each ``list_keys`` entry;
+    anything else is refused ``bad_report`` with the caller's
+    ``message``, so a hand-built dict is never rendered as if it were
+    measured.
+    """
+    entries = report.get(collection) if isinstance(report, Mapping) else None
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, Mapping)
+        or any(key not in entry for key in required_keys)
+        or any(not isinstance(entry.get(key), Mapping) for key in mapping_keys)
+        or any(not isinstance(entry.get(key), list) for key in list_keys)
+        for entry in entries
+    ):
+        raise ValidationError(message, code="bad_report")
+    return entries
+
+
 def instant_text(value: Instant, *, field: str) -> tuple[datetime, str]:
     moment = aware_instant(value, field=field, fractional="keep")
     return moment, format_instant(moment)
@@ -36,6 +71,34 @@ def window(starts_at: Instant, ends_at: Instant) -> tuple[str, str, int]:
     end, end_text = instant_text(ends_at, field="ends_at")
     require_window(start, end)
     return start_text, end_text, int((end - start).total_seconds())
+
+
+def checked_window_pair(
+    starts_at: Any,
+    ends_at: Any,
+    checker: Callable[..., datetime],
+    *,
+    starts_field: str = "starts_at",
+    ends_field: str = "ends_at",
+    window_field: str = "window",
+    refusal: str | None = None,
+) -> tuple[datetime, datetime]:
+    """Parse both window bounds with the caller's checker, end after start.
+
+    Each bound keeps the caller's own instant law (fractional seconds,
+    naive text, stored markers) through ``checker``; only the pairing
+    and the order check are shared. ``refusal`` keeps a caller's own
+    bad-window wording; without it ``require_window`` names
+    ``window_field`` and both instants.
+    """
+    start = checker(starts_at, field=starts_field)
+    end = checker(ends_at, field=ends_field)
+    if refusal is not None:
+        if end <= start:
+            raise ValidationError(refusal, code="bad_window")
+    else:
+        require_window(start, end, field=window_field)
+    return start, end
 
 
 def depot_charge_totals(

@@ -6,20 +6,20 @@ from datetime import timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     START,
     assert_offset_window_equivalent,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_maintenance_order,
     insert_reservation,
     raises_code,
+    report_by_code,
     stamp,
 )
 from conftest import OffsetlessTz as _Offsetless
@@ -66,10 +66,7 @@ def _maintain(
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    east = insert_depot(store, "EAST", active=0)
-    insert_depot(store, "WEST")
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, east = seed_pair_registry(store, "LIFT", east=0, west=True)
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)
@@ -96,15 +93,11 @@ def world(store: Store) -> Store:
     return store
 
 
-def _by_code(report: dict) -> dict:
-    return {entry["depot_code"]: entry for entry in report["depots"]}
-
-
 def test_load_balance_exact(world: Store) -> None:
     before = audit_count(world)
     report = depot_load_balance.load_balance_report(world, START, END)
     assert audit_count(world) == before  # read-only
-    depots = _by_code(report)
+    depots = report_by_code(report, "depots", "depot_code")
     assert [entry["depot_code"] for entry in report["depots"]] == ["NORTH", "SOUTH", "EAST", "WEST"]
 
     north = depots["NORTH"]
@@ -210,7 +203,7 @@ def test_limit_category_filter_and_single(world: Store) -> None:
     assert limited["balance"]["imbalance_percent"] == 27.78
 
     lift = depot_load_balance.load_balance_report(world, START, END, category_code="LIFT")
-    depots = _by_code(lift)
+    depots = report_by_code(lift, "depots", "depot_code")
     assert depots["SOUTH"]["capacity_seconds"] == 10 * DAY
     assert depots["SOUTH"]["load_index"] == 100.0
     assert depots["SOUTH"]["band"] == "balanced"

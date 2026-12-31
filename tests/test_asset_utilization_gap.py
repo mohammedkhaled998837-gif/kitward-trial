@@ -6,20 +6,20 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depots,
-    insert_maintenance_order,
     insert_reservation,
     insert_returned_rental,
     insert_transfer,
     raises_code,
+    seed_maintenance_orders,
     unchanged,
 )
 from kitward.asset_utilization_gap import (
@@ -36,8 +36,7 @@ DAY = 86_400
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power, daily_rate_cents=10_000)
     gen2 = insert_asset(store, "GEN-2", north, power, daily_rate_cents=10_000)
@@ -50,69 +49,27 @@ def _seed(store: Store) -> None:
         "UPDATE assets SET created_at = '2026-01-06T00:00:00Z' WHERE id = ?", (new,)
     )
     store.connection.execute("UPDATE assets SET created_at = ? WHERE id = ?", (END, future))
-    insert_returned_rental(
+    # Rental 5 is a shared hire inside both generators' booked time:
+    # merged booked time is unchanged, but its charge splits by line.
+    seed_returned_rentals(
         store,
-        1,
-        customer,
-        [gen1],
-        checked_out_at=START,
-        due_at="2026-01-06T00:00:00Z",
-        deposit_held_cents=0,
+        [
+            (1, customer, [gen1], START, "2026-01-06T00:00:00Z", 0),
+            (2, customer, [gen2], START, "2026-01-09T00:00:00Z", 0),
+            (3, customer, [drill], START, "2026-01-07T00:00:00Z", 0),
+            (4, customer, [new], "2026-01-06T00:00:00Z", "2026-01-09T00:00:00Z", 0),
+            (5, customer, [gen1, gen2], "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", 0),
+            (6, customer, [], START, "2026-01-02T00:00:00Z", 0),
+        ],
     )
-    insert_returned_rental(
+    seed_maintenance_orders(
         store,
-        2,
-        customer,
-        [gen2],
-        checked_out_at=START,
-        due_at="2026-01-09T00:00:00Z",
-        deposit_held_cents=0,
+        [
+            (gen1, "2026-01-06T00:00:00Z", "done", 4_000, "2026-01-08T00:00:00Z"),
+            (gen1, "2026-01-09T00:00:00Z", "scheduled", 1_000, "2026-01-10T00:00:00Z"),
+            (saw, START, "in_progress", 2000, "2026-01-03T00:00:00Z"),
+        ],
     )
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [drill],
-        checked_out_at=START,
-        due_at="2026-01-07T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        4,
-        customer,
-        [new],
-        checked_out_at="2026-01-06T00:00:00Z",
-        due_at="2026-01-09T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    # Shared hire inside both generators' booked time: merged booked
-    # time is unchanged, but its charge splits across the lines.
-    insert_returned_rental(
-        store,
-        5,
-        customer,
-        [gen1, gen2],
-        checked_out_at="2026-01-02T00:00:00Z",
-        due_at="2026-01-03T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        6,
-        customer,
-        [],
-        checked_out_at=START,
-        due_at="2026-01-02T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_maintenance_order(
-        store, gen1, "2026-01-06T00:00:00Z", "done", 4_000, ends_at="2026-01-08T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen1, "2026-01-09T00:00:00Z", "scheduled", 1_000, ends_at="2026-01-10T00:00:00Z"
-    )
-    insert_maintenance_order(store, saw, START, "in_progress", 2000, ends_at="2026-01-03T00:00:00Z")
     insert_transfer(
         store,
         gen1,
@@ -283,10 +240,13 @@ def test_overlap_attribution_and_ignored_records(store: Store) -> None:
     )
     # Maintenance overlaps the hire Jan 3-5 and runs to Jan 7;
     # transfer overlaps maintenance Jan 6-7 and runs to Jan 9.
-    insert_maintenance_order(
-        store, gen, "2026-01-03T00:00:00Z", "done", 1_000, ends_at="2026-01-07T00:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen, "2026-01-03T00:00:00Z", "done", 1_000, "2026-01-07T00:00:00Z"),
+            (gen, "2026-01-07T00:00:00Z", "cancelled", 1_000, END),
+        ],
     )
-    insert_maintenance_order(store, gen, "2026-01-07T00:00:00Z", "cancelled", 1_000, ends_at=END)
     insert_transfer(
         store,
         gen,

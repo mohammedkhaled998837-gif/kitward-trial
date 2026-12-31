@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     audit_count,
@@ -16,7 +17,6 @@ from conftest import (
     insert_customer,
     insert_depot,
     insert_reservation,
-    insert_returned_rental,
     raises_code,
     unchanged,
 )
@@ -42,41 +42,14 @@ def _seed(store: Store) -> None:
         for index in range(1, 5)
     ]
     saw = insert_asset(store, "SAW-1", north, tool, replacement_cents=300_000)
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        customer,
-        [gen1],
-        checked_out_at=START,
-        due_at="2026-01-06T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        customer,
-        [gen2],
-        checked_out_at="2026-01-03T00:00:00Z",
-        due_at="2026-01-08T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [lifts[0]],
-        checked_out_at="2026-01-02T00:00:00Z",
-        due_at="2026-01-04T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        4,
-        customer,
-        [saw],
-        checked_out_at=START,
-        due_at="2026-01-10T00:00:00Z",
-        deposit_held_cents=0,
+        [
+            (1, customer, [gen1], START, "2026-01-06T00:00:00Z", 0),
+            (2, customer, [gen2], "2026-01-03T00:00:00Z", "2026-01-08T00:00:00Z", 0),
+            (3, customer, [lifts[0]], "2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z", 0),
+            (4, customer, [saw], START, "2026-01-10T00:00:00Z", 0),
+        ],
     )
     # A draft hire is not demand.
     insert_reservation(

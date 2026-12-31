@@ -9,7 +9,7 @@ migrations or opening a new database file call ``Store.open`` themselves
 and still build from scratch.
 """
 
-from __future__ import annotations  # noqa: I001
+from __future__ import annotations
 
 import calendar
 import json
@@ -17,6 +17,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone, tzinfo
+from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -24,59 +25,395 @@ from typing import Any
 import pytest
 
 # fmt: off
-from cli_drivers import (  # noqa: F401  (re-exported for the test suite)
-    CLI_ACTOR, Capsys, CliAsset, DRILL_CLI_ASSET, GENERATOR_CLI_ASSET, WIDE_REPORT_WINDOW,
+from cli_drivers import (
+    CLI_ACTOR,
+    DRILL_CLI_ASSET,
+    GENERATOR_CLI_ASSET,
+    WIDE_REPORT_WINDOW,
+    Capsys,
     add_asset_cli,
-    add_category_cli, add_customer_cli, add_depot_cli, assign_customer_group_cli, balances_row_cli,
-    cancel_reservation_cli, charge_rental_cli, checkout_cli, claim_summary_cli, cli_ok,
-    complete_delivery_cli, complete_maintenance_cli, confirm_reservation_cli,
-    confirm_reservation_result_cli, create_kit_cli, create_payment_plan_cli, create_reservation_cli,
-    create_service_plan_cli, customer_balance_cli, deliver_rental_cli, dispatch_transfer_cli,
-    doctor_report_cli, extend_rental_cli, group_balances_cli, handover_cli, hire_cli,
-    import_customers_cli, insurance_claim_summary_cli, join_waitlist_cli, maintenance_forecast_cli,
-    missing_documents_cli, missing_photos_cli, outstanding_balances_cli, pay_payment_plan_cli,
-    pay_rental_cli, payment_reminder_schedule_cli, plan_transfer_cli, purchase_receipt_file,
-    quote_reservation_cli, receive_one_asset_cli, receive_purchase_order_cli, receive_transfer_cli,
-    record_quote_cli, refund_deposit_cli, register_document_cli, register_photo_cli, report_cli,
-    return_rental_cli, revenue_report_cli, rows_by_code, run_cli, run_cli_json,
-    schedule_delivery_cli, schedule_maintenance_cli, seed_cli, settle_damage_claim_cli,
-    settle_rental_cli, show_invoice_cli, show_rental_cli, show_reservation_cli,
-    start_maintenance_cli, stocktake_cli, totals_by_kind, turnaround_ready_cli,
-    utilization_report_cli, window_cli_args, write_import_file,
-    write_json_file)
-from cli_report_drivers import entry_by_code, months_by_label  # noqa: F401
+    add_category_cli,
+    add_customer_cli,
+    add_depot_cli,
+    assign_customer_group_cli,
+    balances_row_cli,
+    cancel_reservation_cli,
+    charge_rental_cli,
+    checkout_cli,
+    claim_summary_cli,
+    cli_ok,
+    complete_delivery_cli,
+    complete_maintenance_cli,
+    confirm_reservation_cli,
+    confirm_reservation_result_cli,
+    create_kit_cli,
+    create_payment_plan_cli,
+    create_reservation_cli,
+    create_service_plan_cli,
+    customer_balance_cli,
+    deliver_rental_cli,
+    dispatch_transfer_cli,
+    doctor_report_cli,
+    extend_rental_cli,
+    group_balances_cli,
+    handover_cli,
+    hire_cli,
+    hire_february_cli,
+    import_customers_cli,
+    insurance_claim_summary_cli,
+    join_waitlist_cli,
+    maintenance_forecast_cli,
+    missing_documents_cli,
+    missing_photos_cli,
+    outstanding_balances_cli,
+    pay_payment_plan_cli,
+    pay_rental_cli,
+    payment_reminder_schedule_cli,
+    plan_transfer_cli,
+    quote_reservation_cli,
+    receive_one_asset_cli,
+    receive_transfer_cli,
+    record_quote_cli,
+    refund_deposit_cli,
+    register_document_cli,
+    register_photo_cli,
+    report_cli,
+    return_rental_cli,
+    revenue_report_cli,
+    rows_by_code,
+    run_cli,
+    run_cli_json,
+    schedule_delivery_cli,
+    schedule_maintenance_cli,
+    seed_cli,
+    settle_damage_claim_cli,
+    settle_rental_cli,
+    show_invoice_cli,
+    show_rental_cli,
+    show_reservation_cli,
+    start_maintenance_cli,
+    stocktake_cli,
+    totals_by_kind,
+    turnaround_ready_cli,
+    utilization_report_cli,
+    window_cli_args,
+    write_import_file,
+    write_json_file,
+)
 from kitward import asset_photos as photos
 from kitward import bookings, ledger, quotes
 from kitward.errors import NotFoundError, ValidationError
 from kitward.private_file import create_private_file
 from kitward.store import Store
-from seeders import (  # noqa: F401  (re-exported for the test suite)
-    CREATED, START, UTC, at, ensure_depot_category, insert_asset, insert_category, insert_charge,
-    insert_customer, insert_depot, insert_maintenance, insert_maintenance_order, insert_payment,
-    insert_purchase_order, insert_reservation, insert_returned_rental, insert_transfer,
-    delivery_rental, insert_vendor, make_asset, seed_fleet,
-    seed_registry_fleet, set_asset_status, set_reservation_status, stamp)
-from trend_seeders import (  # noqa: F401  (re-exported for the test suite)
-    TREND_APR_END_TEXT, TREND_JUL_END, TREND_JUL_END_TEXT, TREND_MAY_END, TREND_START,
-    TREND_START_TEXT, assert_balance_partial_offset,
-    assert_customer_rate_filter_limit_single_rows, assert_customer_rate_partial,
-    assert_demand_partial_insufficient,
-    assert_count_values, assert_counts, assert_direction_counts, direction_counts,
-    assert_payment_partial_offset_empty,
+from seeders import (
+    CREATED,
+    START,
+    UTC,
+    at,
+    delivery_rental,
+    ensure_depot_category,
+    insert_asset,
+    insert_category,
+    insert_charge,
+    insert_customer,
+    insert_depot,
+    insert_maintenance,
+    insert_maintenance_order,
+    insert_payment,
+    insert_purchase_order,
+    insert_reservation,
+    insert_returned_rental,
+    insert_transfer,
+    insert_vendor,
+    make_asset,
+    seed_fleet,
+    seed_maintenance_orders,
+    seed_purchase_orders,
+    seed_registry_fleet,
+    set_asset_status,
+    set_reservation_status,
+    stamp,
+)
+from trend_seeders import (
+    TREND_APR_END_TEXT,
+    TREND_JUL_END,
+    TREND_JUL_END_TEXT,
+    TREND_MAY_END,
+    TREND_START,
+    TREND_START_TEXT,
+    assert_count_values,
+    assert_counts,
+    assert_customer_rate_filter_limit_single_rows,
+    assert_customer_rate_partial,
+    assert_direction_counts,
+    assert_empty_trend,
+    assert_entry_month_sums,
+    assert_fields,
+    assert_offset_same_totals,
+    assert_partial_offset_totals,
     assert_profit_partial_offset,
-    assert_empty_trend, assert_fields,
-    assert_insurance_fleet_totals, assert_offset_same_totals, assert_partial_months,
-    assert_trend_filter_limit_refusals, assert_trend_rows_refuse_foreign,
-    assert_unknown_trend_filters, assert_warranty_fleet_totals,
-    corrupt_insurance_marker, corrupt_warranty_marker, insert_kit, month_field,
-    entry_codes, hire_span, maintenance_span, read_only, seed_discount_registry,
-    seed_asset_trend_registry, seed_customer_money_world, seed_customer_rate_registry,
-    seed_demand_reservations, seed_insurance_trend_world, seed_kit_trend_registry,
-    seed_scoped_trend_registry, assert_partial_offset_totals, offset_trend_report,
-    assert_entry_month_sums, assert_trend_limit_bounds, assert_trend_unknown,
+    assert_rows_sum,
+    assert_trend_rows_refuse_foreign,
+    assert_unknown_trend_filters,
+    direction_counts,
+    entry_codes,
+    hire_span,
+    insert_kit,
+    maintenance_span,
+    month_field,
+    offset_trend_report,
     partial_trend_report,
-    seed_trend_registry, trend_bad_windows, trend_world, assert_rows_sum,
-    seed_warranty_trend_world)
+    read_only,
+    seed_asset_trend_registry,
+    seed_customer_money_world,
+    seed_customer_rate_registry,
+    seed_discount_registry,
+    seed_trend_registry,
+)
+
+__all__ = [
+    "CLI_ACTOR",
+    "CREATED",
+    "DRILL_CLI_ASSET",
+    "GENERATOR_CLI_ASSET",
+    "START",
+    "TREND_APR_END_TEXT",
+    "TREND_JUL_END",
+    "TREND_JUL_END_TEXT",
+    "TREND_MAY_END",
+    "TREND_START",
+    "TREND_START_TEXT",
+    "UTC",
+    "WIDE_REPORT_WINDOW",
+    "BrokenTz",
+    "Capsys",
+    "OffsetlessTz",
+    "TextOffsetTz",
+    "WideTz",
+    "add_asset_cli",
+    "add_category_cli",
+    "add_customer_cli",
+    "add_depot_cli",
+    "all_tables_snapshot",
+    "assert_count_values",
+    "assert_counts",
+    "assert_customer_rate_filter_limit_single_rows",
+    "assert_customer_rate_partial",
+    "assert_depot_cli_law",
+    "assert_depot_rows",
+    "assert_depot_window_validation",
+    "assert_direction_counts",
+    "assert_empty_trend",
+    "assert_entry_month_sums",
+    "assert_fields",
+    "assert_growth_validation",
+    "assert_month_fields",
+    "assert_offset_report_read_only",
+    "assert_offset_same_totals",
+    "assert_offset_window_equivalent",
+    "assert_partial_offset_totals",
+    "assert_payment_totals_reconcile",
+    "assert_profit_partial_offset",
+    "assert_refusals",
+    "assert_risk_empty",
+    "assert_risk_limit_rows",
+    "assert_risk_offset_read_only",
+    "assert_risk_single",
+    "assert_rows_sum",
+    "assert_single_asset_cli_law",
+    "assert_trend_rows_refuse_foreign",
+    "assert_trend_validation",
+    "assert_trend_validation_seeded",
+    "assert_unknown_trend_filters",
+    "assert_validation_refusals",
+    "asset_entry",
+    "asset_row",
+    "assign_customer_group_cli",
+    "at",
+    "audit_actions",
+    "audit_count",
+    "audit_row",
+    "balance_cents",
+    "balances_row_cli",
+    "bare_rental_row",
+    "blocked_customer_row",
+    "by_code",
+    "cancel_reservation_cli",
+    "charge_pairs",
+    "charge_rental_cli",
+    "charge_row",
+    "charges_by_kind",
+    "charges_for",
+    "checkout_cli",
+    "claim_summary_cli",
+    "cleaned_label",
+    "clear_env",
+    "cli_ok",
+    "complete_delivery_cli",
+    "complete_maintenance_cli",
+    "complete_maintenance_order",
+    "confirm_ok",
+    "confirm_reservation_cli",
+    "confirm_reservation_result_cli",
+    "count_snapshot",
+    "create_kit_cli",
+    "create_payment_plan_cli",
+    "create_reservation_cli",
+    "create_service_plan_cli",
+    "customer_balance_cli",
+    "customer_rental_row",
+    "customers_by_code",
+    "dated_charge_row",
+    "default_quote",
+    "deliver_rental_cli",
+    "delivery_rental",
+    "depot_rental_row",
+    "depot_small_store",
+    "depreciation_valuation",
+    "direction_counts",
+    "dispatch_transfer_cli",
+    "doctor_report_cli",
+    "document_world",
+    "empty_trend_report",
+    "ensure_depot_category",
+    "entry_codes",
+    "explicit_kit_reservation_row",
+    "extend_rental_cli",
+    "february_ledger",
+    "february_payment_row",
+    "forecast_reservation_row",
+    "fraction_2dp",
+    "fraction_2dp_or_none",
+    "fulfilled_rental_row",
+    "group_balances_cli",
+    "growth_percent_2dp",
+    "half_up_fraction",
+    "handover_cli",
+    "hire_and_settle_cli",
+    "hire_cli",
+    "hire_february_cli",
+    "hire_span",
+    "import_customers_cli",
+    "insert_asset",
+    "insert_audit_row",
+    "insert_categories",
+    "insert_category",
+    "insert_charge",
+    "insert_customer",
+    "insert_depot",
+    "insert_depots",
+    "insert_kit",
+    "insert_maintenance",
+    "insert_maintenance_order",
+    "insert_payment",
+    "insert_purchase_order",
+    "insert_reservation",
+    "insert_returned_rental",
+    "insert_still_out_hire",
+    "insert_transfer",
+    "insert_vendor",
+    "inspection_row",
+    "instant_charge_row",
+    "insurance_claim_summary_cli",
+    "join_waitlist_cli",
+    "kit_reservation_row",
+    "maintenance_forecast_cli",
+    "maintenance_order_row",
+    "maintenance_span",
+    "make_asset",
+    "margin_rental_row",
+    "md_h",
+    "median_of",
+    "merged_seconds",
+    "missing_documents_cli",
+    "missing_photos_cli",
+    "money_text",
+    "month_field",
+    "offset_trend_report",
+    "order_row",
+    "outstanding_balances_cli",
+    "parse_instant",
+    "partial_trend_report",
+    "pay_payment_plan_cli",
+    "pay_rental_cli",
+    "payment_reminder_schedule_cli",
+    "payment_row",
+    "per_day_2dp",
+    "percent_2dp",
+    "photo_marker_row",
+    "photo_rental_row",
+    "plan_transfer_cli",
+    "profitability_rollup",
+    "quote_reservation_cli",
+    "raises_code",
+    "rate_world",
+    "ratio_2dp",
+    "read_only",
+    "receive_one_asset_cli",
+    "receive_transfer_cli",
+    "record_quote_cli",
+    "refund_deposit_cli",
+    "register_document_cli",
+    "register_photo_cli",
+    "registered_customer_row",
+    "rental_charge_row",
+    "rental_row",
+    "report_by_code",
+    "report_cli",
+    "reservation_audit_row",
+    "reservation_row",
+    "return_rental_cli",
+    "returned_rental_world",
+    "revenue_report_cli",
+    "round_half_away",
+    "rounded_fraction",
+    "rows_by_code",
+    "run_cli",
+    "run_cli_json",
+    "schedule_delivery_cli",
+    "schedule_maintenance_cli",
+    "seed_asset_trend_registry",
+    "seed_cli",
+    "seed_customer_money_world",
+    "seed_customer_rate_registry",
+    "seed_depot_cli_hires",
+    "seed_depot_survey_world",
+    "seed_discount_registry",
+    "seed_fleet",
+    "seed_maintenance_orders",
+    "seed_monthly_damage_hires",
+    "seed_purchase_orders",
+    "seed_registry_fleet",
+    "seed_trend_registry",
+    "seeded_fleet_store",
+    "seeded_kit_fleet_store",
+    "service_plan_row",
+    "set_asset_status",
+    "set_reservation_status",
+    "settle_damage_claim_cli",
+    "settle_rental_cli",
+    "shared_ledger_cli",
+    "show_invoice_cli",
+    "show_rental_cli",
+    "show_reservation_cli",
+    "staffing_rental_row",
+    "stamp",
+    "stamp_or_none",
+    "stamp_utc",
+    "start_maintenance_cli",
+    "statement_charge_cents",
+    "statement_settlement_effect_cents",
+    "stocktake_cli",
+    "tables_snapshot",
+    "totals_by_kind",
+    "turnaround_ready_cli",
+    "unchanged",
+    "utilization_report_cli",
+    "window_cli_args",
+    "write_import_file",
+    "write_json_file",
+    "ymd_h",
+]
 # fmt: on
 
 
@@ -133,6 +470,14 @@ def db(tmp_path: Path) -> str:
 @pytest.fixture()
 def actor() -> str:
     return "tester"
+
+
+@pytest.fixture()
+def screen(tmp_path: Path) -> Any:
+    """The money-screens counter shop: registry and CUST-1 imported."""
+    from money_screen_helpers import money_shop
+
+    return money_shop(tmp_path)
 
 
 def _rows_for(store: Store, sql: str, *params: object) -> list[dict[str, Any]]:
@@ -224,7 +569,10 @@ def all_tables_snapshot(store: Store) -> tuple[tuple[str, list[dict[str, Any]]],
     """Every table in the database with all its rows, tables by name."""
     query = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
     tables = [str(row["name"]) for row in store.fetch_all(query + " ORDER BY name")]
-    return tuple((name, store.fetch_all(f'SELECT * FROM "{name}"')) for name in tables)  # noqa: S608
+    return tuple(
+        (name, store.fetch_all(f'SELECT * FROM "{name}"'))  # noqa: S608
+        for name in tables
+    )
 
 
 @pytest.fixture()
@@ -328,27 +676,27 @@ def asset_entry(report: dict[str, Any], code: str) -> dict[str, Any]:
 def reservation_audit_row(
     store: Store, action: str, reservation_id: int, detail: str, created_at: str
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES ('tester', ?, 'reservation', ?, ?, ?)",
-        (action, reservation_id, detail, created_at),
-    )
+    audit_row(store, action, "reservation", reservation_id, detail, created_at)
 
 
-def charge_row(store: Store, rental_id: int, kind: str, amount_cents: int) -> None:
+def charge_row(
+    store: Store,
+    rental_id: int,
+    kind: str,
+    amount_cents: int,
+    created_at: str = "2026-02-15T09:00:00Z",
+    note: str = "",
+) -> None:
+    """One raw charge row at an exact instant, note spelled out."""
     store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-        "VALUES (?, ?, ?, '2026-02-15T09:00:00Z')",
-        (rental_id, kind, amount_cents),
+        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (rental_id, kind, amount_cents, note, created_at),
     )
 
 
 def dated_charge_row(store: Store, rental_id: int, kind: str, cents: int, *, days: float) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, ?, ?, '', ?)",
-        (rental_id, kind, cents, stamp(START + timedelta(days=days))),
-    )
+    charge_row(store, rental_id, kind, cents, stamp(START + timedelta(days=days)))
 
 
 def add_months(when: datetime, months: int) -> datetime:
@@ -488,15 +836,7 @@ def february_ledger(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, assets=FLEET)
     add_customer_cli(db, capsys, "CUST-2", "Beta Sites")
 
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
+    _, rental_one = hire_february_cli(db, capsys, "GEN-1", "500.00")
     return_rental_cli(
         db,
         capsys,
@@ -508,14 +848,8 @@ def february_ledger(db: str, capsys: Capsys) -> None:
     pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "125.00", "card")
     refund_deposit_cli(db, capsys, str(rental_one), "200.00")
 
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-02-02T09:00:00Z",
-        "2026-02-03T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
+    _, rental_two = hire_february_cli(
+        db, capsys, "DRILL-1", "200.00", customer_code="CUST-2", ends_at="2026-02-03T09:00:00Z"
     )
     return_rental_cli(db, capsys, str(rental_two), at="2026-02-03T09:00:00Z")
     settle_rental_cli(db, capsys, "CUST-2", str(rental_two), "40.00", "card", "200.00")
@@ -591,6 +925,8 @@ def shared_ledger_cli(db: str, capsys: Capsys, *, writeoff: bool = False) -> Non
         str(rental_one),
         "--kind",
         "other",
+        "--taxed",
+        "no",
         "--amount",
         "-10.00",
         "--note",
@@ -674,26 +1010,24 @@ def rental_charge_row(
     charge_cents: int,
     deposit_held_cents: int = 0,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?)",
-        (customer_id, "2025-01-01T00:00:00Z", due_at, charge_cents, CREATED),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, 'returned', ?, ?)",
-        (reservation_id, "2025-01-01T00:00:00Z", due_at, deposit_held_cents, CREATED),
-    )
-    rental_id = int(cursor.lastrowid or 0)
     # The charge is recorded the day it happened (checkout), never
     # after the due date: aging counts from the later of the two, so
     # a charge stamped CREATED would shrink an old debt's age.
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)",
-        (rental_id, charge_cents, "2025-01-01T00:00:00Z"),
-    )
-    return rental_id
+    return fulfilled_rental_row(
+        store,
+        customer_id,
+        starts_at="2025-01-01T00:00:00Z",
+        ends_at=due_at,
+        quoted_cents=charge_cents,
+        reservation_created_at=CREATED,
+        checked_out_at="2025-01-01T00:00:00Z",
+        due_at=due_at,
+        returned_at=None,
+        status="returned",
+        deposit_held_cents=deposit_held_cents,
+        rental_created_at=CREATED,
+        charges=[("rental", charge_cents, "2025-01-01T00:00:00Z")],
+    )[1]
 
 
 def photo_rental_row(
@@ -712,13 +1046,15 @@ def photo_rental_row(
         ends_at="2026-02-04T09:00:00Z",
         quoted_cents=20_000,
     )
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-        "'2026-02-04T09:00:00Z', ?, ?, '2026-02-02T09:00:00Z')",
-        (reservation_id, returned_at, status),
+    return rental_row(
+        store,
+        reservation_id,
+        checked_out_at="2026-02-02T09:00:00Z",
+        due_at="2026-02-04T09:00:00Z",
+        returned_at=returned_at,
+        status=status,
+        created_at="2026-02-02T09:00:00Z",
     )
-    return int(cursor.lastrowid or 0)
 
 
 def depot_rental_row(
@@ -730,19 +1066,15 @@ def depot_rental_row(
 ) -> int:
     status = "returned" if returned_days is not None else "out"
     returned = stamp(START + timedelta(days=returned_days)) if returned_days else None
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            stamp(START),
-            stamp(START + timedelta(days=due_days)),
-            returned,
-            status,
-            stamp(START),
-        ),
+    return rental_row(
+        store,
+        reservation_id,
+        checked_out_at=stamp(START),
+        due_at=stamp(START + timedelta(days=due_days)),
+        returned_at=returned,
+        status=status,
+        created_at=stamp(START),
     )
-    return int(cursor.lastrowid or 0)
 
 
 def forecast_reservation_row(
@@ -754,18 +1086,16 @@ def forecast_reservation_row(
     *,
     status: str = "confirmed",
 ) -> None:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-        "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-        (customer_id, starts_at, ends_at, status),
+    reservation_row(
+        store,
+        customer_id,
+        asset_ids,
+        created_at="2026-01-01T00:00:00Z",
+        starts_at=starts_at,
+        ends_at=ends_at,
+        status=status,
+        quoted_cents=0,
     )
-    reservation_id = int(cursor.lastrowid or 0)
-    for asset_id in asset_ids:
-        store.connection.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
-        )
 
 
 def staffing_rental_row(
@@ -776,19 +1106,17 @@ def staffing_rental_row(
     due_days: float,
     returned_days: float | None,
 ) -> int:
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            reservation_id,
-            stamp(START + timedelta(days=checkout_days)),
-            stamp(START + timedelta(days=due_days)),
-            stamp(START + timedelta(days=returned_days)) if returned_days is not None else None,
-            "returned" if returned_days is not None else "out",
-            stamp(START + timedelta(days=checkout_days)),
+    return rental_row(
+        store,
+        reservation_id,
+        checked_out_at=stamp(START + timedelta(days=checkout_days)),
+        due_at=stamp(START + timedelta(days=due_days)),
+        returned_at=(
+            stamp(START + timedelta(days=returned_days)) if returned_days is not None else None
         ),
+        status="returned" if returned_days is not None else "out",
+        created_at=stamp(START + timedelta(days=checkout_days)),
     )
-    return int(cursor.lastrowid or 0)
 
 
 def kit_reservation_row(
@@ -799,16 +1127,17 @@ def kit_reservation_row(
     ends: datetime,
     status: str = "confirmed",
 ) -> None:
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (reservation_id, stamp(starts), stamp(ends), status, CREATED),
-        )
-        conn.execute(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            (reservation_id, asset_id),
+    with store.transaction():
+        reservation_row(
+            store,
+            1,
+            [asset_id],
+            created_at=CREATED,
+            starts_at=stamp(starts),
+            ends_at=stamp(ends),
+            status=status,
+            quoted_cents=0,
+            reservation_id=reservation_id,
         )
 
 
@@ -870,10 +1199,8 @@ def maintenance_order_row(
     status: str = "done",
     cost_cents: int = 0,
 ) -> None:
-    store.connection.execute(
-        "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
-        "cost_cents, created_at) VALUES (?, 'repair', ?, ?, ?, ?, ?)",
-        (asset_id, starts_at, ends_at, status, cost_cents, starts_at),
+    order_row(
+        store, asset_id, "repair", starts_at, ends_at, status, cost_cents, created_at=starts_at
     )
 
 
@@ -956,7 +1283,7 @@ def insert_audit_row(
     created_at: str,
     *,
     entity: str = "asset",
-    entity_id: int = 1,
+    entity_id: int | str | None = 1,
     actor: str = "sam",
 ) -> int:
     """One audit_log row exactly as written, for timeline-style suites."""
@@ -980,12 +1307,9 @@ def audit_row(
     actor: str = "tester",
 ) -> int:
     """One raw audit row at an exact instant."""
-    cursor = store.connection.execute(
-        "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (actor, action, entity, entity_id, detail, created_at),
+    return insert_audit_row(
+        store, action, detail, created_at, entity=entity, entity_id=entity_id, actor=actor
     )
-    return int(cursor.lastrowid or 0)
 
 
 def reservation_row(
@@ -1001,12 +1325,22 @@ def reservation_row(
     deposit_cents: int = 0,
     line_deposit_cents: int = 50000,
     confirmed_audit: bool = False,
+    reservation_id: int | None = None,
 ) -> int:
     """One raw reservation with a 100.00/day line per asset."""
     cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at),
+        "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, "
+        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            reservation_id,
+            customer_id,
+            starts_at,
+            ends_at,
+            status,
+            quoted_cents,
+            deposit_cents,
+            created_at,
+        ),
     )
     reservation_id = int(cursor.lastrowid or 0)
     for asset_id in lines:
@@ -1078,12 +1412,14 @@ def rental_row(
     status: str | None = None,
     deposit_held_cents: int = 0,
     created_at: str | None = None,
+    rental_id: int | None = None,
 ) -> int:
     """One raw rental row; status follows returned_at unless named."""
     cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, "
+        "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
+            rental_id,
             reservation_id,
             checked_out_at,
             due_at,
@@ -1112,31 +1448,40 @@ def fulfilled_rental_row(
     deposit_held_cents: int = 0,
     rental_created_at: str,
     charges: Sequence[tuple[str, int, str]] = (),
+    reservation_status: str = "fulfilled",
+    reservation_id: int | None = None,
+    rental_id: int | None = None,
+    asset_ids: Sequence[int] = (),
+    line_deposit_cents: int = 50000,
 ) -> tuple[int, int]:
-    """A fulfilled reservation, its rental and charges; both ids back."""
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?, ?)",
-        (customer_id, starts_at, ends_at, quoted_cents, deposit_cents, reservation_created_at),
-    )
-    reservation_id = int(cursor.lastrowid or 0)
-    rental_id = rental_row(
+    """A fulfilled reservation, its lines, rental and charges; both ids back."""
+    reservation = reservation_row(
         store,
-        reservation_id,
+        customer_id,
+        list(asset_ids),
+        created_at=reservation_created_at,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        status=reservation_status,
+        quoted_cents=quoted_cents,
+        deposit_cents=deposit_cents,
+        line_deposit_cents=line_deposit_cents,
+        reservation_id=reservation_id,
+    )
+    rental = rental_row(
+        store,
+        reservation,
         checked_out_at=checked_out_at,
         due_at=due_at,
         returned_at=returned_at,
         status=status,
         deposit_held_cents=deposit_held_cents,
         created_at=rental_created_at,
+        rental_id=rental_id,
     )
     for kind, amount, created_at in charges:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, ?, ?, '', ?)",
-            (rental_id, kind, amount, created_at),
-        )
-    return reservation_id, rental_id
+        charge_row(store, rental, kind, amount, created_at)
+    return reservation, rental
 
 
 def returned_rental_world(
@@ -1194,17 +1539,7 @@ def instant_charge_row(
     note: bool = True,
 ) -> None:
     """One raw charge row stamped at an exact instant."""
-    if note:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, ?, ?, '', ?)",
-            (rental_id, kind, cents, instant),
-        )
-    else:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-            (rental_id, kind, cents, instant),
-        )
+    charge_row(store, rental_id, kind, cents, instant)
     if commit:
         store.connection.commit()
 
@@ -1307,6 +1642,17 @@ def tables_snapshot(
     )
 
 
+def cleaned_label(text: str) -> str:
+    """The flattening model: non-printables to spaces, runs collapsed."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
+def rounded_fraction(value: Fraction) -> float:
+    """Exact fraction as a float rounded half-up to two places."""
+    quotient = Decimal(value.numerator) / Decimal(value.denominator)
+    return float(quotient.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def assert_refusals(error: type[Exception], *cases: tuple[str, Callable[[], object]]) -> None:
     """Each call refused with its named code, in order."""
     for code, call in cases:
@@ -1358,11 +1704,7 @@ def depot_small_store(
                 returned_at=stamp(md_h(2, 3)),
             )
             if charge:
-                opened.connection.execute(
-                    "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-                    "VALUES (?, 'rental', ?, '', ?)",
-                    (rental_id, charge, stamp(md_h(2, 2))),
-                )
+                charge_row(opened, rental_id, "rental", charge, stamp(md_h(2, 2)))
             if maintenance:
                 order_row(
                     opened,
@@ -1421,59 +1763,35 @@ def seed_depot_survey_world(
     with store.transaction():
         execute = store.connection.execute
         for lines, starts, ends, status, due, returned, charges, survey in reservations:
-            reservation_id = int(
-                execute(
-                    "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-                    "quoted_cents, deposit_cents, created_at) "
-                    "VALUES (?, ?, ?, ?, 0, 0, ?)",
-                    (customer, stamp(starts), stamp(ends), status, stamp(starts)),
-                ).lastrowid
-                or 0
-            )
-            for line in lines:
-                execute(
-                    "INSERT INTO reservation_lines(reservation_id, asset_id, "
-                    "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)",
-                    (reservation_id, asset_ids[line]),
-                )
-            rental_id = int(
-                execute(
-                    "INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-                    "returned_at, status, deposit_held_cents, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, 0, ?)",
-                    (
-                        reservation_id,
-                        stamp(starts),
-                        stamp(due),
-                        stamp(returned) if returned else None,
-                        "returned" if returned else "out",
-                        stamp(starts),
-                    ),
-                ).lastrowid
-                or 0
+            _, rental_id = fulfilled_rental_row(
+                store,
+                customer,
+                starts_at=stamp(starts),
+                ends_at=stamp(ends),
+                reservation_created_at=stamp(starts),
+                checked_out_at=stamp(starts),
+                due_at=stamp(due),
+                returned_at=stamp(returned) if returned else None,
+                status="returned" if returned else "out",
+                rental_created_at=stamp(starts),
+                reservation_status=status,
+                asset_ids=[asset_ids[line] for line in lines],
+                line_deposit_cents=0,
+                charges=[("rental", amount, stamp(created)) for amount, created in charges],
             )
             rentals.append(rental_id)
-            for amount, created in charges:
-                execute(
-                    "INSERT INTO charges(rental_id, kind, amount_cents, note, "
-                    "created_at) VALUES (?, 'rental', ?, '', ?)",
-                    (rental_id, amount, stamp(created)),
-                )
             if survey:
                 surveys.append((rental_id, survey))
         for asset, starts, status, cost in maintenance:
-            execute(
-                "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, "
-                "status, cost_cents, created_at) "
-                "VALUES (?, 'service', ?, ?, ?, ?, ?)",
-                (
-                    asset_ids[asset],
-                    stamp(starts),
-                    stamp(starts + timedelta(days=1)),
-                    status,
-                    cost,
-                    stamp(starts),
-                ),
+            order_row(
+                store,
+                asset_ids[asset],
+                "service",
+                stamp(starts),
+                stamp(starts + timedelta(days=1)),
+                status,
+                cost,
+                created_at=stamp(starts),
             )
         for asset, source, target, starts, status in transfers:
             execute(
@@ -1503,10 +1821,13 @@ def seed_depot_survey_world(
                 ),
             )
         if junk_survey_audit:
-            execute(
-                "INSERT INTO audit_log(actor, action, entity, entity_id, detail, "
-                "created_at) VALUES ('tester', ?, 'rental', 999999, 'not json', ?)",
-                (customer_surveys.RECORDED_ACTION, stamp(md_h(2, 2))),
+            audit_row(
+                store,
+                customer_surveys.RECORDED_ACTION,
+                "rental",
+                999999,
+                "not json",
+                stamp(md_h(2, 2)),
             )
     for rental_id, (score, when) in surveys:
         customer_surveys.record_survey(store, "tester", rental_id, score, at=when)
@@ -1556,28 +1877,22 @@ def seed_depot_cli_hires(
     with opened.transaction():
         execute = opened.connection.execute
         for rid, out, due, amount, asset_ids in hires:
-            execute(
-                "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, "
-                "quoted_cents, deposit_cents, created_at) "
-                "VALUES (?, 1, ?, ?, 'fulfilled', 0, 0, ?)",
-                (rid, stamp(out), stamp(due), stamp(out)),
-            )
-            for asset_id in asset_ids:
-                execute(
-                    "INSERT INTO reservation_lines(reservation_id, asset_id, "
-                    "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)",
-                    (rid, asset_id),
-                )
-            execute(
-                "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, "
-                "returned_at, status, deposit_held_cents, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'returned', 0, ?)",
-                (rid, rid, stamp(out), stamp(due), stamp(due), stamp(out)),
-            )
-            execute(
-                "INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-                "VALUES (?, 'rental', ?, ?)",
-                (rid, amount, stamp(out)),
+            fulfilled_rental_row(
+                opened,
+                1,
+                starts_at=stamp(out),
+                ends_at=stamp(due),
+                reservation_created_at=stamp(out),
+                checked_out_at=stamp(out),
+                due_at=stamp(due),
+                returned_at=stamp(due),
+                status="returned",
+                rental_created_at=stamp(out),
+                reservation_id=rid,
+                rental_id=rid,
+                asset_ids=list(asset_ids),
+                line_deposit_cents=0,
+                charges=[("rental", amount, stamp(out))],
             )
         if extra is not None:
             extra(execute)
@@ -1675,11 +1990,7 @@ def assert_depot_cli_law(
             due_at=stamp(md_h(2, 4)),
             returned_at=stamp(md_h(2, 5)),
         )
-        opened.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-            "VALUES (?, 'rental', 30001, '', ?)",
-            (rental_id, stamp(md_h(2, 2))),
-        )
+        charge_row(opened, rental_id, "rental", 30001, stamp(md_h(2, 2)))
     expected = report(opened, md_h(2, 2), md_h(2, 9))
     opened.close()
     args = ("report", command, "--from", stamp(md_h(2, 2)), "--to", stamp(md_h(2, 9)))
@@ -1710,40 +2021,12 @@ def assert_depot_cli_law(
     assert caught.value.code == 2
 
 
-def balance_hire_row(
-    store: Store, rental_id: int, customer: int, assets: list[int], month: int
-) -> None:
-    """One returned hire checked out on the 2nd of a 2026 month (0 = Dec 2025)."""
-    year, mon = (2025, 12) if month == 0 else (2026, month)
-    insert_returned_rental(
-        store,
-        rental_id,
-        customer,
-        assets,
-        checked_out_at=f"{year}-{mon:02d}-02T09:00:00Z",
-        due_at=f"{year}-{mon:02d}-09T09:00:00Z",
-        deposit_held_cents=0,
-    )
-
-
 def inspection_row(
     store: Store, asset_id: int, result: str, created_at: str, *, damage_cents: int = 0
 ) -> None:
     store.connection.execute(
         "INSERT INTO inspections(asset_id, result, damage_cents, created_at) VALUES (?, ?, ?, ?)",
         (asset_id, result, damage_cents, created_at),
-    )
-
-
-def tax_hire_row(store: Store, rental_id: int, customer: int, asset_ids: list[int]) -> None:
-    insert_returned_rental(
-        store,
-        rental_id,
-        customer,
-        asset_ids,
-        checked_out_at="2026-01-02T09:00:00Z",
-        due_at="2026-01-10T09:00:00Z",
-        deposit_held_cents=0,
     )
 
 
@@ -1785,34 +2068,14 @@ def charges_by_kind(charges: Sequence[dict[str, Any]]) -> dict[str, int]:
 
 
 # fmt: off
-def book_reservation(store: Store, customer: int, lines: list[tuple[int, int]], *,
-    created: str, starts: str, ends: str, status: str = "confirmed",
-    quoted_cents: int = 10000, deposit_cents: int = 0) -> int:
-    """One booking whose creation instant is set after seeding."""
-    reservation = insert_reservation(store, customer, lines, starts_at=starts, ends_at=ends,
-        status=status, quoted_cents=quoted_cents, deposit_cents=deposit_cents)
-    sql = "UPDATE reservations SET created_at = ? WHERE id = ?"
-    store.connection.execute(sql, (created, reservation))
-    return reservation
-def book_with_notice(store: Store, customer: int, asset: int | Sequence[int], *, created: str,
-    starts: str, ends: str, status: str, quoted_cents: int, daily_rate_cents: int,
-    notice_days: float | None = None) -> int:
-    """One booking; cancellation audit row when notice is given."""
-    asset_ids = [asset] if isinstance(asset, int) else list(asset)
-    lines = [(asset_id, daily_rate_cents) for asset_id in asset_ids]
-    reservation = book_reservation(store, customer, lines, created=created, starts=starts,
-        ends=ends, status=status, quoted_cents=quoted_cents)
-    if notice_days is not None:
-        start = datetime.strptime(starts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        cancelled = start - timedelta(days=notice_days)
-        store.connection.execute(
-            "INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-            "VALUES ('op', 'reservation.cancelled', 'reservation', ?, '', ?)",
-            (reservation, cancelled.strftime("%Y-%m-%dT%H:%M:%SZ")))
-    return reservation
 def by_code(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
     """Report entries indexed by their code field, for exact assertions."""
     return {str(row[key]): row for row in rows}
+def report_by_code(
+    report: dict[str, Any], section: str, key: str
+) -> dict[str, dict[str, Any]]:
+    """One report section indexed by its code field, for exact assertions."""
+    return by_code(report[section], key)
 
 class OffsetlessTz(tzinfo):
     """A tzinfo that reports no offset: naive in effect, must be refused."""
@@ -1867,44 +2130,6 @@ def assert_trend_validation(report: Callable[..., dict[str, Any]], store: Store,
     if blank:
         with raises_code(ValidationError, "blank"):
             report(store, start, end, **blank)
-def assert_trend_validation_and_offset(report: Callable[..., dict[str, Any]], store: Store,
-    start: str, end: str) -> None:
-    """Shared window refusals; the +02:00 spelling answers identically."""
-    assert_trend_validation(report, store, start, end, microsecond=True)
-    shifted = report(store, "2026-01-01T02:00:00+02:00", "2026-07-01T02:00:00+02:00")
-    assert shifted == report(store, start, end)
-def hire_returned_at(store: Store, rental_id: int, customer: int,
-    asset_ids: Sequence[int], *, checked_out_at: str, due_at: str, returned_at: str,
-    deposit_held_cents: int | None = None, daily_rate_cents: int = 10000,
-    line_deposit_cents: int = 50000, late_charge_cents: int = 0) -> None:
-    """A returned hire whose return instant is set apart from its due instant."""
-    held = 50000 * len(asset_ids) if deposit_held_cents is None else deposit_held_cents
-    insert_returned_rental(store, rental_id, customer, list(asset_ids),
-        checked_out_at=checked_out_at, due_at=due_at, deposit_held_cents=held,
-        daily_rate_cents=daily_rate_cents, line_deposit_cents=line_deposit_cents)
-    sql = "UPDATE rentals SET returned_at = ? WHERE id = ?"
-    store.connection.execute(sql, (returned_at, rental_id))
-    if late_charge_cents:
-        insert_charge(store, rental_id, "late", late_charge_cents, returned_at)
-def seed_monthly_late_hires(store: Store, customer: int, first_assets: Sequence[int],
-    second_assets: Sequence[int], *, first_late: Sequence[int],
-    second_late: Sequence[int], first_charged_cents: int, second_charged_cents: int) -> None:
-    """Two hires a month per stream, Jan-Jun 2026, late per pattern."""
-    rental_id = 0
-    for month in range(1, 7):
-        for index in range(2):
-            for assets, pattern, charged in ((first_assets, first_late, first_charged_cents),
-                    (second_assets, second_late, second_charged_cents)):
-                rental_id += 1
-                due = datetime(2026, month, 10, tzinfo=timezone.utc)
-                late = index < pattern[month - 1]
-                returned = due + timedelta(days=2, hours=2) if late else due
-                returned_text = returned.strftime("%Y-%m-%dT%H:%M:%SZ")
-                hire_returned_at(store, rental_id, customer, assets,
-                    checked_out_at=f"2026-{month:02d}-08T00:00:00Z",
-                    due_at=due.strftime("%Y-%m-%dT%H:%M:%SZ"), returned_at=returned_text)
-                if late:
-                    insert_charge(store, rental_id, "late", charged, returned_text)
 def seed_monthly_damage_hires(store: Store, customer: int,
     first_asset: int | Sequence[int], second_asset: int | Sequence[int], *,
     first_damaged: Sequence[int], second_damaged: Sequence[int], first_gross_cents: int,
@@ -1930,90 +2155,6 @@ def seed_monthly_damage_hires(store: Store, customer: int,
                     if is_first and not first_damage:
                         first_damage = rental_id
     return first_damage
-def seed_monthly_charges(store: Store, rental: int, kind: str,
-    amounts: Sequence[int], day: int = 5) -> None:
-    """One charge a month from January 2026, on the given day at 09:00."""
-    for month, amount in enumerate(amounts, start=1):
-        insert_charge(store, rental, kind, amount, f"2026-{month:02d}-{day:02d}T09:00:00Z")
-def hire_in_month(store: Store, rental_id: int, customer: int,
-    asset_ids: Sequence[int], month: int, *, held: int = 0, due_day: int = 10,
-    line_deposit_cents: int = 50000) -> None:
-    """Returned hire out on the 2nd of a 2026 month, due on ``due_day``."""
-    insert_returned_rental(store, rental_id, customer, list(asset_ids),
-        checked_out_at=f"2026-{month:02d}-02T09:00:00Z",
-        due_at=f"2026-{month:02d}-{due_day:02d}T09:00:00Z", deposit_held_cents=held,
-        line_deposit_cents=line_deposit_cents)
-def seed_monthly_deposit_hires(store: Store, customer: int, assets: Sequence[int],
-    first_id: int, held: Sequence[int], required: Sequence[int] | None = None) -> None:
-    """Monthly returned hires from Jan 2026, out 2nd, due 9th."""
-    for offset, amount in enumerate(held):
-        hire_in_month(store, first_id + offset, customer, assets, offset + 1, held=amount,
-            due_day=9, line_deposit_cents=amount if required is None else required[offset])
-def seed_deposit_trend_world(store: Store, customer: int, first_assets: Sequence[int],
-    saw: int, shared_assets: Sequence[int], shared_weights: Sequence[int], *,
-    opening_held: int, held: Sequence[int], required: Sequence[int],
-    refunds: Sequence[int], zero_id: int, zero_asset: int, after_id: int,
-    after_assets: Sequence[int]) -> None:
-    """Deposit custody world: pre-window custody partly refunded, a growing
-    monthly stream, a declining SAW stream, a weighted shared hire, line-less
-    and rental-less custody, a zero-deposit checkout and after-window custody.
-    ``refunds`` are the growing stream's February and April deposit refunds;
-    the zero and after-window hires carry ``zero_id``/``after_id`` as given."""
-    hire_span(store, 1, customer, first_assets, "2025-12-15T09:00:00Z",
-        "2025-12-20T09:00:00Z", opening_held, line_deposit_cents=6000)
-    insert_payment(store, customer, 1, "refund", 2000, "2025-12-18T09:00:00Z", "deposit refund")
-    insert_payment(store, customer, 1, "refund", 3000, "2026-01-10T09:00:00Z",
-        "Deposit refund partial")
-    seed_monthly_deposit_hires(store, customer, first_assets, 2, held, required)
-    insert_payment(store, customer, 2, "refund", refunds[0], "2026-02-06T09:00:00Z",
-        "deposit refund")
-    insert_payment(store, customer, 4, "refund", refunds[1], "2026-04-10T09:00:00Z",
-        "deposit refund")
-    # Neither moves custody: an ordinary refund and a deposit payment row.
-    insert_payment(store, customer, 2, "refund", 8888, "2026-02-07T09:00:00Z", "goodwill")
-    insert_payment(store, customer, 2, "deposit", 9999, "2026-01-02T09:00:00Z")
-    seed_monthly_deposit_hires(store, customer, [saw], 6, (40000, 30000, 20000, 10000))
-    insert_payment(store, customer, 9, "refund", 10000, "2026-04-12T09:00:00Z", "deposit refund")
-    hire_span(store, 10, customer, shared_assets, "2026-01-03T09:00:00Z",
-        "2026-01-09T09:00:00Z", 10001)
-    for asset, weight in zip(shared_assets, shared_weights, strict=True):
-        store.connection.execute("UPDATE reservation_lines SET deposit_cents = ? "
-            "WHERE reservation_id = 10 AND asset_id = ?", (weight, asset))
-    insert_payment(store, customer, 10, "refund", 4001, "2026-02-08T09:00:00Z", "deposit refund")
-    # No lines, and a rental-less refund: unattributed, never guessed.
-    hire_span(store, 11, customer, [], "2026-02-02T09:00:00Z", "2026-02-09T09:00:00Z", 7777)
-    insert_payment(store, customer, 11, "refund", 777, "2026-03-05T09:00:00Z", "deposit refund")
-    insert_rental_less_payment(store, customer, "refund", 3333, "2026-03-07T09:00:00Z",
-        "deposit refund")
-    hire_span(store, zero_id, customer, [zero_asset], "2026-03-02T09:00:00Z",
-        "2026-03-09T09:00:00Z", 0, line_deposit_cents=5000)
-    # After the window: excluded at both ends of the custody flow.
-    hire_span(store, after_id, customer, after_assets, "2026-05-02T09:00:00Z",
-        "2026-05-09T09:00:00Z", 888888)
-    insert_payment(store, customer, after_id, "refund", 777777, "2026-05-03T09:00:00Z",
-        "deposit refund")
-def seed_monthly_invoice_hires(store: Store, customer: int, assets: Sequence[int],
-    first_id: int, subtotals: Sequence[int], *, held: int | Sequence[int] = 0,
-    shortfall: int = 0, paid_amounts: Sequence[int] | None = None) -> None:
-    """Monthly hires from Jan 2026: rental charge day 5, paid with 10% tax
-    day 11; ``shortfall`` underpays the last month, ``paid_amounts`` overrides."""
-    for offset, subtotal in enumerate(subtotals):
-        month, rental_id = offset + 1, first_id + offset
-        held_cents = held[offset] if isinstance(held, Sequence) else held
-        hire_in_month(store, rental_id, customer, assets, month, held=held_cents)
-        insert_charge(store, rental_id, "rental", subtotal, f"2026-{month:02d}-05T09:00:00Z")
-        paid = subtotal + subtotal // 10 - (shortfall if offset == len(subtotals) - 1 else 0)
-        if paid_amounts is not None:
-            paid = paid_amounts[offset]
-        insert_payment(store, customer, rental_id, "payment", paid,
-                       f"2026-{month:02d}-11T09:00:00Z")
-def insert_rental_less_payment(store: Store, customer: int, kind: str, amount: int,
-    instant: str, note: str = "") -> None:
-    """One payment with no rental: unattributed, never guessed."""
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, "
-        "created_at) VALUES (?, NULL, ?, ?, ?, ?)", (customer, kind, amount, note, instant))
-    store.connection.commit()
 def empty_trend_report(tmp_path: Path, report: Callable[..., dict[str, Any]],
     start: Any, end: Any, **kwargs: Any) -> dict[str, Any]:
     """A trend report over a brand-new store."""
@@ -2022,201 +2163,30 @@ def empty_trend_report(tmp_path: Path, report: Callable[..., dict[str, Any]],
         return report(fresh, start, end, **kwargs)
     finally:
         fresh.close()
-def seed_payment_trend_hires(store: Store, customer: int, first_assets: Sequence[int],
-    second_assets: Sequence[int], third_assets: Sequence[int], *,
-    first_payments: Sequence[int], refund_cents: int, writeoff_cents: int,
-    deposit_cents: int) -> None:
-    """Four hires, Jan-Apr 2026: first pays ``first_payments`` monthly,
-    second declines 40k to 10k, rest partly unattributed."""
-    hires = ((1, first_assets, "2026-01-02T09:00:00Z", "2026-04-09T09:00:00Z", deposit_cents),
-        (2, second_assets, "2026-01-02T09:00:00Z", "2026-04-09T09:00:00Z", 0),
-        (3, third_assets, "2026-01-03T09:00:00Z", "2026-01-09T09:00:00Z", 0),
-        (4, (), "2026-02-02T09:00:00Z", "2026-02-09T09:00:00Z", 0))
-    for rental_id, assets, checked_out, due, held in hires:
-        insert_returned_rental(store, rental_id, customer, list(assets),
-            checked_out_at=checked_out, due_at=due, deposit_held_cents=held)
-    monthly = ((1, first_payments), (2, (40000, 30000, 20000, 10000)))
-    for rental_id, payments in monthly:
-        for month, amount in enumerate(payments, start=1):
-            insert_payment(store, customer, rental_id, "payment", amount,
-                           f"2026-{month:02d}-05T09:00:00Z")
-    extras = ((1, "refund", refund_cents, "2026-02-06T09:00:00Z", "goodwill"),
-        (1, "writeoff", writeoff_cents, "2026-03-06T09:00:00Z", ""),
-        (1, "deposit", deposit_cents, "2026-01-02T09:00:00Z", ""),
-        (1, "refund", deposit_cents, "2026-04-10T09:00:00Z", "deposit refund"),
-        (1, "payment", 999999, "2025-12-31T23:59:59Z", ""),  # before the window
-        (1, "payment", 888888, "2026-05-01T00:00:00Z", ""),  # end excluded
-        (3, "payment", 10001, "2026-01-05T09:00:00Z", ""),
-        (4, "payment", 7777, "2026-02-05T09:00:00Z", ""),
-        (4, "refund", 777, "2026-03-05T09:00:00Z", "goodwill"))
-    for rental_id, kind, amount, instant, note in extras:
-        insert_payment(store, customer, rental_id, kind, amount, instant, note)
-    store.connection.execute(
-        "UPDATE payments SET method = 'card' WHERE rental_id = 1 AND amount_cents = ?",
-        (first_payments[1],))
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at) "
-        "VALUES (?, NULL, 'payment', 3333, '2026-03-07T09:00:00Z')", (customer,))
-    store.connection.commit()
 PAYMENT_TREND_MONEY_KEYS = ("payments_cents", "refunds_cents", "net_cash_cents",
     "writeoff_cents", "deposit_cents", "deposit_refund_cents")
-INVOICE_TREND_MONEY_KEYS = ("subtotal_cents", "adjustments_cents", "tax_cents", "total_cents",
-    "payments_applied_cents", "balance_due_cents", "deposit_held_cents",
-    "deposit_refunded_cents", "deposit_remaining_cents")
-CHARGE_TREND_MONEY_KEYS = ("gross_charges_cents", "credits_cents", "net_charges_cents",
-    "rental_cents", "extras_cents")
-CUSTOMER_CHARGE_TREND_KEYS = ("gross_cents", "credits_cents", "net_cents", "core_cents",
-    "friction_cents", "other_cents", "charge_count", "rental_cents")
-DEPOSIT_TREND_MONEY_KEYS = ("taken_cents", "refunded_cents", "net_custody_cents",
-    "required_cents", "checkout_count", "deposit_checkout_count", "refund_count",
-    "opening_custody_cents", "closing_custody_cents")
-TAX_TREND_MONEY_KEYS = ("gross_taxable_cents", "taxable_adjustments_cents",
-    "net_taxable_cents", "taxable_base_cents", "non_taxable_cents", "charges_total_cents",
-    "tax_cents", "total_with_tax_cents")
-DISCOUNT_TREND_MONEY_KEYS = ("list_cents", "quoted_cents", "discount_cents",
-    "gross_discount_cents", "gross_uplift_cents", "line_days")
-BALANCE_TREND_MONEY_KEYS = ("charges_cents", "payments_cents", "net_change_cents",
-    "event_count")
 def assert_payment_totals_reconcile(totals: dict[str, Any], *parts: str,
     keys: Sequence[str] = PAYMENT_TREND_MONEY_KEYS) -> None:
     """The named parts (key prefixes, ``""`` for scope) sum to window totals."""
     for key in keys:
         assert sum(totals[f"{part}{key}"] for part in parts) == totals[f"window_{key}"]
-def assert_payment_fleet_reconciliation(report: dict[str, Any], *, active_field: str,
-        active_values: list[int], settlement_count: int, declining: int,
-        insufficient_data: int) -> None:
-    """The shared cash world: fleet months, totals and reconciliation exact.
-
-    The caller's own count fields and the named differences stay theirs.
-    """
-    fleet = report["fleet_months"]
-    assert month_field(fleet, "net_cash_cents") == [60001, 45000, 50000, 50000]
-    assert month_field(fleet, "unattributed_net_cash_cents") == [0, 7777, 2556, 0]
-    assert month_field(fleet, "rental_count") == [3, 2, 2, 2]
-    assert month_field(fleet, active_field) == active_values
-    assert fleet[-1]["cumulative_net_cash_cents"] == 205001
-    totals = report["totals"]
-    assert_fields(totals, month_count=4, payments_cents=210001, refunds_cents=5000,
-        net_cash_cents=205001, writeoff_cents=7000, deposit_cents=50000,
-        deposit_refund_cents=50000, settlement_count=settlement_count,
-        unattributed_payments_cents=11110, unattributed_refunds_cents=777,
-        unattributed_net_cash_cents=10333, out_of_scope_net_cash_cents=0,
-        window_payments_cents=221111, window_refunds_cents=5777,
-        window_net_cash_cents=215334, window_settlement_count=13, window_rental_count=4)
-    assert_payment_totals_reconcile(totals, "", "unattributed_", "out_of_scope_")
-    assert_direction_counts(totals, growing=1, stable=0, declining=declining,
-        insufficient_data=insufficient_data)
 def assert_trend_validation_seeded(report: Callable[..., dict[str, Any]], store: Store,
         start: Any, end: Any, seed: Callable[[Store], Any], *entities: str) -> None:
     """Window refusals on the empty store, then unknown filters seeded."""
     assert_trend_validation(report, store, start, end)
     seed(store)
     assert_unknown_trend_filters(report, store, start, end, *entities)
-def assert_balance_validation_hostile(report: Callable[..., dict[str, Any]], store: Store,
-        start: Any, end: Any, filters: tuple[str, ...]) -> None:
-    """Balance window refusals, the hostile far-future end, unknown filters."""
-    assert_trend_validation(report, store, "2026-01-01T00:00:00Z",
-        "2026-05-01T00:00:00Z", broken_tz=True)
-    with raises_code(ValidationError, "bad_time"):
-        report(store, start,
-            datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-14))))
-    assert_trend_unknown(store, start, end, "NOWHERE", report=report, filters=filters)
-def seed_cash_trend_streams(store: Store, growing_customer: int, growing_assets: Sequence[int],
-    declining_customer: int, declining_assets: Sequence[int]) -> None:
-    """Rentals 1-2, Jan-Apr 2026: one grows 10k to 40k, one declines."""
-    streams = ((1, growing_customer, growing_assets, (10000, 20000, 30000, 40000), 50_000),
-        (2, declining_customer, declining_assets, (40000, 30000, 20000, 10000), 0))
-    for rental_id, customer, assets, amounts, deposit in streams:
-        insert_returned_rental(store, rental_id, customer, list(assets),
-            checked_out_at="2026-01-02T09:00:00Z", due_at="2026-04-09T09:00:00Z",
-            deposit_held_cents=deposit)
-        for month, amount in enumerate(amounts, start=1):
-            insert_payment(store, customer, rental_id, "payment", amount,
-                           f"2026-{month:02d}-05T09:00:00Z")
-    insert_payment(store, growing_customer, 1, "refund", 5000, "2026-02-06T09:00:00Z", "goodwill")
-    insert_payment(store, growing_customer, 1, "writeoff", 7000, "2026-03-06T09:00:00Z")
-    insert_payment(store, growing_customer, 1, "deposit", 50000, "2026-01-02T09:00:00Z")
-    insert_payment(store, growing_customer, 1, "refund", 50000, "2026-04-10T09:00:00Z",
-                   "deposit refund")
-    insert_payment(store, growing_customer, 1, "payment", 999999, "2025-12-31T23:59:59Z")  # before
-    insert_payment(store, growing_customer, 1, "payment", 888888, "2026-05-01T00:00:00Z")  # end
-    store.connection.execute(
-        "UPDATE payments SET method = 'card' WHERE rental_id = 1 AND amount_cents = 20000")
-    store.connection.commit()
 def insert_still_out_hire(store: Store, customer: int, asset_ids: Sequence[int], *,
     rental_id: int = 900) -> None:
     """One hire still out past due at the June 2026 window end."""
-    execute = store.connection.execute
-    execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-        "VALUES (?, ?, '2026-06-18T00:00:00Z', '2026-06-20T00:00:00Z', 'confirmed', "
-        "'2026-06-01T00:00:00Z')", (rental_id, customer))
-    for asset_id in asset_ids:
-        execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)", (rental_id, asset_id))
-    execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, '2026-06-18T00:00:00Z', "
-        "'2026-06-20T00:00:00Z', NULL, 'out', ?, '2026-06-18T00:00:00Z')",
-        (rental_id, rental_id, 50000 * len(asset_ids)))
+    fulfilled_rental_row(
+        store, customer, starts_at="2026-06-18T00:00:00Z",
+        ends_at="2026-06-20T00:00:00Z", reservation_created_at="2026-06-01T00:00:00Z",
+        checked_out_at="2026-06-18T00:00:00Z", due_at="2026-06-20T00:00:00Z",
+        returned_at=None, status="out", deposit_held_cents=50000 * len(asset_ids),
+        rental_created_at="2026-06-18T00:00:00Z", reservation_status="confirmed",
+        reservation_id=rental_id, rental_id=rental_id, asset_ids=list(asset_ids))
     store.connection.commit()
-def seed_invoice_trend_hires(store: Store, growing: tuple[int, Sequence[int]],
-    declining: tuple[int, Sequence[int]], line_less_customer: int,
-    shared: tuple[int, Sequence[int]] | None = None) -> None:
-    """Invoice streams Jan-Apr 2026: growing 11k->44k invoiced at 10% tax,
-    declining 44k->11k settled, line-less 8,555, window-end excluded."""
-    customer, assets = growing
-    seed_monthly_invoice_hires(store, customer, assets, 1, (10000, 20000, 30000, 40000),
-        held=(5000, 6000, 0, 10000), paid_amounts=(11000, 12000, 33000, 50000))
-    insert_charge(store, 2, "late", 1000, "2026-02-06T09:00:00Z")
-    insert_charge(store, 2, "cleaning", -1000, "2026-02-07T09:00:00Z")
-    insert_payment(store, customer, 1, "refund", 5000, "2026-01-12T09:00:00Z", "deposit refund")
-    insert_payment(store, customer, 2, "refund", 2000, "2026-02-12T09:00:00Z", "Deposit Refund")
-    seed_monthly_invoice_hires(store, declining[0], declining[1], 11, (40000, 30000, 20000, 10000))
-    if shared is not None:
-        customer, assets = shared
-        hire_in_month(store, 21, customer, assets, 1, held=4001)
-        insert_charge(store, 21, "rental", 10001, "2026-01-05T09:00:00Z")
-        insert_payment(store, customer, 21, "payment", 11001, "2026-01-11T09:00:00Z")
-        insert_payment(store, customer, 21, "refund", 4001, "2026-01-12T09:00:00Z",
-                       "deposit refund")
-    hire_in_month(store, 22, line_less_customer, [], 2, held=1000)
-    insert_charge(store, 22, "rental", 7777, "2026-02-05T09:00:00Z")
-    insert_payment(store, line_less_customer, 22, "payment", 8555, "2026-02-11T09:00:00Z")
-    insert_payment(store, line_less_customer, 22, "refund", 1000, "2026-02-12T09:00:00Z",
-                   "deposit refund")
-    hire_in_month(store, 23, growing[0], growing[1], 5)  # returned at window end
-    insert_charge(store, 23, "rental", 999999, "2026-04-05T09:00:00Z")
-def credit_only_invoice_entry(tmp_path: Path, report: Callable[..., dict[str, Any]],
-    start: Any, end: Any, key: str, *, kit_code: str | None = None) -> dict[str, Any]:
-    """One credit-only hire's entry at 10% tax: no tax, no tax credit."""
-    fresh = Store.open(tmp_path / "credit.db")
-    try:
-        depot, category = insert_depot(fresh, "NORTH"), insert_category(fresh, "POWER")
-        customer = insert_customer(fresh, "CUST-1")
-        asset = insert_asset(fresh, "GEN-1", depot, category)
-        if kit_code is not None:
-            insert_kit(fresh, kit_code, [asset])
-        hire_in_month(fresh, 1, customer, [asset], 1)
-        insert_charge(fresh, 1, "other", -5000, "2026-01-05T09:00:00Z")
-        return report(fresh, start, end, tax_percent=10)[key][0]
-    finally:
-        fresh.close()
-def assert_invoice_partial_offset_empty_credit(tmp_path: Path, world: Store,
-    report: Callable[..., dict[str, Any]], start: Any, end: Any, collection: str, *,
-    partial_total: int, partial_count: int, offset_total: int,
-    kit_code: str | None = None) -> None:
-    """Partial-window and offset invoice totals at 10% tax, an empty store,
-    and a credit-only hire owing no tax and owed no tax credit."""
-    partial = partial_trend_report(report, world, tax_percent=10)
-    assert partial["totals"]["window_total_cents"] == partial_total
-    assert partial["totals"]["window_invoice_count"] == partial_count
-    offset = offset_trend_report(report, world, tax_percent=10)
-    assert offset["totals"]["window_total_cents"] == offset_total
-    empty = empty_trend_report(tmp_path, report, start, end, tax_percent=10)
-    assert empty[collection] == [] and empty["totals"]["total_cents"] == 0
-    entry = credit_only_invoice_entry(tmp_path, report, start, end, collection,
-        kit_code=kit_code)
-    assert_fields(entry, subtotal_cents=-5000, tax_cents=0, total_cents=-5000,
-        balance_due_cents=-5000, reasons=["single_active_month", "overpaid", "credits_present"])
 def assert_broken_tz_refused(report: Callable[..., dict[str, Any]], store: Store,
     end: datetime) -> None:
     """Broken and wide tzinfo starts refuse typed ``bad_time``."""
@@ -2224,81 +2194,11 @@ def assert_broken_tz_refused(report: Callable[..., dict[str, Any]], store: Store
         with raises_code(ValidationError, "bad_time"):
             report(store, datetime(2026, 1, 1, tzinfo=bad), end)
 
-def assert_invoice_trend_validation(
-    report: Callable[..., dict[str, Any]], store: Store, start: datetime, end: datetime,
-    *, filters: dict[str, str] | None = None, blank: dict[str, str] | None = None) -> None:
-    """Trend window refusals plus the tax-percent and broken-tzinfo refusals."""
-    assert_trend_validation(report, store, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z",
-        option=("tax_percent", (-1, 101, True, 1.5, "10", 10**5000)),
-        filters=filters, blank=blank, broken_tz=True)
-
-def book_discount(store: Store, customer: int, lines: list[tuple[int, int]], month: int,
-    quoted_cents: int, *, days: int = 2, status: str = "confirmed", created_day: int = 2,
-    start_day: int = 5) -> None:
-    """One discount-trend booking created in a 2026 month at 09:00."""
-    book_reservation(store, customer, lines,
-        created=f"2026-{month:02d}-{created_day:02d}T09:00:00Z",
-        starts=f"2026-{month:02d}-{start_day:02d}T09:00:00Z",
-        ends=f"2026-{month:02d}-{start_day + days:02d}T09:00:00Z", status=status,
-        quoted_cents=quoted_cents)
-
-def book_monthly_discounts(store: Store, customer: int, lines: list[tuple[int, int]],
-    quoted: Sequence[int], *, statuses: Sequence[str] | None = None, created_day: int = 2,
-    start_day: int = 5) -> None:
-    """Monthly two-day bookings from Jan 2026 at the given quotes."""
-    for month, amount in enumerate(quoted, start=1):
-        status = "confirmed" if statuses is None else statuses[month - 1]
-        book_discount(store, customer, lines, month, amount, status=status,
-                      created_day=created_day, start_day=start_day)
 
 def assert_month_fields(months: Sequence[dict[str, Any]], **expected: Any) -> None:
     """Exact month series for the named fields, in month order."""
     for field, values in expected.items():
         assert month_field(months, field) == values, field
-def assert_trend_validation_with_tz(
-    report: Callable[..., dict[str, Any]], store: Store, end: datetime,
-    *, filters: dict[str, str] | None = None, blank: dict[str, str] | None = None) -> None:
-    """Trend window refusals plus the broken/wide tzinfo refusals."""
-    assert_trend_validation(report, store, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z",
-        filters=filters, blank=blank, broken_tz=True)
-assert_discount_trend_validation = assert_trend_validation_with_tz
-def assert_reasons(entry: dict[str, Any], *reasons: str) -> None:
-    """Each named reason present in the entry's reasons."""
-    for reason in reasons:
-        assert reason in entry["reasons"], reason
-def assert_kit_trend_rows(rows_fn: Callable[..., list[dict[str, Any]]],
-    report: dict[str, Any], field: str, total: int, first_code: str, *,
-    key: str = "kit_code", count: int = 16, collection: str | None = None) -> None:
-    """Entity-month rows summing to the total; foreign reports refused."""
-    rows = rows_fn(report)
-    assert len(rows) == count and sum(int(row[field]) for row in rows) == total
-    assert rows[0][key] == first_code and rows[0]["rank"] == 1
-    collection = collection or ("kits" if key == "kit_code" else "categories")
-    for foreign in ({collection: [{key: "X", "months": [{}]}]}, {}):
-        with raises_code(ValidationError, "bad_report"):
-            rows_fn(foreign)
-def assert_kit_trend_partial_offset(report_fn: Callable[..., dict[str, Any]],
-    store: Store, end: datetime, totals_key: str, totals_value: int) -> dict[str, Any]:
-    """Partial months flagged incomplete; offset spelling normalised."""
-    partial = report_fn(store, datetime(2026, 1, 15, tzinfo=timezone.utc),
-                        datetime(2026, 2, 15, tzinfo=timezone.utc))
-    assert month_field(partial["months"], "complete") == [False, False]
-    offset = report_fn(store, "2026-01-01T02:00:00+02:00", end)
-    assert offset["starts_at"] == "2026-01-01T00:00:00Z"
-    assert offset["totals"][totals_key] == totals_value
-    return partial
-def seed_discount_trend_bookings(store: Store, customer: int, up: int,
-    shared: list[tuple[int, int]], down: int, premium: int) -> None:
-    """Discount bookings Jan-Apr 2026: growing, shared, declining, premium."""
-    days = {"created_day": 5, "start_day": 10}
-    book_monthly_discounts(store, customer, [(up, 50000)], (90000, 80000, 70000, 60000), **days)
-    book_discount(store, customer, shared, 1, 10001, **days)
-    book_reservation(store, customer, [(up, 50000)], created="2026-05-01T00:00:00Z",
-        starts="2026-05-10T09:00:00Z", ends="2026-05-12T09:00:00Z", quoted_cents=1)
-    book_monthly_discounts(store, customer, [(down, 50000)], (60000, 70000, 80000, 90000), **days)
-    book_discount(store, customer, [(premium, 5000)], 1, 11000, **days)
-    book_discount(store, customer, [(premium, 0)], 2, 500, **days)
-    book_discount(store, customer, [], 2, 7777, **days)
 # fmt: on
 
 
@@ -2310,16 +2210,17 @@ def explicit_kit_reservation_row(
     ends: datetime,
     status: str = "confirmed",
 ) -> None:
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (reservation_id, stamp(starts), stamp(ends), status, CREATED),
-        )
-        conn.executemany(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 50000)",
-            [(reservation_id, asset_id) for asset_id in asset_ids],
+    with store.transaction():
+        reservation_row(
+            store,
+            1,
+            asset_ids,
+            created_at=CREATED,
+            starts_at=stamp(starts),
+            ends_at=stamp(ends),
+            status=status,
+            quoted_cents=0,
+            reservation_id=reservation_id,
         )
 
 
@@ -2332,22 +2233,6 @@ def february_payment_row(
     note: str = "",
 ) -> None:
     payment_row(store, customer_id, rental_id, kind, amount_cents, "2026-02-20T09:00:00Z", note)
-
-
-def cli_trend_window(db: str, capsys: Capsys, name: str, *extra: str) -> dict[str, Any]:
-    document = cli_ok(
-        db,
-        capsys,
-        "report",
-        name,
-        "--from",
-        "2026-01-01T00:00:00Z",
-        "--to",
-        "2026-05-01T00:00:00Z",
-        *extra,
-    )
-    assert isinstance(document, dict)
-    return document
 
 
 def assert_offset_report_read_only(store: Store, report: Any, as_of: Any) -> None:

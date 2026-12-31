@@ -26,6 +26,7 @@ from conftest import (
     create_reservation_cli,
     create_service_plan_cli,
     hire_cli,
+    hire_february_cli,
     pay_rental_cli,
     refund_deposit_cli,
     report_cli,
@@ -47,29 +48,15 @@ def test_waterfall_concentration_and_capital_agree(db: str, capsys: Capsys) -> N
 
     # CUST-1: charges 325.00, pays 125.00, 300.00 of deposit still
     # held. CUST-2: charges 50.00, settled in full, deposit back.
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
+    _, rental_one = hire_february_cli(db, capsys, "GEN-1", "500.00")
     return_rental_cli(
         db, capsys, str(rental_one), at="2026-02-05T10:00:00Z", damage="20.00", cleaning="5.00"
     )
     pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "125.00", "card")
     refund_deposit_cli(db, capsys, str(rental_one), "200.00")
 
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-02-02T09:00:00Z",
-        "2026-02-03T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
+    _, rental_two = hire_february_cli(
+        db, capsys, "DRILL-1", "200.00", customer_code="CUST-2", ends_at="2026-02-03T09:00:00Z"
     )
     return_rental_cli(db, capsys, str(rental_two), at="2026-02-03T09:00:00Z")
     ok(
@@ -80,6 +67,8 @@ def test_waterfall_concentration_and_capital_agree(db: str, capsys: Capsys) -> N
         str(rental_two),
         "--kind",
         "other",
+        "--taxed",
+        "no",
         "--amount",
         "10.00",
         "--note",

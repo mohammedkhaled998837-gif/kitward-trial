@@ -11,8 +11,7 @@ from typing import Any
 
 from kitward.asset_report_support import CHARGE_SHARE_SQL, LINE_POSITIONS_CTE
 from kitward.asset_report_support import scoped_assets as _scoped_assets
-from kitward.errors import NotFoundError
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.validation import require_code
 
 
@@ -24,16 +23,10 @@ def _assets(
     category = (
         require_code(category_code, field="category_code") if category_code is not None else None
     )
-    if (
-        asset is not None
-        and store.fetch_one("SELECT id FROM assets WHERE code = ?", (asset,)) is None
-    ):
-        raise NotFoundError(f"no asset with code {asset!r}", code="asset_not_found")
-    if (
-        category is not None
-        and store.fetch_one("SELECT id FROM categories WHERE code = ?", (category,)) is None
-    ):
-        raise NotFoundError(f"no category with code {category!r}", code="category_not_found")
+    if asset is not None:
+        coded_id(store, "assets", asset)
+    if category is not None:
+        coded_id(store, "categories", category)
     return _scoped_assets(
         store,
         "a.id AS id, a.code AS code, a.name AS name, "

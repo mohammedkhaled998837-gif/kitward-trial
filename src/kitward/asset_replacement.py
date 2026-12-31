@@ -46,6 +46,8 @@ from typing import Any
 
 from kitward.asset_replacement_scoring import asset_entry as _asset_entry
 from kitward.asset_report_support import MAX_LIFE_YEARS as MAX_LIFE_YEARS
+from kitward.asset_report_support import band_counts as _band_counts
+from kitward.asset_report_support import grouped_by_key
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
 from kitward.asset_report_support import scoped_assets as _scoped_assets
@@ -105,9 +107,7 @@ def replacement_report(
     candidates = [entry for entry in entries if entry["candidate"]]
 
     def rollup(key: str) -> list[dict[str, Any]]:
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for entry in entries:
-            groups.setdefault(str(entry[key]), []).append(entry)
+        groups = grouped_by_key(entries, key)
         return [
             {
                 key: name,
@@ -128,10 +128,7 @@ def replacement_report(
         "candidates": [entry["asset_code"] for entry in candidates],
         "candidate_count": len(candidates),
         "candidate_budget_cents": sum(int(entry["replacement_cents"]) for entry in candidates),
-        "by_band": {
-            band: sum(1 for entry in entries if entry["band"] == band)
-            for band in ("replace_now", "plan", "monitor")
-        },
+        "by_band": _band_counts(entries, ("replace_now", "plan", "monitor")),
         "by_depot": rollup("depot_code"),
         "by_category": rollup("category_code"),
         "excluded_not_in_service": excluded,

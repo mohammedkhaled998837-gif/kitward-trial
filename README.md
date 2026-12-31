@@ -119,11 +119,16 @@ the counter (kind, amount, method label, note) and keeps the ledger straight.
   payments, refunds and writeoffs per customer or per rental, deposit
   refunds capped at what was actually held, writeoffs capped at what is
   owed, ordinary refunds capped at cash actually received, and a
-  credit-limit check at checkout. Invoices are derived documents (JSON,
-  text or CSV) whose tax and deposit-custody sections never disturb the
-  ledger. Discount codes (percent or fixed, minimum spend, validity
-  window, global use cap) and customer rate cards price from a JSON file
-  you keep; instalment payment plans spread a balance over a schedule
+  credit-limit check at checkout. Cancelling a charge with a negative
+  adjustment and writing it again dated the original day is refused --
+  that month would count both entries -- and the refusal names the
+  replacement command dated the cancellation day, new kind included,
+  so the difference shows only from then. Invoices are derived
+  documents (JSON, text or CSV) whose tax and deposit-custody sections
+  never disturb the ledger. Discount codes (percent or fixed, minimum
+  spend, validity window, global use cap) and customer rate cards
+  price from a JSON file you keep; instalment payment plans spread a
+  balance over a schedule
   you keep, with arrears reported against it.
 - **Counter consumables** — stocked blades, discs, gloves and fuel
   (`consumable add/list/show/restock/sell/sales`) sold for cash at the
@@ -194,8 +199,16 @@ the counter (kind, amount, method label, note) and keeps the ledger straight.
   ROI, an availability calendar with depot occupancy, a modelled tax
   summary with monthly breakdown that reconciles with revenue, and a
   per-category demand forecast with shortage risk against the rentable
-  fleet. `health`, `metrics` (including a Prometheus text exposition)
-  and a read-only `doctor` sweep cover the operational snapshot.
+  fleet. The monthly and weekly trend reports are one command,
+  `report trend --metric M --scope S` (`--rows` for the flat rows),
+  over four metrics -- revenue, profit, utilization and damage --
+  by asset, category, customer, depot or kit where that combination
+  exists; for example `report trend --metric revenue --scope asset
+  --from 2026-01-01T00:00:00Z --to 2026-05-01T00:00:00Z`. A
+  combination that never existed is refused by name, and a removed
+  metric is refused with the ordinary report for its topic. `health`,
+  `metrics` (including a Prometheus text exposition) and a read-only
+  `doctor` sweep cover the operational snapshot.
 - **Labels and paperwork** — printable asset labels and label sheets, kit
   packing lists and rental handover sheets, all plain text at a fixed
   width.
@@ -512,8 +525,9 @@ What to expect, step by step:
 ## The same day on screen
 
 If you would rather not type commands, run `kitward --db kitward.db web`
-and open `http://127.0.0.1:8767` in your browser. The screen is one
-page, worked top to bottom, and it serves only this computer: it is the
+and open `http://127.0.0.1:8767` in your browser. The rental day is
+one page, worked top to bottom, with a read-only trend page beside it
+(step 8), and it serves only this computer: it is the
 same database file and the same rules as the commands above, with a
 form for each step instead of a command. Leave the command running
 while you work; stop it with Ctrl-C when the day is done.
@@ -587,6 +601,14 @@ while you work; stop it with Ctrl-C when the day is done.
    path and back up. To restore, name the backup file and the file to
    restore to; restoring over an existing file needs the overwrite
    box ticked, so a restore never silently replaces a database.
+8. **Read a trend.** Follow **Trend reports** to `/trend` and choose a
+   metric and a scope from the two dropdowns, a report or rows view,
+   and the shop-time days to cover (the to day is included). The four
+   trend metrics are there -- revenue, profit, utilization and
+   damage, including weekly utilization by category and by kit; the
+   table is the chosen report's own, from the same registry as
+   `report trend --metric M --scope S` (`--rows` for the flat rows),
+   and a metric/scope pair with no report is refused by name.
 
 ## Concepts
 
@@ -723,6 +745,16 @@ day-to-day operation in more detail.
 
 ## Architecture
 
+Trend reports share one package, `trend`: `trend.sources` holds
+one reader per source the metrics read (charges, payments,
+maintenance), `trend.scopes` one attribution function per scope
+(asset, customer), `trend.report` the month/trend/ranking
+calculation once, `trend.revenue_customer` the customer core of
+the revenue metric, and `trend.metrics` one file per metric
+(`trend.metrics.revenue`, `trend.metrics.profit`,
+`trend.metrics.utilization`, `trend.metrics.damage`) with only
+that metric's fields and meanings.
+
 Kitward is layered so each rule has exactly one home. The CLI
 (`cli`, `cli_parser`, `cli_commands`, `render`, `csv_rows`) only parses arguments,
 calls one domain function and formats the result; it contains no
@@ -799,9 +831,7 @@ and `budget` (depot control), `budget_spend`, `labels` (paperwork),
 (opening
 hours), `asset_lifecycle` (timeline), `asset_reservations_calendar`
 (month grid), `asset_replacement` (planning), `asset_replacement_scoring`,
-`asset_utilization_trend` (weekly
-use), `asset_utilization_trend_support`,
-`asset_utilization_trend_cohort`, `asset_condition` (scoring),
+`asset_condition` (scoring),
 `asset_condition_scoring`, `asset_condition_cohort`,
 `booking_lead_time`, `booking_lead_time_support`,
 `booking_lead_time_cohort`, `kit_pricing`,
@@ -855,7 +885,6 @@ use), `asset_utilization_trend_support`,
 `service_compliance_rollup`,
 `payment_behaviour_data`, `payment_behaviour_support`,
 `operator_commands`, `operator_report_commands`,
-`operator_report_trend_commands`,
 `price_optimization`, `price_optimization_entries`,
 `customer_retention`, `customer_retention_curves`,
 `fleet_mix`, `fleet_mix_support`, `working_capital`,
@@ -878,9 +907,6 @@ use), `asset_utilization_trend_support`,
 `revenue_quality_support`, `depot_throughput`,
 `depot_throughput_counts`, `depot_throughput_row`,
 `demand_forecast`, `demand_forecast_model`, `demand_forecast_entry`,
-`customer_profitability_trend`, `customer_profitability_trend_reading`,
-`customer_profitability_trend_cohort`,
-`customer_profitability_trend_entry`,
 `asset_utilization_gap`, `asset_utilization_gap_support`,
 `asset_utilization_gap_loading`,
 `cash_conversion`, `cash_conversion_data`, `depot_load_balance`,
@@ -917,15 +943,9 @@ use), `asset_utilization_trend_support`,
 `customer_service_quality`, `customer_service_quality_cohort`,
 `customer_service_quality_scoring`,
 `fleet_renewal`, `fleet_renewal_support`,
-`working_capital_trend`, `working_capital_trend_support`,
-`working_capital_trend_cohort`,
 `depot_capacity_utilization`,
 `depot_capacity_utilization_pools`, `depot_capacity_limits`,
 `cli_parser_reports2`, `cli_parser_reports2_tail`,
-`cli_parser_reports3`, `cli_parser_reports3_tail`,
-`cli_parser_reports4`,
-`asset_profitability_trend`, `asset_profitability_trend_cohort`,
-`asset_profitability_trend_support`,
 `customer_growth`, `depot_profitability`, `depot_profitability_data`, `kit_profitability`,
 `kit_profitability_entries`, `kit_profitability_cohort`,
 `category_profitability`, `category_profitability_cohort`,
@@ -935,161 +955,18 @@ use), `asset_utilization_trend_support`,
 `asset_lifecycle_events`, `customer_wallet`, `customer_wallet_cohort`,
 `depot_staffing`, `depot_staffing_demand`, `depot_staffing_entry`,
 `maintenance_budget`, `maintenance_budget_lines`,
-`maintenance_budget_cohort`, `asset_utilization_trend2`,
-`asset_utilization_trend2_reading`, `asset_utilization_trend2_cohort`,
-`asset_utilization_trend2_entry`,
-`customer_lifetime_trend`, `customer_lifetime_trend_cohort`,
-`customer_lifetime_trend_support`,
-`depot_revenue_trend`,
-`depot_revenue_trend_cohort`, `depot_revenue_trend_support`,
-`depot_revenue_trend_reading`, `depot_trend_report`,
-`kit_utilization_trend`, `kit_utilization_trend_entry`,
-`kit_utilization_trend_support`,
-`category_demand_trend`,
-`category_demand_trend_reading`, `category_demand_trend_cohort`,
-`cli_dispatch_report_analytics3`, `asset_revenue_trend`,
-`asset_revenue_trend_cohort`, `trend_support`,
-`trend_engine` (one engine for the trend reports: each report is a
-small definition naming its metric, scope and attribution rule),
+`trend_registry` (the one table behind `report trend --metric
+--scope [--rows]`: the four trend metrics mapped to their report
+and rows readers, absent combinations and removed metrics refused
+by name, the removed ones with the ordinary report for the topic),
 `category_trend_support` (shared scaffolding for the per-category
 monthly trend reports), `scoped_trend_support` (the same for the
-customer, depot and kit trend reports),
-`asset_revenue_trend_reading`,
-`customer_revenue_trend`,
-`depot_utilization_trend`,
-`depot_utilization_trend_cohort`,
-`kit_revenue_trend`, `kit_revenue_trend_reading`,
-`kit_revenue_trend_cohort`, `category_revenue_trend`,
-`category_revenue_trend_cohort`, `category_revenue_trend_support`,
-`category_revenue_trend_reading`,
-`asset_profit_trend`, `asset_profit_trend_cohort`,
-`asset_profit_trend_reading`,
-`customer_profit_trend`,
-`customer_profit_trend_cohort`, `customer_profit_trend_support`,
-`depot_profit_trend`, `depot_profit_trend_cohort`,
-`depot_profit_trend_support`, `depot_profit_trend_reading`,
-`kit_profit_trend`,
-`kit_profit_trend_reading`, `kit_profit_trend_entry`,
-`category_profit_trend`, `category_profit_trend_reading`,
-`asset_demand_trend`, `asset_demand_trend_cohort`,
-`customer_demand_trend`, `customer_demand_trend_cohort`,
-`customer_demand_trend_entry`,
-`depot_demand_trend`, `depot_demand_trend_reading`,
-`depot_demand_trend_cohort`,
-`kit_demand_trend`, `kit_demand_trend_reading`,
-`kit_demand_trend_cohort`,
-`category_utilization_trend`,
-`category_utilization_trend_reading`,
-`category_utilization_trend_cohort`,
-`cli_dispatch_report_analytics4`,
-`cli_dispatch_report_analytics5`,
-`cli_dispatch_report_analytics5_tail`,
-`cli_dispatch_report_analytics6`, `cli_dispatch_report_analytics7`,
-`asset_booking_trend`,
-`asset_booking_trend_cohort`, `asset_booking_trend_reading`,
-`customer_booking_trend`, `customer_booking_trend_cohort`,
-`customer_booking_trend_reading`,
-`depot_booking_trend`,
-`depot_booking_trend_reading`, `depot_booking_trend_cohort`,
-`depot_booking_trend_entry`,
-`kit_booking_trend`, `kit_booking_trend_reading`,
-`kit_booking_trend_cohort`,
-`category_booking_trend`, `category_booking_trend_cohort`,
-`category_booking_trend_reading`, `category_booking_trend_entry`,
-`asset_cancellation_trend`, `asset_cancellation_trend_cohort`,
-`asset_cancellation_trend_reading`,
-`customer_cancellation_trend`,
-`customer_cancellation_trend_reading`,
-`customer_cancellation_trend_entry`,
-`depot_cancellation_trend`, `depot_cancellation_trend_cohort`,
-`depot_cancellation_trend_entry`,
-`kit_cancellation_trend`,
-`kit_cancellation_trend_cohort`, `kit_cancellation_trend_entry`,
-`category_cancellation_trend`,
-`category_cancellation_trend_cohort`,
-`asset_late_trend`,
-`asset_late_trend_cohort`, `asset_late_trend_reading`,
-`customer_late_trend`, `customer_late_trend_reading`,
-`customer_late_trend_entry`, `depot_late_trend`,
-`depot_late_trend_cohort`, `depot_late_trend_entry`,
-`kit_late_trend`, `kit_late_trend_cohort`,
-`kit_late_trend_entry`,
-`category_late_trend`, `category_late_trend_cohort`,
-`category_late_trend_entry`,
-`asset_damage_trend`, `asset_damage_trend_reading`,
-`asset_damage_trend_cohort`,
-`customer_damage_trend`, `customer_damage_trend_cohort`,
-`customer_damage_trend_entry`,
-`depot_damage_trend`, `depot_damage_trend_cohort`,
-`depot_damage_trend_entry`, `kit_damage_trend`,
-`kit_damage_trend_cohort`, `kit_damage_trend_entry`,
-`category_damage_trend`, `category_damage_trend_cohort`,
-`category_damage_trend_entry`,
-`asset_maintenance_trend`, `asset_maintenance_trend_cohort`,
-`asset_maintenance_trend_reading`,
-`depot_maintenance_trend`, `depot_maintenance_trend_reading`,
-`customer_maintenance_trend`, `customer_maintenance_trend_cohort`,
-`customer_maintenance_trend_entry`,
-`kit_maintenance_trend`, `kit_maintenance_trend_cohort`,
-`category_maintenance_trend`, `category_maintenance_trend_cohort`,
-`asset_payment_trend`,
-`asset_payment_trend_cohort`, `asset_payment_trend_reading`,
-`customer_payment_trend`, `customer_payment_trend_cohort`,
-`depot_payment_trend`,
-`depot_payment_trend_cohort`, `category_payment_trend`,
-`category_payment_trend_cohort`,
-`kit_payment_trend`, `kit_payment_trend_cohort`, `asset_charge_trend`,
-`asset_charge_trend_cohort`, `asset_charge_trend_reading`,
-`customer_charge_trend`,
-`customer_charge_trend_cohort`, `customer_charge_trend_reading`,
-`kit_charge_trend`,
-`kit_charge_trend_cohort`,
-`depot_charge_trend`, `depot_charge_trend_cohort`,
-`category_charge_trend`,
-`category_charge_trend_cohort`, `depot_deposit_trend`,
-`depot_deposit_trend_cohort`, `depot_deposit_trend_reading`,
-`customer_deposit_trend`,
-`customer_deposit_trend_cohort`, `customer_deposit_trend_reading`,
-`asset_deposit_trend`,
-`asset_deposit_trend_cohort`, `asset_deposit_trend_reading`,
-`category_deposit_trend`,
-`category_deposit_trend_cohort`,
-`customer_balance_trend`, `customer_balance_trend_cohort`,
-`kit_deposit_trend`,
-`kit_deposit_trend_cohort`, `asset_balance_trend`, `asset_balance_trend_cohort`,
-`asset_balance_trend_reading`,
-`depot_balance_trend`, `depot_balance_trend_cohort`, `kit_balance_trend`,
-`kit_balance_trend_cohort`, `kit_trend_report`,
-`category_balance_trend`, `category_balance_trend_cohort`,
-`asset_invoice_trend`,
-`asset_invoice_trend_cohort`, `asset_invoice_trend_reading`,
-`customer_invoice_trend`,
-`customer_invoice_trend_cohort`,
-`category_invoice_trend`, `category_invoice_trend_cohort`,
-`depot_invoice_trend`, `depot_invoice_trend_cohort`,
-`kit_invoice_trend`, `kit_invoice_trend_cohort`,
-`customer_tax_trend`,
-`customer_tax_trend_cohort`, `customer_tax_trend_reading`,
-`asset_tax_trend`, `asset_tax_trend_cohort`,
-`asset_tax_trend_reading`,
-`category_tax_trend`, `category_tax_trend_cohort`, `depot_tax_trend`,
-`depot_tax_trend_cohort`,
-`kit_tax_trend`, `kit_tax_trend_cohort`, `customer_discount_trend`,
-`customer_discount_trend_cohort`, `customer_discount_trend_reading`,
-`depot_discount_trend`,
-`depot_discount_trend_cohort`, `depot_discount_trend_reading`,
-`asset_discount_trend`,
-`asset_discount_trend_cohort`, `asset_discount_trend_reading`,
-`category_discount_trend`, `category_discount_trend_cohort`,
-`kit_discount_trend`,
-`kit_discount_trend_cohort`, `asset_warranty_trend`,
-`asset_warranty_trend_cohort`, `depot_warranty_trend`,
-`kit_warranty_trend`, `kit_warranty_trend_cohort`,
-`category_warranty_trend`, `asset_insurance_trend`,
-`asset_insurance_trend_cohort`, `asset_insurance_trend_reading`,
-`depot_insurance_trend`,
-`depot_insurance_trend_cohort`,
-`kit_insurance_trend`, `kit_insurance_trend_cohort`,
+customer, depot and kit trend reports), `trend_support` (the
+shared trend window, month and direction machinery),
+`depot_trend_report` (the depot trend report shapes),
+`cli_dispatch_report_analytics3` (the third analytics dispatch
+half) and `maintenance_budget_cohort` (the maintenance budget
+cohort reading),
 `quote_followup`, `quote_followup_checks`
 with
 `quote_matching` (quote conversion), `operators` (strict-mode roles),
@@ -1105,7 +982,12 @@ per-asset reports genuinely share), `asset_transfers_report`,
 127.0.0.1-only server dispatching every form to the same domain
 services as the CLI, owning the explicit shop setup) with
 `webui_pages` rendering the one-page rental day and writing nothing
-itself. `doctor`, `observability`,
+itself, and `webui_trend` rendering the read-only `/trend` page beside
+it: one page with metric and scope dropdowns (and a report/rows view
+choice) over the combinations in `trend_registry`, the same table
+behind `report trend`, a metric/scope pair with no report refused by
+name.
+`doctor`, `observability`,
 `observability_render`, `observability_errors`, `secrets` and
 `health_metrics` with `health_metrics_checks` cover health,
 metrics, structured logging and error tracking; `transfer_io`,
@@ -1198,32 +1080,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `asset_age_profile_support`
 - `asset_ageing`
 - `asset_ageing_entries`
-- `asset_balance_trend`
-- `asset_balance_trend_cohort`
-- `asset_balance_trend_reading`
-- `asset_booking_trend`
-- `asset_booking_trend_cohort`
-- `asset_booking_trend_reading`
-- `asset_cancellation_trend`
-- `asset_cancellation_trend_cohort`
-- `asset_cancellation_trend_reading`
-- `asset_charge_trend`
-- `asset_charge_trend_cohort`
-- `asset_charge_trend_reading`
-- `asset_condition`
-- `asset_condition_cohort`
-- `asset_condition_scoring`
-- `asset_damage_trend`
-- `asset_damage_trend_cohort`
-- `asset_damage_trend_reading`
-- `asset_demand_trend`
-- `asset_demand_trend_cohort`
-- `asset_deposit_trend`
-- `asset_deposit_trend_cohort`
-- `asset_deposit_trend_reading`
-- `asset_discount_trend`
-- `asset_discount_trend_cohort`
-- `asset_discount_trend_reading`
 - `asset_disposal`
 - `asset_disposal_report`
 - `asset_documents`
@@ -1235,15 +1091,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `asset_health_index_cohort`
 - `asset_health_index_components`
 - `asset_insurance_claims`
-- `asset_insurance_trend`
-- `asset_insurance_trend_cohort`
-- `asset_insurance_trend_reading`
-- `asset_invoice_trend`
-- `asset_invoice_trend_cohort`
-- `asset_invoice_trend_reading`
-- `asset_late_trend`
-- `asset_late_trend_cohort`
-- `asset_late_trend_reading`
 - `asset_lifecycle`
 - `asset_lifecycle_cost`
 - `asset_lifecycle_cost_cohort`
@@ -1253,20 +1100,8 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `asset_location_history`
 - `asset_location_timeline`
 - `asset_location_timeline_checks`
-- `asset_maintenance_trend`
-- `asset_maintenance_trend_cohort`
-- `asset_maintenance_trend_reading`
-- `asset_payment_trend`
-- `asset_payment_trend_cohort`
-- `asset_payment_trend_reading`
 - `asset_photos`
 - `asset_photos_markers`
-- `asset_profit_trend`
-- `asset_profit_trend_cohort`
-- `asset_profit_trend_reading`
-- `asset_profitability_trend`
-- `asset_profitability_trend_cohort`
-- `asset_profitability_trend_support`
 - `asset_reliability`
 - `asset_reliability_cohort`
 - `asset_reliability_scoring`
@@ -1274,14 +1109,8 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `asset_replacement_scoring`
 - `asset_reports`
 - `asset_reservations_calendar`
-- `asset_revenue_trend`
-- `asset_revenue_trend_cohort`
-- `asset_revenue_trend_reading`
 - `asset_roi_ranking`
 - `asset_roi_ranking_scoring`
-- `asset_tax_trend`
-- `asset_tax_trend_cohort`
-- `asset_tax_trend_reading`
 - `asset_transfers_report`
 - `asset_transfers_report_sections`
 - `asset_turnover`
@@ -1290,16 +1119,7 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `asset_utilization_gap`
 - `asset_utilization_gap_loading`
 - `asset_utilization_gap_support`
-- `asset_utilization_trend`
-- `asset_utilization_trend2`
-- `asset_utilization_trend2_cohort`
-- `asset_utilization_trend2_entry`
-- `asset_utilization_trend2_reading`
-- `asset_utilization_trend_cohort`
-- `asset_utilization_trend_support`
 - `asset_valuation_history`
-- `asset_warranty_trend`
-- `asset_warranty_trend_cohort`
 
 </details>
 
@@ -1371,50 +1191,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 <details>
 <summary><code>category</code> — 44 modules</summary>
 
-- `category_balance_trend`
-- `category_balance_trend_cohort`
-- `category_booking_trend`
-- `category_booking_trend_cohort`
-- `category_booking_trend_entry`
-- `category_booking_trend_reading`
-- `category_cancellation_trend`
-- `category_cancellation_trend_cohort`
-- `category_charge_trend`
-- `category_charge_trend_cohort`
-- `category_damage_trend`
-- `category_damage_trend_cohort`
-- `category_damage_trend_entry`
-- `category_demand_trend`
-- `category_demand_trend_cohort`
-- `category_demand_trend_reading`
-- `category_deposit_trend`
-- `category_deposit_trend_cohort`
-- `category_discount_trend`
-- `category_discount_trend_cohort`
-- `category_invoice_trend`
-- `category_invoice_trend_cohort`
-- `category_late_trend`
-- `category_late_trend_cohort`
-- `category_late_trend_entry`
-- `category_maintenance_trend`
-- `category_maintenance_trend_cohort`
-- `category_payment_trend`
-- `category_payment_trend_cohort`
-- `category_profit_trend`
-- `category_profit_trend_reading`
-- `category_profitability`
-- `category_profitability_cohort`
-- `category_profitability_entry`
-- `category_revenue_trend`
-- `category_revenue_trend_cohort`
-- `category_revenue_trend_reading`
-- `category_revenue_trend_support`
-- `category_tax_trend`
-- `category_tax_trend_cohort`
-- `category_utilization_trend`
-- `category_utilization_trend_cohort`
-- `category_utilization_trend_reading`
-- `category_warranty_trend`
 
 </details>
 
@@ -1428,7 +1204,7 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 </details>
 
 <details>
-<summary><code>cli</code> — 33 modules</summary>
+<summary><code>cli</code> — 25 modules</summary>
 
 - `cli`
 - `cli_commands`
@@ -1442,11 +1218,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `cli_dispatch_report_analytics`
 - `cli_dispatch_report_analytics2`
 - `cli_dispatch_report_analytics3`
-- `cli_dispatch_report_analytics4`
-- `cli_dispatch_report_analytics5`
-- `cli_dispatch_report_analytics5_tail`
-- `cli_dispatch_report_analytics6`
-- `cli_dispatch_report_analytics7`
 - `cli_dispatch_report_core`
 - `cli_dispatch_service_plans`
 - `cli_dispatch_waitlist`
@@ -1459,9 +1230,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `cli_parser_reports`
 - `cli_parser_reports2`
 - `cli_parser_reports2_tail`
-- `cli_parser_reports3`
-- `cli_parser_reports3_tail`
-- `cli_parser_reports4`
 - `cli_parser_system`
 
 </details>
@@ -1500,17 +1268,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `customer_acquisition`
 - `customer_acquisition_cohort`
 - `customer_acquisition_support`
-- `customer_balance_trend`
-- `customer_balance_trend_cohort`
-- `customer_booking_trend`
-- `customer_booking_trend_cohort`
-- `customer_booking_trend_reading`
-- `customer_cancellation_trend`
-- `customer_cancellation_trend_entry`
-- `customer_cancellation_trend_reading`
-- `customer_charge_trend`
-- `customer_charge_trend_cohort`
-- `customer_charge_trend_reading`
 - `customer_churn`
 - `customer_churn_entry`
 - `customer_churn_risk`
@@ -1521,52 +1278,19 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `customer_concentration_scoring`
 - `customer_concentration_support`
 - `customer_credit_score`
-- `customer_damage_trend`
-- `customer_damage_trend_cohort`
-- `customer_damage_trend_entry`
-- `customer_demand_trend`
-- `customer_demand_trend_cohort`
-- `customer_demand_trend_entry`
-- `customer_deposit_trend`
-- `customer_deposit_trend_cohort`
-- `customer_deposit_trend_reading`
-- `customer_discount_trend`
-- `customer_discount_trend_cohort`
-- `customer_discount_trend_reading`
 - `customer_groups`
 - `customer_groups_membership`
 - `customer_growth`
-- `customer_invoice_trend`
-- `customer_invoice_trend_cohort`
-- `customer_late_trend`
-- `customer_late_trend_entry`
-- `customer_late_trend_reading`
 - `customer_lifetime`
 - `customer_lifetime_data`
 - `customer_lifetime_entry`
-- `customer_lifetime_trend`
-- `customer_lifetime_trend_cohort`
-- `customer_lifetime_trend_support`
-- `customer_maintenance_trend`
-- `customer_maintenance_trend_cohort`
-- `customer_maintenance_trend_entry`
 - `customer_payment_risk`
 - `customer_payment_risk_ledger`
 - `customer_payment_risk_scoring`
-- `customer_payment_trend`
-- `customer_payment_trend_cohort`
-- `customer_profit_trend`
-- `customer_profit_trend_cohort`
-- `customer_profit_trend_support`
 - `customer_profitability`
 - `customer_profitability_cohort`
-- `customer_profitability_trend`
-- `customer_profitability_trend_cohort`
-- `customer_profitability_trend_entry`
-- `customer_profitability_trend_reading`
 - `customer_retention`
 - `customer_retention_curves`
-- `customer_revenue_trend`
 - `customer_segments`
 - `customer_segments_support`
 - `customer_service_quality`
@@ -1574,9 +1298,6 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `customer_service_quality_scoring`
 - `customer_surveys`
 - `customer_surveys_records`
-- `customer_tax_trend`
-- `customer_tax_trend_cohort`
-- `customer_tax_trend_reading`
 - `customer_tiers`
 - `customer_tiers_definitions`
 - `customer_value_matrix`
@@ -1639,36 +1360,13 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 <details>
 <summary><code>depot</code> — 81 modules</summary>
 
-- `depot_balance_trend`
-- `depot_balance_trend_cohort`
 - `depot_benchmark`
 - `depot_benchmark_entry`
 - `depot_benchmark_scoring`
-- `depot_booking_trend`
-- `depot_booking_trend_cohort`
-- `depot_booking_trend_entry`
-- `depot_booking_trend_reading`
-- `depot_cancellation_trend`
-- `depot_cancellation_trend_cohort`
-- `depot_cancellation_trend_entry`
 - `depot_capacity`
 - `depot_capacity_limits`
 - `depot_capacity_utilization`
 - `depot_capacity_utilization_pools`
-- `depot_charge_trend`
-- `depot_charge_trend_cohort`
-- `depot_damage_trend`
-- `depot_damage_trend_cohort`
-- `depot_damage_trend_entry`
-- `depot_demand_trend`
-- `depot_demand_trend_cohort`
-- `depot_demand_trend_reading`
-- `depot_deposit_trend`
-- `depot_deposit_trend_cohort`
-- `depot_deposit_trend_reading`
-- `depot_discount_trend`
-- `depot_discount_trend_cohort`
-- `depot_discount_trend_reading`
 - `depot_efficiency`
 - `depot_efficiency_data`
 - `depot_efficiency_support`
@@ -1678,47 +1376,23 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `depot_hours`
 - `depot_hours_schedule`
 - `depot_hours_status`
-- `depot_insurance_trend`
-- `depot_insurance_trend_cohort`
 - `depot_inventory`
 - `depot_inventory_positions`
 - `depot_inventory_support`
-- `depot_invoice_trend`
-- `depot_invoice_trend_cohort`
-- `depot_late_trend`
-- `depot_late_trend_cohort`
-- `depot_late_trend_entry`
 - `depot_load_balance`
 - `depot_load_balance_cohort`
 - `depot_load_balance_scoring`
-- `depot_maintenance_trend`
-- `depot_maintenance_trend_reading`
-- `depot_payment_trend`
-- `depot_payment_trend_cohort`
 - `depot_performance`
-- `depot_profit_trend`
-- `depot_profit_trend_cohort`
-- `depot_profit_trend_reading`
-- `depot_profit_trend_support`
 - `depot_profitability`
 - `depot_profitability_data`
-- `depot_revenue_trend`
-- `depot_revenue_trend_cohort`
-- `depot_revenue_trend_reading`
-- `depot_revenue_trend_support`
 - `depot_staffing`
 - `depot_staffing_demand`
 - `depot_staffing_entry`
-- `depot_tax_trend`
-- `depot_tax_trend_cohort`
 - `depot_throughput`
 - `depot_throughput_counts`
 - `depot_throughput_row`
 - `depot_transfer_suggestions`
 - `depot_transfer_suggestions_allocation`
-- `depot_utilization_trend`
-- `depot_utilization_trend_cohort`
-- `depot_warranty_trend`
 
 </details>
 
@@ -1834,60 +1508,15 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 <summary><code>kit</code> — 55 modules</summary>
 
 - `kit_availability`
-- `kit_balance_trend`
-- `kit_balance_trend_cohort`
-- `kit_booking_trend`
-- `kit_booking_trend_cohort`
-- `kit_booking_trend_reading`
-- `kit_cancellation_trend`
-- `kit_cancellation_trend_cohort`
-- `kit_cancellation_trend_entry`
-- `kit_charge_trend`
-- `kit_charge_trend_cohort`
-- `kit_damage_trend`
-- `kit_damage_trend_cohort`
-- `kit_damage_trend_entry`
-- `kit_demand_trend`
-- `kit_demand_trend_cohort`
-- `kit_demand_trend_reading`
-- `kit_deposit_trend`
-- `kit_deposit_trend_cohort`
-- `kit_discount_trend`
-- `kit_discount_trend_cohort`
-- `kit_insurance_trend`
-- `kit_insurance_trend_cohort`
-- `kit_invoice_trend`
-- `kit_invoice_trend_cohort`
-- `kit_late_trend`
-- `kit_late_trend_cohort`
-- `kit_late_trend_entry`
-- `kit_maintenance_trend`
-- `kit_maintenance_trend_cohort`
-- `kit_payment_trend`
-- `kit_payment_trend_cohort`
 - `kit_pricing`
 - `kit_pricing_blockers`
 - `kit_pricing_support`
-- `kit_profit_trend`
-- `kit_profit_trend_entry`
-- `kit_profit_trend_reading`
 - `kit_profitability`
 - `kit_profitability_cohort`
 - `kit_profitability_entries`
-- `kit_revenue_trend`
-- `kit_revenue_trend_cohort`
-- `kit_revenue_trend_reading`
-- `kit_tax_trend`
-- `kit_tax_trend_cohort`
-- `kit_trend_report`
 - `kit_utilization`
 - `kit_utilization_entry`
 - `kit_utilization_support`
-- `kit_utilization_trend`
-- `kit_utilization_trend_entry`
-- `kit_utilization_trend_support`
-- `kit_warranty_trend`
-- `kit_warranty_trend_cohort`
 
 </details>
 
@@ -2001,13 +1630,12 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 </details>
 
 <details>
-<summary><code>operator</code> — 5 modules</summary>
+<summary><code>operator</code> — 4 modules</summary>
 
 - `operator_activity`
 - `operator_activity_breakdown`
 - `operator_commands`
 - `operator_report_commands`
-- `operator_report_trend_commands`
 
 </details>
 
@@ -2228,8 +1856,9 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 </details>
 
 <details>
-<summary><code>trend</code> — 1 modules</summary>
+<summary><code>trend</code> — 2 modules</summary>
 
+- `trend_registry`
 - `trend_support`
 
 </details>
@@ -2264,8 +1893,5 @@ Measured on 2026-12-29 by static import reachability: of the 654 modules in `src
 - `working_capital`
 - `working_capital_position`
 - `working_capital_support`
-- `working_capital_trend`
-- `working_capital_trend_cohort`
-- `working_capital_trend_support`
 
 </details>

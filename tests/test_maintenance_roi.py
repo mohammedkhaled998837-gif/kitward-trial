@@ -7,20 +7,20 @@ from functools import partial
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import OffsetlessTz as _Offsetless
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_returned_rental,
     order_row,
     raises_code,
+    report_by_code,
     service_plan_row,
     unchanged,
 )
@@ -48,8 +48,7 @@ _plan = partial(
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     customer = insert_customer(store, "ACME")
     gen = insert_asset(store, "GEN-1", north, power, daily_rate_cents=10_000)
     saw = insert_asset(store, "SAW-1", south, tool, daily_rate_cents=5_000)
@@ -75,55 +74,25 @@ def _seed(store: Store) -> None:
     )
     # Started before the window: downtime inside, cost recognised earlier.
     _order(store, idle, "overhaul", "2026-01-31T00:00:00Z", "2026-02-02T00:00:00Z", "done", 7_777)
-    insert_returned_rental(
+    # Rental 4 is shared: 10,001 splits 5,001 to DRILL-1 (first by
+    # code), 5,000 to GEN-1.
+    seed_returned_rentals(
         store,
-        1,
-        customer,
-        [gen],
-        checked_out_at="2026-02-03T00:00:00Z",
-        due_at="2026-02-13T00:00:00Z",
-        deposit_held_cents=50_000,
+        [
+            (1, customer, [gen], "2026-02-03T00:00:00Z", "2026-02-13T00:00:00Z", 50_000),
+            (2, customer, [saw], "2026-02-07T00:00:00Z", "2026-02-09T00:00:00Z", 10_000),
+            (3, customer, [drill], "2026-02-05T00:00:00Z", "2026-02-08T00:00:00Z", 20_000),
+            (4, customer, [gen, drill], "2026-02-20T00:00:00Z", "2026-02-22T00:00:00Z", 70_000),
+        ],
     )
     insert_charge(store, 1, "rental", 200_000, "2026-02-05T00:00:00Z")
     insert_charge(store, 1, "late", 10_000, "2026-02-13T00:00:00Z")
     insert_charge(store, 1, "damage", -5_000, "2026-02-13T00:00:00Z")
     insert_charge(store, 1, "cleaning", 7_000, "2026-02-13T00:00:00Z")
     insert_charge(store, 1, "other", 3_000, "2026-02-13T00:00:00Z")
-    insert_returned_rental(
-        store,
-        2,
-        customer,
-        [saw],
-        checked_out_at="2026-02-07T00:00:00Z",
-        due_at="2026-02-09T00:00:00Z",
-        deposit_held_cents=10_000,
-    )
     insert_charge(store, 2, "rental", 40_000, "2026-02-07T00:00:00Z")
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [drill],
-        checked_out_at="2026-02-05T00:00:00Z",
-        due_at="2026-02-08T00:00:00Z",
-        deposit_held_cents=20_000,
-    )
     insert_charge(store, 3, "rental", 60_000, "2026-02-06T00:00:00Z")
-    # Shared rental: 10,001 splits 5,001 to DRILL-1 (first by code), 5,000 to GEN-1.
-    insert_returned_rental(
-        store,
-        4,
-        customer,
-        [gen, drill],
-        checked_out_at="2026-02-20T00:00:00Z",
-        due_at="2026-02-22T00:00:00Z",
-        deposit_held_cents=70_000,
-    )
     insert_charge(store, 4, "rental", 10_001, "2026-02-20T00:00:00Z")
-
-
-def _by_code(report: dict) -> dict:
-    return {entry["asset_code"]: entry for entry in report["assets"]}
 
 
 def test_exact_roi_ranking_and_bands(store: Store) -> None:
@@ -142,7 +111,7 @@ def test_exact_roi_ranking_and_bands(store: Store) -> None:
         "no_spend": 1,
         "idle": 1,
     }
-    assets = _by_code(report)
+    assets = report_by_code(report, "assets", "asset_code")
     gen = assets["GEN-1"]
     assert gen["maintenance_orders"] == 2
     assert gen["maintenance_cost_cents"] == 40_000

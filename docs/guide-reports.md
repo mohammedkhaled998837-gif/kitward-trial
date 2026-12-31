@@ -396,7 +396,7 @@ instead of inventing one.
 
 ## Utilization trend, condition and replacement
 
-- `report utilization-trend [--at TIME] [--weeks N]
+- `report trend --metric utilization-weekly --scope category [--at TIME] [--weeks N]
   [--category CODE] [--idle-threshold-percent N]` reads complete
   Monday-to-Monday weeks ending at the current week's Monday, so
   the partial current week never dilutes the trend. Booked seconds
@@ -784,7 +784,7 @@ reconciles with a report above or is named as a model beside them.
   `report asset-turnover`, `report maintenance-roi`,
   `report booking-funnel`, `report capacity-planning`,
   `report cash-conversion`, `report depot-throughput` and
-  `report customer-profitability-trend` each state their window
+  `report customer-profitability` each state their window
   and reconcile their money with the reports above; where a figure
   is estimated — lost revenue, payback, committed supply — the
   report labels it, and a `null` means no basis, never zero.
@@ -937,16 +937,12 @@ beside them, with its basis stated.
   the method under-forecasts — MAPE averages only entries with
   positive actual, and the persistence baseline beside it says
   whether the method beats repeating last week at all.
-- `report working-capital-trend [--at TIME] [--months N]` closes
-  each month with the working-capital snapshot at that month end,
-  so closing receivables, custody and net working capital equal
-  the headline report judged at the same instant, and the month's
-  flows explain the movement exactly: change is billed net less
-  settlements less deposits taken plus deposit refunds. Taking a
-  deposit lowers net working capital because the till owes it
-  back; that is custody arithmetic, not deteriorating trade.
-  Purchase obligations stay absent, as in the snapshot trend,
-  because received quantities cannot rewind.
+- `report working-capital` closes with the working-capital
+  snapshot at the judged instant: receivables, custody and net
+  working capital. Taking a deposit lowers net working capital
+  because the till owes it back; that is custody arithmetic, not
+  deteriorating trade. Purchase obligations stay absent, because
+  received quantities cannot rewind.
 
 Each has a `-rows` variant flattening the same figures for CSV or
 table output, with identical numbers.
@@ -1016,23 +1012,18 @@ custody never reads as revenue.
   months as real zeros, and direction from an exact
   least-squares slope against the figure's own scale — fewer
   than two active months is `insufficient_data`, not stable.
-  `report asset-profitability-trend` months sum to the window's
-  profit with unattributed beside; `report depot-revenue-trend`
+  `report trend --metric revenue --scope depot`
   months sum to the revenue breakdown, split core, friction and
-  other; `report customer-lifetime-trend` opening plus monthly
-  increments equals closing lifetime value, with cash and
-  custody beside billed value; `report asset-utilization-trend`
+  other; `report trend --metric utilization --scope asset`
   splits each asset-month's exposure exactly into booked,
-  maintenance, transfer and idle; `report category-demand-trend`
-  reads direction on the monthly demand rate, never raw
-  seconds, so short months are not punished; and
-  `report kit-utilization-trend` partitions each complete week
+  maintenance, transfer and idle; and
+  `report trend --metric utilization-weekly --scope kit` partitions each complete week
   into whole-kit, partial and idle seconds. Current register
   values attribute the past throughout: a moved asset's history
   follows its present home, depot and category.
-- The revenue trends (`report asset-revenue-trend`,
-  `report customer-revenue-trend`, `report category-revenue-trend`
-  and `report kit-revenue-trend`) follow billed money by its
+- The revenue trends (`report trend --metric revenue --scope asset`,
+  `report trend --metric revenue --scope customer`, `report trend --metric revenue --scope category`
+  and `report trend --metric revenue --scope kit`) follow billed money by its
   recording month, split by the house rule where lines carry it:
   gross and credits stay apart, core, friction and other mix
   reconciles to net, and line-less charges sit unattributed
@@ -1042,9 +1033,9 @@ custody never reads as revenue.
   so credits cannot masquerade as dependence. A kit collects
   its components' shares whole against partial, and overlapping
   kits can sum above the window total, stated beside it.
-- The profit trends (`report asset-profit-trend`,
-  `report customer-profit-trend`, `report depot-profit-trend`,
-  `report kit-profit-trend` and `report category-profit-trend`)
+- The profit trends (`report trend --metric profit --scope asset`,
+  `report trend --metric profit --scope customer`, `report trend --metric profit --scope depot`,
+  `report trend --metric profit --scope kit` and `report trend --metric profit --scope category`)
   follow monthly profit, and each names its own subtractions:
   asset and category profit is net less completed maintenance,
   modelled exposure depreciation and write-offs, with operating
@@ -1058,19 +1049,8 @@ custody never reads as revenue.
   excluded because orders hang off assets, not hires. Compare
   the views only after aligning those definitions — the same
   month legitimately carries different profits in each.
-- The demand trends (`report asset-demand-trend`,
-  `report customer-demand-trend`, `report depot-demand-trend`
-  and `report kit-demand-trend`, with category demand above)
-  follow gross booked line seconds clipped to each month,
-  overlaps counting twice, so an overbooked month reads above
-  full rather than being capped. Direction reads the monthly
-  demand rate, never raw seconds. Every view of the same
-  window totals the same demand seconds; they differ only in
-  whose name the seconds sit under, and a multi-asset hire
-  counts once per asset, customer, depot, kit component and
-  category it touches, once in the fleet month.
-- `report depot-utilization-trend` and
-  `report category-utilization-trend` are the monthly booked
+- `report trend --metric utilization --scope depot` and
+  `report trend --metric utilization --scope category` are the monthly booked
   utilisation counterparts of the asset trend: each month's
   exposure splits exactly into booked, maintenance, transfer
   and idle, attribution in that order, so utilisation never
@@ -1078,47 +1058,6 @@ custody never reads as revenue.
   registered after the window is excluded and counted, an
   empty depot or category is `unrated` rather than zero, and
   a quiet month for a registered fleet is a real zero.
-- The booking trends (`report asset-booking-trend`,
-  `report customer-booking-trend`, `report depot-booking-trend`,
-  `report kit-booking-trend` and
-  `report category-booking-trend`) read the order book by
-  creation month, whatever month the hire falls in and whatever
-  became of it: a December booking for February is December
-  activity, so a drying-up order book shows before utilisation
-  moves. The status split sits beside the count, conversion
-  and cancellation read against the whole cohort including
-  drafts, and firm bookings alone carry booked time and quoted
-  money, split across lines by the house rule in the asset,
-  kit and category views and whole in the customer and depot
-  views. Direction reads bookings per day of month exposure,
-  never raw counts.
-- The cancellation trends (`report asset-cancellation-trend`,
-  `report customer-cancellation-trend`,
-  `report depot-cancellation-trend`,
-  `report kit-cancellation-trend` and
-  `report category-cancellation-trend`) follow the loss rate
-  on the same creation cohort: cancelled plus expired over
-  every booking, drafts in the denominator and shown apart. A
-  month with no bookings has no rate, never zero percent, and
-  stays out of the slope. Released asset-days and lost quoted
-  value sit beside the rate, and notice reads from the audit
-  trail — a cancellation with no audit row is
-  `unknown_notice`, never invented, and short notice is under
-  forty-eight hours.
-- The late trends (`report asset-late-trend` and
-  `report customer-late-trend`) cohort rentals by return
-  month: billable late days (whole days past due plus the
-  two-hour grace) stay apart from raw overrun, expected late
-  money is billable days at each line's snapshotted rate, and
-  charged money is the ledger's late charges split across
-  lines, so variance shows waivers and uneven splits rather
-  than explaining them away. Rentals still out past due at the
-  window end are the chase list beside the trend, never inside
-  the rate, and a month with no returns has no rate.
-
-Each has a `-rows` variant flattening the same figures for CSV or
-table output, with identical numbers.
-
 ## The month-end checklist
 
 Run the reports over the same window and prove, in order:

@@ -5,7 +5,6 @@ from __future__ import annotations  # noqa: I001
 import random
 from collections import Counter
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,7 @@ from conftest import (
     BrokenTz, OffsetlessTz, WideTz, insert_asset, insert_category, insert_charge,
     insert_customer, insert_depot, insert_reservation, insert_returned_rental,
     raises_code, run_cli_json,
-    UTC, audit_count as _audit, stamp,
+    UTC, audit_count as _audit, rounded_fraction as rounded, stamp,
 )
 from kitward.errors import NotFoundError, ValidationError
 from kitward.seasonality import seasonality_report, seasonality_rows
@@ -25,9 +24,6 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July",
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 def dt(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-def rounded(value: Fraction) -> float:
-    quotient = Decimal(value.numerator) / Decimal(value.denominator)
-    return float(quotient.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 # asset code -> (depot, category); EAST and EMPTYCAT hold no assets
 ASSETS = {"GEN-1": ("NORTH", "POWER"), "GEN-2": ("NORTH", "LIFT"),
           "SAW-1": ("SOUTH", "LIFT"), "gen-1": ("NORTH", "POWER"),

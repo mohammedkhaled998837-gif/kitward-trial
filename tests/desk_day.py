@@ -37,11 +37,13 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, tzinfo
+from datetime import date, datetime, timezone, tzinfo
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kitward.store import Store
+
+UTC = timezone.utc
 
 START_DAY = date(2026, 12, 31)
 _START_INSTANT = datetime(2026, 12, 31, tzinfo=UTC)

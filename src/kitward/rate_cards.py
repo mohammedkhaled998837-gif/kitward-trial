@@ -58,17 +58,13 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from kitward import ledger, pricing, selection
+from kitward import pricing, selection
 from kitward.asset_report_support import category_codes as _category_codes
 from kitward.rate_cards_definitions import validate_rate_card
 from kitward.rate_cards_definitions import validated as _validated
 from kitward.store import Store
-from kitward.trend_support import checked_asset_codes as _checked_asset_codes
-from kitward.validation import require_code
 
 __all__ = ["price_preview", "validate_rate_card"]
-
-_MAX_SELECTION = 1000
 
 
 def price_preview(
@@ -97,22 +93,14 @@ def price_preview(
     Nothing is written: no reservation, no audit row.
     """
     card = _validated(rate_card)
-    checked_customer = require_code(customer_code, field="customer_code")
-    starts_text, ends_text = selection.checked_window(starts_at, ends_at)
-    wanted = _checked_asset_codes(asset_codes)
+    checked_customer, starts_text, ends_text, wanted = selection.preview_inputs(
+        customer_code, asset_codes, starts_at, ends_at
+    )
 
     customer = selection.customer_row(store, checked_customer)
-    selected = selection.expand_selection(store, wanted, [])
+    selected, standard, days = selection.preview_standard(store, wanted, starts_at, ends_at)
     category_by_id = _category_codes(store, selected)
     customer_rule = card.customers.get(checked_customer)
-
-    standard = pricing.quote_window(
-        starts_at,
-        ends_at,
-        [int(asset["daily_rate_cents"]) for asset in selected],
-        [int(asset["deposit_cents"]) for asset in selected],
-    )
-    days = standard["days"]
 
     lines: list[dict[str, Any]] = []
     card_daily_rates: list[int] = []
@@ -140,24 +128,15 @@ def price_preview(
     card_quote = pricing.quote_window(
         starts_at, ends_at, card_daily_rates, [int(asset["deposit_cents"]) for asset in selected]
     )
-    standard_rental = ledger.require_storable_cents(
-        standard["rental_cents"], field="standard_rental_cents"
+    return selection.preview_result(
+        checked_customer=checked_customer,
+        customer=customer,
+        starts_text=starts_text,
+        ends_text=ends_text,
+        days=days,
+        lines=lines,
+        standard=standard,
+        adjusted_name="card",
+        adjusted_cents=card_quote["rental_cents"],
+        saving=True,
     )
-    card_rental = ledger.require_storable_cents(
-        card_quote["rental_cents"], field="card_rental_cents"
-    )
-    deposit = standard["deposit_cents"]
-    return {
-        "customer_code": checked_customer,
-        "customer_blocked": bool(customer["blocked"]),
-        "starts_at": starts_text,
-        "ends_at": ends_text,
-        "days": days,
-        "lines": lines,
-        "standard_rental_cents": standard_rental,
-        "card_rental_cents": card_rental,
-        "saving_cents": standard_rental - card_rental,
-        "deposit_cents": deposit,
-        "standard_upfront_cents": standard_rental + deposit,
-        "card_upfront_cents": card_rental + deposit,
-    }

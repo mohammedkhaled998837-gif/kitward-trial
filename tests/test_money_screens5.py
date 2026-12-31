@@ -20,80 +20,27 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from test_webui import (
-    add_registry,
-    assert_ok,
-    assert_refused,
-    form_fields,
-    import_customers,
-    make_screen,
-    rows,
+from money_screen_helpers import (
+    add_asset,
+    book_reservation,
+    hire_and_return,
+    invoice_text,
+    money_shop,
+    pay,
+    two_customers,
 )
+from test_webui import assert_refused, form_fields, rows
 
 
 def test_partial_deposit_settlement_cannot_spend_custody_twice(tmp_path: Path) -> None:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    assert_ok(
-        screen.post(
-            "/asset",
-            {
-                "code": "SAW-1",
-                "name": "Circular saw",
-                "category_code": "TOOLS",
-                "depot_code": "MAIN",
-                "daily_rate": "40.00",
-                "deposit": "60.00",
-                "replacement": "300.00",
-            },
-        )
+    screen = money_shop(tmp_path, two_customers())
+    add_asset(screen, "SAW-1", "Circular saw", "40.00", "60.00")
+    base1 = book_reservation(screen, "2026-12-20", "2026-12-22")
+    base2 = book_reservation(
+        screen, "2026-12-20", "2026-12-21", customer_code="CUST-2", asset_codes="SAW-1"
     )
-    import_customers(
-        screen,
-        b"code,name,contact,credit_limit\n"
-        b"CUST-1,Harbor Build Ltd,ops@harborbuild.example,500.00\n"
-        b"CUST-2,Delta Fitout,crew@deltafitout.example,500.00\n",
-    )
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-22",
-            },
-        )
-    )
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-2",
-                "asset_codes": "SAW-1",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-21",
-            },
-        )
-    )
-    first, second = [
-        row[0] for row in rows(screen.db_path, "SELECT id FROM reservations ORDER BY id")
-    ]
-    base1, base2 = f"/reservations/{first}", f"/reservations/{second}"
-    assert_ok(
-        screen.post(f"{base1}/checkout", {"deposit_held": "100.00", "at": "2026-12-20T09:00"})
-    )
-    assert_ok(
-        screen.post(
-            f"{base1}/return", {"at": "2026-12-22T09:00", "damage": "80.00", "cleaning": "0.00"}
-        )
-    )
-    assert_ok(screen.post(f"{base2}/checkout", {"deposit_held": "60.00", "at": "2026-12-20T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base2}/return", {"at": "2026-12-21T09:00", "damage": "0.00", "cleaning": "0.00"}
-        )
-    )
+    hire_and_return(screen, base1, "2026-12-20T09:00", "2026-12-22T09:00", "80.00")
+    hire_and_return(screen, base2, "2026-12-20T09:00", "2026-12-21T09:00", "0.00", deposit="60.00")
     assert rows(
         screen.db_path,
         "SELECT rental_id, SUM(amount_cents) FROM charges GROUP BY rental_id ORDER BY rental_id",
@@ -101,7 +48,7 @@ def test_partial_deposit_settlement_cannot_spend_custody_twice(tmp_path: Path) -
 
     # Case 4, part one: 60.00 of the held deposit settles part of the
     # 130.00; 70.00 stays due and 40.00 of custody remains.
-    assert_ok(screen.post(f"{base1}/pay", {"amount": "60.00", "method": "deposit"}))
+    pay(screen, base1, "60.00", "deposit")
     home = screen.get()
     assert "balance due including tax 70.00 EGP" in home.text
     assert (
@@ -121,15 +68,15 @@ def test_partial_deposit_settlement_cannot_spend_custody_twice(tmp_path: Path) -
     ) == [("payment", "deposit", 6000)]
 
     # The honest remainder: last 40.00 of custody, then 30.00 cash.
-    assert_ok(screen.post(f"{base1}/pay", {"amount": "40.00", "method": "deposit"}))
+    pay(screen, base1, "40.00", "deposit")
     home = screen.get()
     assert "balance due including tax 30.00 EGP" in home.text
     assert "applied to balance 100.00 EGP, remaining 0.00 EGP" in home.text
-    assert_ok(screen.post(f"{base1}/pay", {"amount": "30.00", "method": "cash"}))
-    invoice1 = screen.get(f"{base1}/invoice")
-    assert "Total 130.00 EGP" in invoice1.text
-    assert "Paid 130.00 EGP" in invoice1.text
-    assert "Balance due 0.00 EGP" in invoice1.text
+    pay(screen, base1, "30.00", "cash")
+    invoice1 = invoice_text(screen, base1)
+    assert "Total 130.00 EGP" in invoice1
+    assert "Paid 130.00 EGP" in invoice1
+    assert "Balance due 0.00 EGP" in invoice1
 
     # Case 1: the applied 100.00 cannot also be refunded. The form is
     # gone from the page, and posting it anyway is refused, zero rows.
@@ -150,12 +97,12 @@ def test_partial_deposit_settlement_cannot_spend_custody_twice(tmp_path: Path) -
     ) == [("payment", "cash", 3000), ("payment", "deposit", 10000)]
 
     # Case 6: each invoice page carries only its own customer.
-    assert "CUST-1" in invoice1.text
-    assert "CUST-2" not in invoice1.text
-    assert "Delta Fitout" not in invoice1.text
-    invoice2 = screen.get(f"{base2}/invoice")
-    assert "CUST-2" in invoice2.text
-    assert "CUST-1" not in invoice2.text
-    assert "Harbor Build Ltd" not in invoice2.text
-    assert "Total 40.00 EGP" in invoice2.text
-    assert "Balance due 40.00 EGP" in invoice2.text
+    assert "CUST-1" in invoice1
+    assert "CUST-2" not in invoice1
+    assert "Delta Fitout" not in invoice1
+    invoice2 = invoice_text(screen, base2)
+    assert "CUST-2" in invoice2
+    assert "CUST-1" not in invoice2
+    assert "Harbor Build Ltd" not in invoice2
+    assert "Total 40.00 EGP" in invoice2
+    assert "Balance due 40.00 EGP" in invoice2

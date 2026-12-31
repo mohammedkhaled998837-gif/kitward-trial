@@ -18,6 +18,8 @@ from conftest import (
     OffsetlessTz,
     WideTz,
     audit_count,
+    charge_row,
+    fulfilled_rental_row,
     insert_customer,
     insert_payment,
     raises_code,
@@ -69,24 +71,16 @@ class World:
         ends = returned or _text(_dt(out) + timedelta(days=7))
         if ends <= out:
             ends = _text(_dt(out) + timedelta(hours=1))
-        cursor = self.store.connection.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-            "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', "
-            "0, ?, ?)", (self.customers[code]["id"], out, ends, deposit_held, out))
-        reservation_id = int(cursor.lastrowid or 0)
-        cursor = self.store.connection.execute(
-            "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-            "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (reservation_id, out, ends, returned,
-             "returned" if returned else "out", deposit_held, out))
-        rental_id = int(cursor.lastrowid or 0)
+        _, rental_id = fulfilled_rental_row(
+            self.store, self.customers[code]["id"], starts_at=out, ends_at=ends,
+            deposit_cents=deposit_held, reservation_created_at=out,
+            checked_out_at=out, due_at=ends, returned_at=returned,
+            status="returned" if returned else "out",
+            deposit_held_cents=deposit_held, rental_created_at=out)
         kinds = ("rental", "late", "damage", "cleaning", "delivery", "other")
         seeded = []
         for index, (amount, created) in enumerate(charges or []):
-            self.store.connection.execute(
-                "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-                "VALUES (?, ?, ?, '', ?)",
-                (rental_id, kinds[index % len(kinds)], amount, created))
+            charge_row(self.store, rental_id, kinds[index % len(kinds)], amount, created)
             seeded.append((amount, _dt(created)))
         if noise:  # Custody and settlements must never count as spend.
             insert_payment(self.store, self.customers[code]["id"], rental_id,

@@ -239,9 +239,9 @@ found on the bench the next day:
 
 ```sh
 kitward --db kitward.db --actor sam rental charge 7 \
-    --kind delivery --amount 20.00 --note "Delivered to site cabin"
+    --kind delivery --amount 20.00 --taxed yes --note "Delivered to site cabin"
 kitward --db kitward.db --actor sam rental charge 7 \
-    --kind other --amount -10.00 --note "Goodwill: late delivery by us"
+    --kind other --amount -10.00 --taxed no --note "Goodwill: late delivery by us"
 ```
 
 Kinds are `rental`, `late`, `damage`, `cleaning`, `delivery` and `other`.

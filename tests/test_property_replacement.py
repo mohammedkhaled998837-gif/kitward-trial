@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 import desk_day
+from cli_law_helpers import assert_cli_law_tail, insert_asset_row
 from conftest import (
     UTC,
     BrokenTz,
@@ -58,12 +59,8 @@ def add(store: Store, world: list[Asset], code: str, depot: str, category: str,
         store, depot, active=0 if depot == "EAST" else 1)
     cat_row = store.fetch_one("SELECT id FROM categories WHERE code = ?", (category,))
     category_id = int(cat_row["id"]) if cat_row else insert_category(store, category)
-    cursor = store.connection.execute(
-        "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-        "deposit_cents, replacement_cents, status, created_at) "
-        "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?)",
-        (code, f"Asset {code}", category_id, depot_id, replacement, status, created))
-    asset_id = int(cursor.lastrowid)
+    asset_id = insert_asset_row(
+        store, code, f"Asset {code}", category_id, depot_id, replacement, status, created)
     parsed = [(moment(s), moment(e), st, cost) for s, e, st, cost in orders or []]
     for starts, ends, order_status, cost in parsed:
         store.connection.execute(
@@ -463,18 +460,12 @@ def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> N
     code, single = run_cli_json(db, capsys, "asset", "replacement", "NEW-1", *terms)
     assert code == 0 and single["candidate"] is False
     assert single == {"as_of": stamp(AS_OF), "life_years": 10, "min_score": 60, **new}
-    for args, exit_code, error in [
+    assert_cli_law_tail(db, capsys, ("report", "replacement"),
+        bad_int=(("--life-years", "0"), ("--life-years", "51"),
+                 ("--min-score", "101"), ("--min-score", "-1")),
+        refusals=[
             (("asset", "replacement", "NOPE-1", *terms), 1, "asset_not_found"),
-            (("asset", "replacement", "FUTURE-1", *terms), 2, "bad_time"),
-            (("report", "replacement", "--life-years", "0"), 2, "bad_int"),
-            (("report", "replacement", "--life-years", "51"), 2, "bad_int"),
-            (("report", "replacement", "--min-score", "101"), 2, "bad_int"),
-            (("report", "replacement", "--min-score", "-1"), 2, "bad_int")]:
-        code, doc = run_cli_json(db, capsys, *args)
-        assert code == exit_code and doc["error"] == error, (args, doc)
-    for args in (("report", "replacement", "--life-years", "five"),
-                 ("report", "replacement", "--at", "garbage"),
-                 ("asset", "replacement", "OLD-1", "--min-score", "6.5")):
-        with pytest.raises(SystemExit) as caught:
-            run_cli_json(db, capsys, *args)
-        assert caught.value.code == 2
+            (("asset", "replacement", "FUTURE-1", *terms), 2, "bad_time")],
+        junk=(("report", "replacement", "--life-years", "five"),
+              ("report", "replacement", "--at", "garbage"),
+              ("asset", "replacement", "OLD-1", "--min-score", "6.5")))

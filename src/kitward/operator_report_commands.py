@@ -4,20 +4,17 @@ Every ``report`` sub-action is a read: reports never mutate
 operational state. The set lives apart from
 :mod:`kitward.operator_commands` because it grows with every new
 report while the rest of the classification table barely changes.
-The monthly trend families, the bulk of the set, live in
-:mod:`kitward.operator_report_trend_commands` and are unioned in
-here. Anything not listed here is treated as a write by the caller,
+The trend reports are the one ``trend`` action here. Anything
+not listed here is treated as a write by the caller,
 so a report added later fails closed for viewers (and for unknown
 actors) until it is classified here.
 """
 
 from __future__ import annotations
 
-from kitward.operator_report_trend_commands import TREND_REPORT_READ_ACTIONS
+__all__ = ["REPORT_READ_ACTIONS"]
 
-__all__ = ["REPORT_READ_ACTIONS", "TREND_REPORT_READ_ACTIONS"]
-
-REPORT_READ_ACTIONS: frozenset[str] = TREND_REPORT_READ_ACTIONS | frozenset(
+REPORT_READ_ACTIONS: frozenset[str] = frozenset(
     {
         "utilization",
         "revenue",
@@ -56,8 +53,7 @@ REPORT_READ_ACTIONS: frozenset[str] = TREND_REPORT_READ_ACTIONS | frozenset(
         "depot-scorecard-rows",
         "replacement",
         "replacement-rows",
-        "utilization-trend",
-        "utilization-trend-rows",
+        "trend",
         "deposit-aging",
         "deposit-aging-rows",
         "unrefunded-deposits",
@@ -152,8 +148,6 @@ REPORT_READ_ACTIONS: frozenset[str] = TREND_REPORT_READ_ACTIONS | frozenset(
         "depot-throughput-rows",
         "demand-forecast",
         "demand-forecast-rows",
-        "customer-profitability-trend",
-        "customer-profitability-trend-rows",
         "asset-utilization-gap",
         "asset-utilization-gap-rows",
         "cash-conversion",
@@ -194,12 +188,8 @@ REPORT_READ_ACTIONS: frozenset[str] = TREND_REPORT_READ_ACTIONS | frozenset(
         "customer-service-quality-rows",
         "fleet-renewal",
         "fleet-renewal-rows",
-        "working-capital-trend",
-        "working-capital-trend-rows",
         "depot-capacity-utilization",
         "depot-capacity-utilization-rows",
-        "asset-profitability-trend",
-        "asset-profitability-trend-rows",
         "customer-growth",
         "customer-growth-rows",
         "depot-profitability",

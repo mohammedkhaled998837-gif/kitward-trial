@@ -54,6 +54,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward import customer_profitability
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.customer_concentration_exposure import balances as _balances
 from kitward.customer_concentration_exposure import custody as _custody
 from kitward.customer_concentration_exposure import pipeline as _pipeline
@@ -156,10 +157,9 @@ def customer_concentration_report(call: TrendCall) -> dict[str, Any]:
     if over_refunded:
         flags.append("over_refunded_deposits")
 
-    band_counts = {
-        band: sum(1 for c in customers if c["band"] == band)
-        for band in ("dominant", "high", "material", "moderate", "low", "unrated")
-    }
+    band_counts = _band_counts(
+        customers, ("dominant", "high", "material", "moderate", "low", "unrated")
+    )
     shown = ranked if cap is None else ranked[:cap]
     return {
         "starts_at": format_instant(start),

@@ -49,14 +49,12 @@ SERVICE_WINDOW = timedelta(days=1)
 def _checked_instant(value: datetime | None, *, field: str) -> datetime:
     if value is None:
         return utc_now()
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         type_message=f"{field} must be a timezone-aware datetime",
         allow_text=False,
     )
-    assert result is not None  # a required instant never defaults
-    return result
 
 
 def create_plan(

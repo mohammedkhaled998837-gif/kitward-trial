@@ -38,14 +38,14 @@ from __future__ import annotations
 from typing import Any
 
 from kitward import markers
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import StateError, ValidationError
 from kitward.payment_reminders_markers import CHANNELS, ESCALATION_LEVELS, SENT_ACTION
 from kitward.payment_reminders_markers import reminders as _reminders
 from kitward.payment_reminders_schedule import AGING_KEYS as _AGING_KEYS
 from kitward.payment_reminders_schedule import checked_repeat_days as _checked_repeat_days
 from kitward.payment_reminders_schedule import reminder_schedule
 from kitward.reports import Instant
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import format_instant
 from kitward.validation import (
     checked_optional_text,
@@ -92,9 +92,7 @@ def record_reminder_sent(
     repeat = _checked_repeat_days(repeat_days)
     moment = markers.stored_moment(at, field="at")
     with store.transaction():
-        customer = store.fetch_one("SELECT id FROM customers WHERE code = ?", (code,))
-        if customer is None:
-            raise NotFoundError(f"no customer with code {code!r}", code="customer_not_found")
+        customer_id = coded_id(store, "customers", code)
         schedule = reminder_schedule(store, moment, repeat_days=repeat)
         row = next(
             (entry for entry in schedule["customers"] if entry["customer_code"] == code), None
@@ -120,7 +118,7 @@ def record_reminder_sent(
             actor,
             SENT_ACTION,
             "customer",
-            int(customer["id"]),
+            customer_id,
             {
                 "level": row["level"],
                 "level_name": row["level_name"],
@@ -151,8 +149,7 @@ def list_reminders(
     code: str | None = None
     if customer_code is not None:
         code = require_code(customer_code, field="customer_code")
-        if store.fetch_one("SELECT id FROM customers WHERE code = ?", (code,)) is None:
-            raise NotFoundError(f"no customer with code {code!r}", code="customer_not_found")
+        coded_id(store, "customers", code)
     reminders, unreadable = _reminders(store)
     if code is not None:
         reminders = [item for item in reminders if item["customer_code"] == code]

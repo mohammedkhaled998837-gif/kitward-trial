@@ -10,7 +10,17 @@ from typing import Any
 
 import pytest
 
-from conftest import CREATED, audit_count, insert_customer, raises_code, run_cli_json, unchanged
+from conftest import (
+    CREATED,
+    audit_count,
+    charge_row,
+    fulfilled_rental_row,
+    insert_customer,
+    payment_row,
+    raises_code,
+    run_cli_json,
+    unchanged,
+)
 from kitward import customer_groups as groups
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -68,25 +78,18 @@ def seed_world(store: Store) -> dict[str, dict[str, Any]]:
             if not name:  # the seeder defaults an empty name; store it verbatim
                 conn.execute("UPDATE customers SET name = '' WHERE id = ?", (entry["id"],))
             for held in deposits or [0]:
-                reservation = conn.execute(
-                    "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-                    "created_at) VALUES (?, '2026-01-02T09:00:00Z', "
-                    "'2026-01-04T09:00:00Z', 'fulfilled', ?)", (entry["id"], CREATED))
-                conn.execute(
-                    "INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-                    "returned_at, status, deposit_held_cents, created_at) VALUES "
-                    "(?, '2026-01-02T09:00:00Z', '2026-01-04T09:00:00Z', "
-                    "'2026-01-04T09:00:00Z', 'returned', ?, ?)",
-                    (reservation.lastrowid, held, CREATED))
-                entry["rental_id"] = reservation.lastrowid
+                entry["rental_id"], _ = fulfilled_rental_row(
+                    store, entry["id"], starts_at="2026-01-02T09:00:00Z",
+                    ends_at="2026-01-04T09:00:00Z", reservation_created_at=CREATED,
+                    checked_out_at="2026-01-02T09:00:00Z",
+                    due_at="2026-01-04T09:00:00Z",
+                    returned_at="2026-01-04T09:00:00Z", status="returned",
+                    deposit_held_cents=held, rental_created_at=CREATED)
             for kind, amount in charges:
-                conn.execute("INSERT INTO charges(rental_id, kind, amount_cents, "
-                             "created_at) VALUES (?, ?, ?, ?)",
-                             (entry["rental_id"], kind, amount, CREATED))
+                charge_row(store, entry["rental_id"], kind, amount, CREATED)
             for kind, amount, note in payments:
-                conn.execute("INSERT INTO payments(customer_id, rental_id, kind, "
-                             "amount_cents, note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                             (entry["id"], entry["rental_id"], kind, amount, note, CREATED))
+                payment_row(store, entry["id"], entry["rental_id"], kind, amount,
+                            CREATED, note)
         if group is not None:
             marker(store, entry["id"], json.dumps({"group": group}), created=entry["assigned_at"])
         world[code] = entry
@@ -392,13 +395,10 @@ def test_current_register_and_ordering(store: Store) -> None:
     assert groups.group_credit_exposure(store, "HOLDCO") == expected_exposure(world, "HOLDCO", None)
     assert groups.group_credit_exposure(store, "HOLDCO")["members_over_limit"] == []
     # New money lands in the group figures at once.
-    with store.transaction() as conn:
-        conn.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-                     "VALUES (?, 'damage', 15000, ?)",
-                     (world["ALPHA-3"]["rental_id"], CREATED))
-        conn.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "
-                     "note, created_at) VALUES (?, ?, 'payment', 1, '', ?)",
-                     (world["ALPHA-3"]["id"], world["ALPHA-3"]["rental_id"], CREATED))
+    with store.transaction():
+        charge_row(store, world["ALPHA-3"]["rental_id"], "damage", 15000, CREATED)
+        payment_row(store, world["ALPHA-3"]["id"], world["ALPHA-3"]["rental_id"],
+                    "payment", 1, CREATED)
     world["ALPHA-3"]["charges"].append(("damage", 15_000))
     world["ALPHA-3"]["payments"].append(("payment", 1, ""))
     assert groups.group_balances(store, "HOLDCO") == expected_balances(world, "HOLDCO")

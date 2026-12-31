@@ -33,9 +33,9 @@ from kitward.claims_support import checked_cents as _checked_cents
 from kitward.claims_support import checked_id as _checked_id
 from kitward.claims_support import claim_row as _claim_row
 from kitward.claims_support import transition as _transition
-from kitward.errors import ConflictError, NotFoundError, ValidationError
+from kitward.errors import ConflictError, ValidationError
 from kitward.ledger import insert_charge, rental_row
-from kitward.store import Store, refuse_future_money_event, utc_now
+from kitward.store import Store, coded_id, refuse_future_money_event, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_actor, require_code
 
@@ -78,12 +78,10 @@ def open_claim(
     note = optional_text(note, field="note")
     with store.transaction():
         rental = rental_row(store, rental_id)
-        asset = store.fetch_one("SELECT id FROM assets WHERE code = ?", (asset_code,))
-        if asset is None:
-            raise NotFoundError(f"asset {asset_code!r} does not exist", code="not_found")
+        asset_id = coded_id(store, "assets", asset_code, exists_message=True)
         line = store.fetch_one(
             "SELECT asset_id FROM reservation_lines WHERE reservation_id = ? AND asset_id = ?",
-            (rental["reservation_id"], asset["id"]),
+            (rental["reservation_id"], asset_id),
         )
         if line is None:
             raise ConflictError(
@@ -94,7 +92,7 @@ def open_claim(
         duplicate = store.fetch_one(
             "SELECT id, status FROM claims WHERE rental_id = ? AND asset_id = ? "
             "AND status IN ('open', 'assessed') ORDER BY id LIMIT 1",
-            (rental_id, asset["id"]),
+            (rental_id, asset_id),
         )
         if duplicate is not None:
             raise ConflictError(
@@ -109,7 +107,7 @@ def open_claim(
             "VALUES (?, ?, 'open', ?, NULL, ?, ?, ?, ?, NULL)",
             (
                 rental_id,
-                asset["id"],
+                asset_id,
                 claimed_cents,
                 insurer,
                 policy_ref,

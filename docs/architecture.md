@@ -4,6 +4,25 @@ Kitward is a single-file-database command-line tool for equipment rental
 operations. It is layered so that each rule has exactly one home and a
 change to a rule touches one module:
 
+Trend reports share one package, `trend`: `trend.sources` holds one
+reader per source (charges, payments, deposits, reservations,
+maintenance), `trend.scopes` one attribution function per scope,
+`trend.report` the month/trend/ranking/totals calculation once, and
+`trend.metrics` one file per metric (`trend.metrics.tax`,
+`trend.metrics.charge`, `trend.metrics.booking`,
+`trend.metrics.profit`, `trend.metrics.damage`,
+`trend.metrics.utilization`, `trend.metrics.late`,
+`trend.metrics.maintenance`, `trend.metrics.cancellation`,
+`trend.metrics.deposit`, `trend.metrics.payment`,
+`trend.metrics.discount`, `trend.metrics.demand`,
+`trend.metrics.balance`, `trend.metrics.insurance`,
+`trend.metrics.warranty`, `trend.metrics.revenue`,
+`trend.metrics.invoice`, `trend.metrics.profitability`,
+`trend.metrics.working_capital`, `trend.metrics.lifetime`) with only that metric's fields and meanings.
+Seven metric files are still over 600 lines (`balance`, `cancellation`,
+`demand`, `deposit`, `discount`, `late`, `maintenance`); every other
+file in the package is under 600 lines.
+
 ```
 kitward.cli                 entry point, global options, infrastructure
 kitward.cli_parser          commands, flags and help text (argparse only)
@@ -78,6 +97,7 @@ whole package; if a module is not named here it does not exist.
 | `csv_rows` | One CSV row written identically on every Python; neutral ground shared by domain CSV producers and the CLI renderer |
 | `webui` | Local counter screen server over the same services as the CLI |
 | `webui_pages` | Counter screen page rendering |
+| `webui_trend` | Trend page on the counter screen |
 | `cash_drawer` | End-of-day cash drawer reconciliation against recorded cash movements |
 
 ### Domain
@@ -174,9 +194,6 @@ whole package; if a module is not named here it does not exist.
 | `booking_lead_time_support` | Booking lead time support |
 | `booking_lead_time_cohort` | Booking lead time cohort |
 | `revenue_forecast` | Committed bookings plus open quotes weighted by the historical conversion yield, in weekly buckets |
-| `asset_utilization_trend` | Weekly booked-utilization trend per category with idle assets; overlaps merged so use never exceeds 100% |
-| `asset_utilization_trend_support` | Asset utilization trend support |
-| `asset_utilization_trend_cohort` | Asset utilization trend cohort |
 | `depot_performance` | Depot scorecard composing utilization, depot profit, surveys and overdue rate; reconciles with the source reports |
 | `tax_reports` | Period tax summary over the ledger; modelled, never posted |
 | `budget` | Depot monthly budgets against maintenance and procurement spend; budgets are caller-supplied |
@@ -334,7 +351,6 @@ whole package; if a module is not named here it does not exist.
 | `payment_behaviour_support` | Payment behaviour support |
 | `operator_commands` | Operator command classification |
 | `operator_report_commands` | Operator report command classification |
-| `operator_report_trend_commands` | Operator report trend command classification |
 | `price_optimization` | Price optimisation suggestions |
 | `price_optimization_entries` | Price optimisation entries |
 | `customer_retention` | Retention cohorts |
@@ -380,10 +396,6 @@ whole package; if a module is not named here it does not exist.
 | `demand_forecast` | Daily demand forecast |
 | `demand_forecast_model` | Daily demand forecast model |
 | `demand_forecast_entry` | Daily demand forecast entry |
-| `customer_profitability_trend` | Customer profitability trend |
-| `customer_profitability_trend_reading` | Customer profitability trend reading |
-| `customer_profitability_trend_cohort` | Customer profitability trend cohort |
-| `customer_profitability_trend_entry` | Customer profitability trend entry |
 | `asset_utilization_gap` | Asset utilisation gap |
 | `asset_utilization_gap_support` | Asset utilisation gap support |
 | `asset_utilization_gap_loading` | Asset utilisation gap loading |
@@ -440,22 +452,13 @@ whole package; if a module is not named here it does not exist.
 | `customer_service_quality_scoring` | Customer service quality scoring |
 | `fleet_renewal` | Fleet renewal |
 | `fleet_renewal_support` | Fleet renewal support |
-| `working_capital_trend` | Working capital trend |
-| `working_capital_trend_support` | Working capital trend support |
-| `working_capital_trend_cohort` | Working capital trend cohort |
 | `depot_capacity_utilization` | Depot capacity utilization |
 | `depot_capacity_utilization_pools` | Depot capacity utilization pools |
 | `depot_capacity_limits` | Depot capacity limits |
 | `cli_parser_reports2` | Report parser, second part |
 | `cli_parser_reports2_tail` | Report parser, second part tail |
-| `cli_parser_reports3` | Report parser, third part |
-| `cli_parser_reports3_tail` | Report parser, third part tail |
-| `cli_parser_reports4` | Report parser, fourth part |
 | `cli_parser_support` | Shared argument shapes for the CLI report parsers |
 | `cli_dispatch_report_support` | Shared mechanics for paired report dispatch: the report and its rows twin |
-| `asset_profitability_trend` | Asset profitability trend |
-| `asset_profitability_trend_cohort` | Asset profitability trend cohort |
-| `asset_profitability_trend_support` | Asset profitability trend support |
 | `customer_growth` | Customer growth |
 | `depot_profitability` | Depot profitability |
 | `depot_profitability_data` | Depot profitability raw window figures |
@@ -477,247 +480,12 @@ whole package; if a module is not named here it does not exist.
 | `maintenance_budget` | Maintenance budget |
 | `maintenance_budget_lines` | Maintenance budget lines |
 | `maintenance_budget_cohort` | Maintenance budget cohort |
-| `asset_utilization_trend2` | Monthly utilization trend |
-| `asset_utilization_trend2_reading` | Monthly utilization trend reading |
-| `asset_utilization_trend2_cohort` | Monthly utilization trend cohort |
-| `asset_utilization_trend2_entry` | Monthly utilization trend entry |
-| `customer_lifetime_trend` | Customer lifetime trend |
-| `customer_lifetime_trend_cohort` | Customer lifetime trend cohort |
-| `customer_lifetime_trend_support` | Customer lifetime trend support |
-| `depot_revenue_trend` | Depot revenue trend |
-| `depot_revenue_trend_cohort` | Depot revenue trend cohort |
-| `depot_revenue_trend_support` | Depot revenue trend support |
-| `depot_revenue_trend_reading` | Depot revenue trend reading |
-| `kit_utilization_trend` | Kit utilization trend |
-| `kit_utilization_trend_entry` | Kit utilization trend entry |
-| `kit_utilization_trend_support` | Kit utilization trend support |
-| `category_demand_trend` | Category demand trend |
-| `category_demand_trend_reading` | Category demand trend reading |
-| `category_demand_trend_cohort` | Category demand trend cohort |
 | `cli_dispatch_report_analytics3` | Analytics dispatch, third half |
-| `asset_revenue_trend` | Asset revenue trend |
-| `asset_revenue_trend_cohort` | Asset revenue trend cohort |
 | `scoped_trend_support` | Shared report scaffolding for the customer, depot and kit trend reports |
 | `trend_support` | Shared support for the monthly trend reports |
-| `trend_engine` | One trend engine: each trend report is a small definition (metric, scope, explicit attribution rule) calling the shared engine |
+| `trend_registry` | The one (metric, scope) table behind `report trend --metric --scope [--rows]` for the four trend metrics; absent combinations and removed metrics refused by name |
 | `category_trend_support` | Shared scaffolding for per-category trend reports |
-| `asset_revenue_trend_reading` | Asset revenue trend reading |
-| `customer_revenue_trend` | Customer revenue trend |
-| `depot_utilization_trend` | Depot utilisation trend |
-| `depot_utilization_trend_reading` | Depot utilisation trend reading |
-| `depot_utilization_trend_cohort` | Depot utilisation trend cohort |
-| `kit_revenue_trend` | Kit revenue trend |
-| `kit_revenue_trend_reading` | Kit revenue trend reading |
-| `kit_revenue_trend_cohort` | Kit revenue trend cohort |
-| `category_revenue_trend` | Category revenue trend |
-| `category_revenue_trend_cohort` | Category revenue trend cohort |
-| `category_revenue_trend_support` | Category revenue trend support |
-| `category_revenue_trend_reading` | Category revenue trend reading |
-| `asset_profit_trend` | Asset profit trend |
-| `asset_profit_trend_cohort` | Asset profit trend cohort |
-| `asset_profit_trend_reading` | Asset profit trend reading |
-| `customer_profit_trend` | Customer profit trend |
-| `customer_profit_trend_cohort` | Customer profit trend cohort |
-| `customer_profit_trend_support` | Customer profit trend support |
-| `depot_profit_trend` | Depot profit trend |
-| `depot_profit_trend_cohort` | Depot profit trend cohort |
-| `depot_profit_trend_support` | Depot profit trend support |
-| `depot_profit_trend_reading` | Depot profit trend reading |
-| `kit_profit_trend` | Kit profit trend |
-| `kit_profit_trend_reading` | Kit profit trend reading |
-| `kit_profit_trend_entry` | Kit profit trend entry |
-| `category_profit_trend` | Category profit trend |
-| `category_profit_trend_reading` | Category profit trend reading |
-| `asset_demand_trend` | Asset demand trend |
-| `asset_demand_trend_cohort` | Asset demand trend cohort |
-| `customer_demand_trend` | Customer demand trend |
-| `customer_demand_trend_cohort` | Customer demand trend cohort |
-| `customer_demand_trend_entry` | Customer demand trend entry |
-| `depot_demand_trend` | Depot demand trend |
-| `depot_demand_trend_reading` | Depot demand trend reading |
-| `depot_demand_trend_cohort` | Depot demand trend cohort |
-| `kit_demand_trend` | Kit demand trend |
-| `kit_demand_trend_reading` | Kit demand trend reading |
-| `kit_demand_trend_cohort` | Kit demand trend cohort |
-| `category_utilization_trend` | Category utilisation trend |
-| `category_utilization_trend_reading` | Category utilisation trend reading |
-| `category_utilization_trend_cohort` | Category utilisation trend cohort |
-| `cli_dispatch_report_analytics4` | Analytics dispatch, fourth half |
-| `cli_dispatch_report_analytics5` | Analytics dispatch, fifth half |
-| `cli_dispatch_report_analytics5_tail` | Analytics dispatch, fifth half tail |
-| `cli_dispatch_report_analytics6` | Analytics dispatch, sixth half |
-| `cli_dispatch_report_analytics7` | Analytics dispatch, seventh half |
-| `asset_booking_trend` | Asset booking trend |
-| `asset_booking_trend_cohort` | Asset booking trend cohort |
-| `asset_booking_trend_reading` | Asset booking trend reading |
-| `customer_booking_trend` | Customer booking trend |
-| `customer_booking_trend_cohort` | Customer booking trend cohort |
-| `customer_booking_trend_reading` | Customer booking trend reading |
-| `depot_booking_trend` | Depot booking trend |
-| `depot_booking_trend_reading` | Depot booking trend reading |
-| `depot_booking_trend_cohort` | Depot booking trend cohort |
-| `depot_booking_trend_entry` | Depot booking trend entry |
-| `kit_booking_trend` | Kit booking trend |
-| `kit_booking_trend_reading` | Kit booking trend reading |
-| `kit_booking_trend_cohort` | Kit booking trend cohort |
-| `category_booking_trend` | Category booking trend |
-| `category_booking_trend_cohort` | Category booking trend cohort |
-| `category_booking_trend_reading` | Category booking trend reading |
-| `category_booking_trend_entry` | Category booking trend entry |
-| `asset_cancellation_trend` | Asset cancellation trend |
-| `asset_cancellation_trend_cohort` | Asset cancellation trend cohort |
-| `asset_cancellation_trend_reading` | Asset cancellation trend reading |
-| `customer_cancellation_trend` | Customer cancellation trend |
-| `customer_cancellation_trend_reading` | Customer cancellation trend reading |
-| `customer_cancellation_trend_entry` | Customer cancellation trend entry |
-| `depot_cancellation_trend` | Depot cancellation trend |
-| `depot_cancellation_trend_cohort` | Depot cancellation trend cohort |
-| `depot_cancellation_trend_entry` | Depot cancellation trend entry |
-| `kit_cancellation_trend` | Kit cancellation trend |
-| `kit_cancellation_trend_cohort` | Kit cancellation trend cohort |
-| `kit_cancellation_trend_entry` | Kit cancellation trend entry |
-| `category_cancellation_trend` | Category cancellation trend |
-| `category_cancellation_trend_cohort` | Category cancellation trend cohort |
-| `asset_late_trend` | Asset late trend |
-| `asset_late_trend_cohort` | Asset late trend cohort |
-| `asset_late_trend_reading` | Asset late trend reading |
-| `customer_late_trend` | Customer late trend |
-| `customer_late_trend_reading` | Customer late trend reading |
-| `customer_late_trend_entry` | Customer late trend entry |
-| `depot_late_trend` | Depot late trend |
-| `depot_late_trend_cohort` | Depot late trend cohort |
-| `depot_late_trend_entry` | Depot late trend entry |
-| `kit_late_trend` | Kit late trend |
-| `kit_late_trend_cohort` | Kit late trend cohort |
-| `kit_late_trend_entry` | Kit late trend entry |
-| `category_late_trend` | Category late trend |
-| `category_late_trend_cohort` | Category late trend cohort |
-| `category_late_trend_entry` | Category late trend entry |
-| `asset_damage_trend` | Asset damage trend |
-| `asset_damage_trend_reading` | Asset damage trend reading |
-| `asset_damage_trend_cohort` | Asset damage trend cohort |
-| `customer_damage_trend` | Customer damage trend |
-| `customer_damage_trend_cohort` | Customer damage trend cohort |
-| `customer_damage_trend_entry` | Customer damage trend entry |
-| `depot_damage_trend` | Depot damage trend |
-| `depot_damage_trend_cohort` | Depot damage trend cohort |
-| `depot_damage_trend_entry` | Depot damage trend entry |
-| `kit_damage_trend` | Kit damage trend |
-| `kit_damage_trend_cohort` | Kit damage trend cohort |
-| `kit_damage_trend_entry` | Kit damage trend entry |
-| `category_damage_trend` | Category damage trend |
-| `category_damage_trend_cohort` | Category damage trend cohort |
-| `category_damage_trend_entry` | Category damage trend entry |
-| `asset_maintenance_trend` | Asset maintenance trend |
-| `asset_maintenance_trend_cohort` | Asset maintenance trend cohort |
-| `asset_maintenance_trend_reading` | Asset maintenance trend reading |
-| `depot_maintenance_trend` | Depot maintenance trend |
-| `depot_maintenance_trend_reading` | Depot maintenance trend reading layer |
-| `customer_maintenance_trend` | Customer maintenance trend |
-| `customer_maintenance_trend_cohort` | Customer maintenance trend cohort |
-| `customer_maintenance_trend_entry` | Customer maintenance trend entry shaping |
-| `kit_maintenance_trend` | Kit maintenance trend |
-| `kit_maintenance_trend_cohort` | Kit maintenance trend cohort |
-| `category_maintenance_trend` | Category maintenance trend |
-| `category_maintenance_trend_cohort` | Category maintenance trend cohort |
-| `asset_payment_trend` | Asset payment trend |
-| `asset_payment_trend_cohort` | Asset payment trend cohort |
-| `asset_payment_trend_reading` | Asset payment trend reading |
-| `customer_payment_trend` | Customer payment trend |
-| `customer_payment_trend_cohort` | Customer payment trend cohort |
-| `depot_payment_trend` | Depot payment trend |
-| `depot_payment_trend_cohort` | Depot payment trend cohort |
-| `category_payment_trend` | Category payment trend |
-| `category_payment_trend_cohort` | Category payment trend cohort |
-| `kit_payment_trend` | Kit payment trend |
-| `kit_payment_trend_cohort` | Kit payment trend cohort |
-| `asset_charge_trend` | Asset charge trend |
-| `asset_charge_trend_cohort` | Asset charge trend cohort |
-| `asset_charge_trend_reading` | Asset charge trend reading |
-| `customer_charge_trend` | Customer charge trend |
-| `customer_charge_trend_cohort` | Customer charge trend cohort |
-| `customer_charge_trend_reading` | Customer charge trend reading |
-| `kit_charge_trend` | Kit charge trend |
-| `kit_charge_trend_cohort` | Kit charge trend cohort |
-| `depot_charge_trend` | Depot charge trend |
-| `depot_charge_trend_cohort` | Depot charge trend cohort |
-| `category_charge_trend` | Category charge trend |
-| `category_charge_trend_cohort` | Category charge trend cohort |
-| `depot_deposit_trend` | Depot deposit trend |
-| `depot_deposit_trend_cohort` | Depot deposit trend cohort |
-| `depot_deposit_trend_reading` | Depot deposit trend reading |
-| `customer_deposit_trend` | Customer deposit trend |
-| `customer_deposit_trend_cohort` | Customer deposit trend cohort |
-| `customer_deposit_trend_reading` | Customer deposit trend reading |
-| `asset_deposit_trend` | Asset deposit trend |
-| `asset_deposit_trend_cohort` | Asset deposit trend cohort |
-| `asset_deposit_trend_reading` | Asset deposit trend reading |
-| `category_deposit_trend` | Category deposit trend |
-| `category_deposit_trend_cohort` | Category deposit trend cohort |
-| `customer_balance_trend` | Customer balance trend |
-| `customer_balance_trend_cohort` | Customer balance trend cohort |
-| `kit_deposit_trend` | Kit deposit trend |
-| `kit_deposit_trend_cohort` | Kit deposit trend cohort |
-| `asset_balance_trend` | Asset balance trend |
-| `asset_balance_trend_cohort` | Asset balance trend cohort |
-| `asset_balance_trend_reading` | Asset balance trend reading |
-| `depot_balance_trend` | Depot balance trend |
 | `depot_trend_report` | Depot trend report |
-| `depot_balance_trend_cohort` | Depot balance trend cohort |
-| `kit_balance_trend` | Kit balance trend |
-| `kit_balance_trend_cohort` | Kit balance trend cohort |
-| `kit_trend_report` | Kit trend report |
-| `category_balance_trend` | Category balance trend |
-| `category_balance_trend_cohort` | Category balance trend cohort |
-| `asset_invoice_trend` | Asset invoice trend |
-| `asset_invoice_trend_cohort` | Asset invoice trend cohort |
-| `asset_invoice_trend_reading` | Asset invoice trend reading |
-| `customer_invoice_trend` | Customer invoice trend |
-| `customer_invoice_trend_cohort` | Customer invoice trend cohort |
-| `category_invoice_trend` | Category invoice trend |
-| `category_invoice_trend_cohort` | Category invoice trend cohort |
-| `depot_invoice_trend` | Depot invoice trend |
-| `depot_invoice_trend_cohort` | Depot invoice trend cohort |
-| `kit_invoice_trend` | Kit invoice trend |
-| `kit_invoice_trend_cohort` | Kit invoice trend cohort |
-| `customer_tax_trend` | Customer tax trend |
-| `customer_tax_trend_cohort` | Customer tax trend cohort |
-| `customer_tax_trend_reading` | Customer tax trend reading |
-| `asset_tax_trend` | Asset tax trend |
-| `asset_tax_trend_cohort` | Asset tax trend cohort |
-| `asset_tax_trend_reading` | Asset tax trend reading |
-| `category_tax_trend` | Category tax trend |
-| `category_tax_trend_cohort` | Category tax trend cohort |
-| `depot_tax_trend` | Depot tax trend |
-| `depot_tax_trend_cohort` | Depot tax trend cohort |
-| `kit_tax_trend` | Kit tax trend |
-| `kit_tax_trend_cohort` | Kit tax trend cohort |
-| `customer_discount_trend` | Customer discount trend |
-| `customer_discount_trend_cohort` | Customer discount trend cohort |
-| `customer_discount_trend_reading` | Customer discount trend reading |
-| `depot_discount_trend` | Depot discount trend |
-| `depot_discount_trend_cohort` | Depot discount trend cohort |
-| `depot_discount_trend_reading` | Depot discount trend reading |
-| `asset_discount_trend` | Asset discount trend |
-| `asset_discount_trend_cohort` | Asset discount trend cohort |
-| `asset_discount_trend_reading` | Asset discount trend reading |
-| `category_discount_trend` | Category discount trend |
-| `category_discount_trend_cohort` | Category discount trend cohort |
-| `kit_discount_trend` | Kit discount trend |
-| `kit_discount_trend_cohort` | Kit discount trend cohort |
-| `asset_warranty_trend` | Asset warranty trend |
-| `asset_warranty_trend_cohort` | Asset warranty trend cohort |
-| `depot_warranty_trend` | Depot warranty trend |
-| `kit_warranty_trend` | Kit warranty trend |
-| `kit_warranty_trend_cohort` | Kit warranty trend cohort |
-| `category_warranty_trend` | Category warranty trend |
-| `asset_insurance_trend` | Asset insurance trend |
-| `asset_insurance_trend_cohort` | Asset insurance trend cohort |
-| `asset_insurance_trend_reading` | Asset insurance trend reading |
-| `depot_insurance_trend` | Depot insurance trend |
-| `depot_insurance_trend_cohort` | Depot insurance trend cohort |
-| `kit_insurance_trend` | Kit insurance trend |
-| `kit_insurance_trend_cohort` | Kit insurance trend cohort |
 | `quote_matching` | Reading the sent-quote log and deriving conversion state; one reservation converts at most one quote |
 | `retention` | Archive candidates by age and the one safe purge (read notifications past a floor) |
 | `operators` | Registered actor identities and roles (`admin`/`operator`/`viewer`); enforcement is opt-in at CLI dispatch |

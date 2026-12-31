@@ -45,6 +45,7 @@ from datetime import datetime
 from typing import Any
 
 from kitward import markers
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.customer_profitability_cohort import charge_rows as _charge_rows
 from kitward.customer_profitability_cohort import discounts as _discounts
 from kitward.customer_segments_support import customer_rows_fn as _customer_rows_fn
@@ -147,8 +148,7 @@ def customer_profitability(call: TrendCall) -> dict[str, Any]:
             str(row["customer_code"]),
         ),
     )
-    for position, row in enumerate(ranked, start=1):
-        row["rank"] = position
+    _assign_ranks(ranked)
 
     totals = {
         "customer_count": len(customers),

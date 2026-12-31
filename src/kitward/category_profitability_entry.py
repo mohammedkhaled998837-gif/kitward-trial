@@ -13,6 +13,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.category_profitability_cohort import (
     CHARGE_KINDS,
     DAY_SECONDS,
@@ -136,8 +137,7 @@ def ranked_rows(
             str(row["category_code"]),
         ),
     )
-    for position, row in enumerate(ranked, start=1):
-        row["rank"] = position
+    _assign_ranks(ranked)
     return ranked
 
 

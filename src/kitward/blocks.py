@@ -39,11 +39,7 @@ def list_asset_windows(
     query: str,
 ) -> list[dict[str, Any]]:
     """Asset windows earliest first, optionally filtered by asset/status."""
-    asset_id = asset_by_code(store, asset_code)["id"] if asset_code is not None else None
-    if status is not None and status not in statuses:
-        # Hand-checked so an absurd value is never rendered into the error.
-        raise ValidationError(f"status must be one of {', '.join(statuses)}", code="bad_choice")
-    return store.fetch_all(query, (asset_id, asset_id, status, status))
+    return filtered_asset_window_rows(store, asset_code, status, statuses, query)
 
 
 def depot_by_code(store: Store, depot_code: str, *, field: str) -> dict[str, Any]:

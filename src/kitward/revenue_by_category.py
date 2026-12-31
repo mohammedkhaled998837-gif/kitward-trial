@@ -54,7 +54,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import NotFoundError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.revenue_by_category_cohort import load as _load
 from kitward.revenue_by_category_support import CHARGE_KINDS as _CHARGE_KINDS
 from kitward.revenue_by_category_support import UNATTRIBUTED as _UNATTRIBUTED
@@ -63,7 +65,7 @@ from kitward.revenue_by_category_support import Instant
 from kitward.revenue_by_category_support import moment as _moment
 from kitward.revenue_by_category_support import months as _months
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.trend_support import bucket_in
 from kitward.validation import require_code
 
@@ -77,9 +79,7 @@ def revenue_breakdown(store: Store, starts_at: Instant, ends_at: Instant) -> dic
     counting rules and the register-history limit. Every view sums
     back to ``totals.total_cents`` exactly.
     """
-    start = _moment(starts_at, field="starts_at")
-    end = _moment(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _moment)
     months = _months(start, end)
     start_text, end_text = format_instant(start), format_instant(end)
     month_keys = [key for key, _, _ in months]
@@ -252,14 +252,10 @@ def revenue_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     Refuses mappings that did not come from :func:`revenue_breakdown`,
     so a hand-built dict cannot be rendered as if it were measured.
     """
-    cells = report.get("cells") if isinstance(report, Mapping) else None
-    if not isinstance(cells, list) or not all(
-        isinstance(row, Mapping)
-        and "category_code" in row
-        and "depot_code" in row
-        and "month" in row
-        and "total_cents" in row
-        for row in cells
-    ):
-        raise ValidationError("report did not come from revenue_breakdown", code="bad_report")
+    cells = _checked_report_entries(
+        report,
+        "cells",
+        "report did not come from revenue_breakdown",
+        ("category_code", "depot_code", "month", "total_cents"),
+    )
     return [dict(row) for row in cells]

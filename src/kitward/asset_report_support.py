@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
@@ -22,8 +22,9 @@ from typing import Any
 from kitward import markers
 from kitward.errors import NotFoundError, ValidationError
 from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
-from kitward.store import Store, coded_row, registered_code
-from kitward.timeparse import format_instant
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.store import Store, coded_id, coded_row, registered_code
+from kitward.timeparse import format_instant, month_labels, parse_instant
 from kitward.trend_support import grouped_rows
 from kitward.trend_support import merged_seconds as merged_seconds
 from kitward.validation import bounded_check, require_code
@@ -100,16 +101,23 @@ def registered_filter(store: Store, table: str, code: str | None, *, field: str)
     return None if code is None else registered_code(store, table, code, field=field)
 
 
-def asset_head(row: dict[str, Any], in_service: datetime) -> dict[str, Any]:
-    """The identity head every per-asset entry starts with, in order."""
-    return {
-        "asset_code": row["code"],
-        "name": row["name"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
-        "in_service_at": format_instant(in_service),
-    }
+def asset_head(
+    row: dict[str, Any], in_service: datetime | None = None, *, name: bool = True
+) -> dict[str, Any]:
+    """The identity head every per-asset entry starts with, in order.
+
+    ``name=False`` for entries that carry no name; ``in_service``
+    given adds ``in_service_at`` after the status.
+    """
+    head: dict[str, Any] = {"asset_code": row["code"]}
+    if name:
+        head["name"] = row["name"]
+    head["depot_code"] = row["depot_code"]
+    head["category_code"] = row["category_code"]
+    head["status"] = row["status"]
+    if in_service is not None:
+        head["in_service_at"] = format_instant(in_service)
+    return head
 
 
 def require_registered(store: Store, table: str, code: str, *, field: str) -> str:
@@ -164,18 +172,68 @@ def scoped_assets(
     )
 
 
+def in_service_figures(
+    store: Store,
+    columns: str,
+    start: datetime,
+    end: datetime,
+    depot: str | None,
+    category: str | None,
+    blank: Callable[[], dict[str, Any]],
+) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], int]:
+    """Blank figure bucket per asset in service before ``end``.
+
+    Assets registered at or after ``end`` are excluded and counted;
+    each kept asset's bucket carries its exposure seconds inside
+    ``[start, end)`` from registration. ``columns`` is the caller's
+    literal select list, as in :func:`scoped_assets`.
+    """
+    figures: dict[int, dict[str, Any]] = {}
+    asset_rows: dict[int, dict[str, Any]] = {}
+    excluded = 0
+    for asset in scoped_assets(store, columns, depot, category):
+        registered = parse_instant(str(asset["created_at"]), field="created_at")
+        if registered >= end:
+            excluded += 1
+            continue
+        asset_id = int(asset["id"])
+        bucket = blank()
+        bucket["exposure_seconds"] = int((end - max(registered, start)).total_seconds())
+        figures[asset_id] = bucket
+        asset_rows[asset_id] = asset
+    return figures, asset_rows, excluded
+
+
+def service_plan_names(store: Store) -> dict[int, set[str]]:
+    """Service-plan names per asset id, casefolded for kind matching."""
+    plan_names: dict[int, set[str]] = {}
+    for plan in store.fetch_all("SELECT asset_id, name FROM service_plans"):
+        plan_names.setdefault(int(plan["asset_id"]), set()).add(str(plan["name"]).casefold())
+    return plan_names
+
+
+def window_month_labels(start: datetime, end: datetime) -> list[str]:
+    """``YYYY-MM`` labels of the months intersecting ``[start, end)``.
+
+    The one window law behind the month-bucket seeding: ``end``'s
+    own month counts only when the window reaches into it, so a
+    window ending exactly at a month boundary seeds no empty
+    trailing month.
+    """
+    reaches_end_month = end != end.replace(day=1, hour=0, minute=0, second=0)
+    return month_labels(start, end, include_end_month=reaches_end_month)
+
+
 checked_int = bounded_check("{field} must be a whole number from {low} to {high}", default_low=1)
 
 
 def checked_moment(value: datetime | str, *, field: str) -> datetime:
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         naive_message=f"{field} must carry a UTC offset",
         naive_mode="tzinfo",
     )
-    assert result is not None  # a required instant never defaults
-    return result
 
 
 evaluation_instant = markers.evaluation_instant_fn("as_of must carry a UTC offset")
@@ -204,6 +262,75 @@ def grouped_by_asset(rows: list[dict[str, Any]]) -> dict[int, list[dict[str, Any
     return grouped_rows(rows, "asset_id")
 
 
+def grouped_by_key(entries: list[dict[str, Any]], key: str) -> dict[str, list[dict[str, Any]]]:
+    """Entries grouped by the text of ``entry[key]``, order preserved.
+
+    The one grouping walk behind the report rollups: group order is
+    first-seen order and rows keep their incoming order inside a group.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        groups.setdefault(str(entry[key]), []).append(entry)
+    return groups
+
+
+def assign_ranks(entries: list[dict[str, Any]]) -> None:
+    """Stamp each entry with its 1-based ``rank`` in the current order.
+
+    The one ranking walk behind the sorted report entries: callers sort
+    by their own key first, then ranks follow that order exactly, ties
+    included, so two reports can never number the same list two ways.
+    """
+    for rank, entry in enumerate(entries, start=1):
+        entry["rank"] = rank
+
+
+def depot_category_rollups(
+    store: Store,
+    entries: list[dict[str, Any]],
+    *,
+    depot: str | None,
+    category: str | None,
+    summary: Callable[[list[dict[str, Any]]], dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Entries summarised per registered depot and category.
+
+    Every register row appears in code order, empty groups included,
+    unless the caller's depot/category filter narrows it to that one
+    row. Depot rows carry the register's ``active`` flag beside the
+    caller's summary; category rows carry the summary alone.
+    """
+    by_depot = []
+    for depot_row in store.fetch_all("SELECT code, active FROM depots ORDER BY code"):
+        if depot is not None and depot_row["code"] != depot:
+            continue
+        group = [entry for entry in entries if entry["depot_code"] == depot_row["code"]]
+        by_depot.append(
+            {
+                "depot_code": depot_row["code"],
+                "active": bool(depot_row["active"]),
+                **summary(group),
+            }
+        )
+    by_category = []
+    for category_row in store.fetch_all("SELECT code FROM categories ORDER BY code"):
+        if category is not None and category_row["code"] != category:
+            continue
+        group = [entry for entry in entries if entry["category_code"] == category_row["code"]]
+        by_category.append({"category_code": category_row["code"], **summary(group)})
+    return by_depot, by_category
+
+
+def keyed_rollups(
+    entries: list[dict[str, Any]],
+    key: str,
+    values: Any,
+    summary: Callable[[list[dict[str, Any]]], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Entries summarised per value of ``key``, in the values' order."""
+    return [{key: value, **summary([e for e in entries if e[key] == value])} for value in values]
+
+
 def report_asset_entry(
     store: Store,
     report: Mapping[str, Any],
@@ -223,9 +350,7 @@ def report_asset_entry(
         if entry["asset_code"] == code:
             return {**{key: report[key] for key in header_keys}, **entry}
     if check_registered:
-        exists = store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,))
-        if exists is None:
-            raise NotFoundError(f"no asset with code {code!r}", code="asset_not_found")
+        coded_id(store, "assets", code)
     raise ValidationError(missing_message, code="bad_time")
 
 
@@ -307,13 +432,7 @@ def checked_report_assets(
     required_keys: tuple[str, ...] = ("asset_code",),
 ) -> list[Mapping[str, Any]]:
     """The asset entries of a report, refusing foreign mappings."""
-    assets = report.get("assets") if isinstance(report, Mapping) else None
-    if not isinstance(assets, list) or any(
-        not isinstance(entry, Mapping) or any(key not in entry for key in required_keys)
-        for entry in assets
-    ):
-        raise ValidationError(f"report is not {report_name}", code="bad_report")
-    return assets
+    return _checked_report_entries(report, "assets", f"report is not {report_name}", required_keys)
 
 
 def projected_report_rows(
@@ -375,12 +494,46 @@ def window_asset_entries(
     return entries, excluded_assets, excluded_not_in_service
 
 
-def band_counts(entries: list[dict[str, Any]], bands: tuple[str, ...]) -> dict[str, int]:
+def band_counts(
+    entries: list[dict[str, Any]], bands: Sequence[str], *, key: str = "band"
+) -> dict[str, int]:
     """Entry count per band, every band present in band order."""
     counts = {band: 0 for band in bands}
     for entry in entries:
-        counts[str(entry["band"])] += 1
+        band = str(entry[key])
+        if band in counts:
+            counts[band] += 1
     return counts
+
+
+def limited_asset_fields(
+    entries: list[dict[str, Any]],
+    limit: int | None,
+    bands: Sequence[str],
+    rollup: Callable[[str], list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """The limited asset rows and their rollups, in report order.
+
+    ``limit`` caps the returned rows only; the count, band counts and
+    depot/category rollups always cover every entry.
+    """
+    return {
+        "assets": entries[:limit] if limit is not None else entries,
+        "asset_count": len(entries),
+        "truncated": limit is not None and len(entries) > limit,
+        "by_band": band_counts(entries, bands),
+        "by_depot": rollup("depot_code"),
+        "by_category": rollup("category_code"),
+    }
+
+
+def window_fields(starts_at: str, ends_at: str, window_seconds: int) -> dict[str, Any]:
+    """The window head every window report starts with, in order."""
+    return {
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+        "window_seconds": window_seconds,
+    }
 
 
 def window_report_envelope(

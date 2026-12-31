@@ -12,7 +12,15 @@ from typing import Any
 
 import pytest
 
-from conftest import UTC, count_snapshot, raises_code, seed_fleet, unchanged
+from conftest import (
+    UTC,
+    charge_row,
+    count_snapshot,
+    payment_row,
+    raises_code,
+    seed_fleet,
+    unchanged,
+)
 from conftest import money_text as money_model
 from kitward.errors import NotFoundError, ValidationError
 from kitward.invoices import build_invoice, render_invoice_csv, render_invoice_text
@@ -57,11 +65,7 @@ def hire(store, rental_id, customer=1, assets=(1,), held=0, due="2026-01-09T09:0
 
 
 def add_charge(store: Store, rental_id: int, kind: str, amount: int, note: str) -> None:
-    store.connection.execute(
-        "INSERT INTO charges(rental_id, kind, amount_cents, note, "
-        "created_at) VALUES (?, ?, ?, ?, '2026-01-05T09:00:00Z')",
-        (rental_id, kind, amount, note),
-    )
+    charge_row(store, rental_id, kind, amount, "2026-01-05T09:00:00Z", note)
     store.connection.commit()
 
 
@@ -261,10 +265,7 @@ def test_grouping_notes_and_custody_marker_law(store: Store) -> None:
         (1, "writeoff", 25600),
     ):  # other payer still settles
         insert_payment(store, customer, 1, kind, amount, "2026-01-06T09:00:00Z")
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at) "
-        "VALUES (1, NULL, 'payment', 999999, '2026-01-06T09:00:00Z')"
-    )
+    payment_row(store, 1, None, "payment", 999999, "2026-01-06T09:00:00Z")
     store.connection.commit()
     invoice = build_invoice(store, 1, issued_at=ISSUED)
     assert [

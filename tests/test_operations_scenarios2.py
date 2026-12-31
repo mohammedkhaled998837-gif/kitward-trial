@@ -21,7 +21,7 @@ from conftest import (
     create_reservation_cli,
     customer_balance_cli,
     dispatch_transfer_cli,
-    hire_cli,
+    hire_february_cli,
     join_waitlist_cli,
     plan_transfer_cli,
     receive_transfer_cli,
@@ -48,15 +48,7 @@ def test_waitlist_offer_blocks_extension_then_both_hires_settle(db: str, capsys:
     seed_cli(db, capsys, assets=FLEET[1:])
     add_customer_cli(db, capsys, "CUST-2", "Second Customer")
 
-    _, rental_id = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "DRILL-1",
-        deposit="100.00",
-    )
+    _, rental_id = hire_february_cli(db, capsys, "DRILL-1", "100.00")
     # The next day is confirmed to CUST-2, who also queues for it in case
     # the diary changes; joining holds nothing by itself.
     held = create_reservation_cli(

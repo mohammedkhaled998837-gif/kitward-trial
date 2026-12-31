@@ -21,6 +21,7 @@ from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
@@ -110,8 +111,7 @@ def growth_report(call: TrendCall) -> dict[str, Any]:
             }
         )
     entries.sort(key=lambda e: (-e["change_cents"], -e["current_cents"], e["customer_code"]))
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
 
     bands: dict[str, int] = {}
     for entry in entries:

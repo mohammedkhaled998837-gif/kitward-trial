@@ -12,10 +12,12 @@ from typing import Any
 import pytest
 
 from conftest import (
-    BrokenTz, OffsetlessTz, WideTz, insert_asset, insert_category,
+    insert_asset, insert_category,
     insert_depot, raises_code, UTC, stamp,
     fraction_2dp as two, percent_2dp as pct, assert_single_asset_cli_law,
 )
+from cli_law_helpers import (assert_bad_instants_refused, assert_foreign_rows_refused,
+    bad_instants, broken_tz_instants)
 from kitward import asset_age_profile as age
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -172,11 +174,9 @@ def test_boundaries_validation_and_single(store: Store) -> None:
                    {"limit": 1.5}, {"limit": "2"}):
         with raises_code(ValidationError, "bad_int"):
             age.age_profile(store, as_of=moment, **kwargs)  # type: ignore[arg-type]
-    for bad in ("2026-01-01T00:00:00.500Z", "2026-01-01", "", "x" * 5000,
-                datetime(2026, 1, 1), 20260101, *[datetime(2026, 1, 1, tzinfo=tz)
-                for tz in (OffsetlessTz(), BrokenTz(), WideTz())]):
-        with raises_code(ValidationError, "bad_time", short=True):
-            age.age_profile(store, as_of=bad)  # type: ignore[arg-type]
+    born = datetime(2026, 1, 1, tzinfo=UTC)
+    assert_bad_instants_refused(lambda bad: age.age_profile(store, as_of=bad),
+        bad_instants(born, *broken_tz_instants(born)))
     # Precedence: as_of, life, limit, depot, category (stacked faults).
     with raises_code(ValidationError, "bad_time"):
         age.age_profile(store, as_of="junk", life_years=0, limit=0)
@@ -188,9 +188,7 @@ def test_boundaries_validation_and_single(store: Store) -> None:
         age.asset_age(store, "NOPE-1", as_of=moment)
     with raises_code(ValidationError, "bad_time"):
         age.asset_age(store, "FUT-1", as_of=moment)
-    for foreign in ({}, {"assets": "x"}, {"assets": [{"nope": 1}]}, []):
-        with raises_code(ValidationError, "bad_report"):
-            age.age_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(age.age_rows, {}, {"assets": "x"}, {"assets": [{"nope": 1}]}, [])
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert_single_asset_cli_law(db, capsys, "asset-age-profile", "under_1y",
         count_in_totals=True,

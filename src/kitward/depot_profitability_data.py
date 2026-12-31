@@ -18,15 +18,16 @@ from kitward import revenue_by_category
 from kitward.asset_report_support import DAY_SECONDS as DAY
 from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
-from kitward.depot_profit_trend_support import band as band
 from kitward.scoped_trend_support import scoped_moment
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
+from kitward.trend.metrics.profit import depot_band
 from kitward.trend_support import checked_int as checked_int
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded_cents as round_half_up
 
+band = depot_band
 moment = partial(scoped_moment, type_name="an aware datetime or ISO-8601 text")
 
 

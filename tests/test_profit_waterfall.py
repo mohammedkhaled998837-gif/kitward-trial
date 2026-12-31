@@ -7,21 +7,21 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_maintenance_order,
     insert_payment,
-    insert_purchase_order,
     insert_vendor,
     raises_code,
+    seed_maintenance_orders,
+    seed_purchase_orders,
 )
 from conftest import margin_rental_row as _rental
 from kitward import profit_waterfall, reports
@@ -34,9 +34,7 @@ END = datetime(2026, 4, 1, tzinfo=timezone.utc)
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST", active=0)
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", east=0)
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     alpha = insert_customer(store, "ALPHA")
@@ -60,23 +58,16 @@ def world(store: Store) -> Store:
     _rental(store, 4, beta, [])
     insert_charge(store, 4, "other", 777, "2026-03-11T09:00:00Z")
 
-    insert_maintenance_order(
-        store, gen, "2026-02-10T09:00:00Z", "done", 12000, ends_at="2026-02-11T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-03-15T09:00:00Z", "done", 3000, ends_at="2026-03-16T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen, "2026-02-20T09:00:00Z", "scheduled", 9999, ends_at="2026-02-21T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-03-20T09:00:00Z", "in_progress", 1111, ends_at="2026-03-21T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen, "2026-01-15T09:00:00Z", "done", 7777, ends_at="2026-01-16T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-02-12T09:00:00Z", "cancelled", 5555, ends_at="2026-02-13T09:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen, "2026-02-10T09:00:00Z", "done", 12000, "2026-02-11T09:00:00Z"),
+            (saw, "2026-03-15T09:00:00Z", "done", 3000, "2026-03-16T09:00:00Z"),
+            (gen, "2026-02-20T09:00:00Z", "scheduled", 9999, "2026-02-21T09:00:00Z"),
+            (saw, "2026-03-20T09:00:00Z", "in_progress", 1111, "2026-03-21T09:00:00Z"),
+            (gen, "2026-01-15T09:00:00Z", "done", 7777, "2026-01-16T09:00:00Z"),
+            (saw, "2026-02-12T09:00:00Z", "cancelled", 5555, "2026-02-13T09:00:00Z"),
+        ],
     )
 
     insert_payment(store, alpha, 1, "writeoff", 4000, "2026-02-20T09:00:00Z")
@@ -88,35 +79,13 @@ def world(store: Store) -> Store:
     insert_payment(store, alpha, 1, "deposit", 50000, "2026-02-02T09:00:00Z")
 
     vendor = insert_vendor(store, "VEND-1", "Vendor One")
-    insert_purchase_order(
+    seed_purchase_orders(
         store,
-        vendor,
-        power,
-        status="placed",
-        ordered_at="2026-02-12T09:00:00Z",
-        quantity=2,
-        received=0,
-        unit_cost_cents=25000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        lift,
-        status="received",
-        ordered_at="2026-03-12T09:00:00Z",
-        quantity=1,
-        received=1,
-        unit_cost_cents=7000,
-    )
-    insert_purchase_order(
-        store,
-        vendor,
-        power,
-        status="draft",
-        ordered_at="2026-02-12T09:00:00Z",
-        quantity=1,
-        received=0,
-        unit_cost_cents=999,
+        [
+            (vendor, power, "placed", "2026-02-12T09:00:00Z", 2, 0, 25000),
+            (vendor, lift, "received", "2026-03-12T09:00:00Z", 1, 1, 7000),
+            (vendor, power, "draft", "2026-02-12T09:00:00Z", 1, 0, 999),
+        ],
     )
     return store
 

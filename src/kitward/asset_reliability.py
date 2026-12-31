@@ -36,14 +36,16 @@ from kitward.asset_reliability_scoring import DAY_SECONDS as _DAY
 from kitward.asset_reliability_scoring import entry as _entry
 from kitward.asset_reliability_scoring import pooled as _pooled
 from kitward.asset_reliability_scoring import rollups as _rollups
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.asset_report_support import band_counts as _band_counts
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import single_window_asset as _single_window_asset
 from kitward.asset_report_support import two_decimals as _two_decimals
 from kitward.asset_report_support import window_asset_entries as _window_asset_entries
 from kitward.asset_report_support import window_report_envelope as _window_report_envelope
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import aware_instant, require_window
+from kitward.timeparse import aware_instant
 from kitward.trend_support import Instant as Instant
 from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import checked_limit as _checked_limit
@@ -73,9 +75,7 @@ def _report(
     limit: int | None,
     include_excluded_statuses: bool,
 ) -> dict[str, Any]:
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _instant)
     require_window_cap(start, end)
     cap = _checked_limit(limit)
     rows = _assets(store, asset_code, depot_code, category_code)
@@ -102,8 +102,7 @@ def _report(
             str(entry["asset_code"]),
         )
     )
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
     totals = _pooled(entries)
     band_counts = _band_counts(entries, BANDS)
     mtbfs = [

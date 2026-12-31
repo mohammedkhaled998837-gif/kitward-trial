@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
-from kitward.asset_report_support import score_band
+from kitward.asset_report_support import asset_head, score_band
 from kitward.asset_report_support import two_decimals as present
 from kitward.timeparse import parse_instant
 
@@ -97,10 +97,7 @@ def score_at(
     if not inspection_photos:
         reasons.append("no_inspection_photo")
     entry = {
-        "asset_code": asset["code"],
-        "depot_code": asset["depot_code"],
-        "category_code": asset["category_code"],
-        "status": asset["status"],
+        **asset_head(asset, name=False),
         "condition_score": present(score),
         "band": band(score),
         "inspection_count": len(seen),

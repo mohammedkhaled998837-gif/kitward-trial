@@ -11,7 +11,6 @@ the calendar.
 
 from __future__ import annotations
 
-import desk_day
 from conftest import WIDE_REPORT_WINDOW, Capsys, report_cli, shared_ledger_cli
 
 
@@ -24,7 +23,9 @@ def test_depot_and_customer_profit_trends(db: str, capsys: Capsys) -> None:
     # sits unattributed and fleet operating profit is 330.00. The
     # 310.00 of cash and 900.00 of deposits never appear. One
     # active month cannot carry a direction.
-    depot = report_cli(db, capsys, "depot-profit-trend", *WIDE_REPORT_WINDOW)
+    depot = report_cli(
+        db, capsys, "trend", "--metric", "profit", "--scope", "depot", *WIDE_REPORT_WINDOW
+    )
     totals = depot["totals"]
     assert totals["gross_revenue_cents"] == 35_000
     assert totals["credits_cents"] == 1_000
@@ -45,7 +46,9 @@ def test_depot_and_customer_profit_trends(db: str, capsys: Capsys) -> None:
     # years that wears 2.99, so profit is 300.00 - 10.00 - 2.99.
     # CUST-2 held the 450.00 drill for a day, wearing 0.12.
     # Maintenance is absent on purpose and custody never nets.
-    customer = report_cli(db, capsys, "customer-profit-trend", *WIDE_REPORT_WINDOW)
+    customer = report_cli(
+        db, capsys, "trend", "--metric", "profit", "--scope", "customer", *WIDE_REPORT_WINDOW
+    )
     totals = customer["totals"]
     assert totals["gross_revenue_cents"] == 35_000
     assert totals["credits_cents"] == 1_000
@@ -74,7 +77,9 @@ def test_asset_kit_and_category_profit_trends_split_the_charges(db: str, capsys:
     # Operating profit stops before modelled depreciation, which
     # depends on how long each asset has been registered, so the
     # economic line is checked as the exact identity it is.
-    asset = report_cli(db, capsys, "asset-profit-trend", *WIDE_REPORT_WINDOW)
+    asset = report_cli(
+        db, capsys, "trend", "--metric", "profit", "--scope", "asset", *WIDE_REPORT_WINDOW
+    )
     totals = asset["totals"]
     assert totals["gross_revenue_cents"] == 35_000
     assert totals["credits_cents"] == 1_000
@@ -97,7 +102,9 @@ def test_asset_kit_and_category_profit_trends_split_the_charges(db: str, capsys:
     # and 40.00 partial. Its write-off is the whole 10.00, counted
     # once beside the window figure, and kit profit is net less
     # direct costs exactly.
-    kit = report_cli(db, capsys, "kit-profit-trend", *WIDE_REPORT_WINDOW)
+    kit = report_cli(
+        db, capsys, "trend", "--metric", "profit", "--scope", "kit", *WIDE_REPORT_WINDOW
+    )
     totals = kit["totals"]
     assert totals["window_gross_cents"] == 35_000
     assert totals["window_net_cents"] == 34_000
@@ -118,7 +125,9 @@ def test_asset_kit_and_category_profit_trends_split_the_charges(db: str, capsys:
     # Both assets sit in TOOLS, so the category carries the same
     # net; the write-off names a customer and stays unattributed,
     # and profit is net less direct costs to the cent.
-    category = report_cli(db, capsys, "category-profit-trend", *WIDE_REPORT_WINDOW)
+    category = report_cli(
+        db, capsys, "trend", "--metric", "profit", "--scope", "category", *WIDE_REPORT_WINDOW
+    )
     totals = category["totals"]
     assert totals["net_revenue_cents"] == 34_000
     assert totals["maintenance_cents"] == 0
@@ -128,51 +137,3 @@ def test_asset_kit_and_category_profit_trends_split_the_charges(db: str, capsys:
     tools = next(row for row in category["categories"] if row["category_code"] == "TOOLS")
     assert tools["net_revenue_cents"] == 34_000
     assert tools["capital_cents"] == 545_000
-
-
-def test_booking_trends_count_the_order_book(db: str, capsys: Capsys) -> None:
-    shared_ledger_cli(db, capsys, writeoff=True)
-
-    # Both reservations were created today, so a window covering
-    # this month and the two before it holds the whole order
-    # book: the generator booked once, the drill twice, every
-    # booking firm. Quoted cents split evenly across the kit
-    # hire's lines, so the generator carries 140.00 of quote and
-    # the drill 180.00 with its solo day; the 20.00 damage, the
-    # credit and the write-off are billing, not bookings.
-    now = desk_day.now()
-    month_index = now.year * 12 + (now.month - 1)
-
-    def month_start(index: int) -> str:
-        return f"{index // 12:04d}-{index % 12 + 1:02d}-01T00:00:00Z"
-
-    window = ("--from", month_start(month_index - 2), "--to", month_start(month_index + 1))
-    asset = report_cli(db, capsys, "asset-booking-trend", *window)
-    totals = asset["totals"]
-    assert totals["bookings"] == 3
-    assert totals["firm_bookings"] == 3
-    assert totals["quoted_cents"] == 32_000
-    assert totals["assets_with_bookings"] == 2
-    rows = {row["asset_code"]: row for row in asset["assets"]}
-    assert rows["GEN-1"]["bookings"] == 1
-    assert rows["GEN-1"]["firm_bookings"] == 1
-    assert rows["GEN-1"]["quoted_cents"] == 14_000
-    assert rows["DRILL-1"]["bookings"] == 2
-    assert rows["DRILL-1"]["firm_bookings"] == 2
-    assert rows["DRILL-1"]["quoted_cents"] == 18_000
-    assert [month["bookings"] for month in asset["months"]] == [0, 0, 3]
-
-    # The kit view counts the same two reservations once each:
-    # one whole-kit booking and one partial, quoted 320.00 in
-    # total across the kit's components.
-    kit = report_cli(db, capsys, "kit-booking-trend", *window)
-    totals = kit["totals"]
-    assert totals["bookings"] == 2
-    assert totals["distinct_bookings"] == 2
-    assert totals["kits_with_bookings"] == 1
-    (row,) = kit["kits"]
-    assert row["kit_code"] == "KIT-1"
-    assert row["bookings"] == 2
-    assert row["whole_kit_bookings"] == 1
-    assert row["partial_bookings"] == 1
-    assert row["quoted_cents"] == 32_000

@@ -38,9 +38,22 @@ from pathlib import Path
 
 import pytest
 
-from kitward.ledger_reports import customer_statement
-from kitward.store import Store
-from test_webui import Screen, add_registry, assert_ok, assert_refused, form_fields, rows
+from money_screen_helpers import (
+    assert_invoice,
+    checkout,
+    december_counter_shop,
+    hire_and_return,
+    pay,
+    pay_and_refund,
+    payments_of,
+    refund,
+    refunds_of,
+    return_asset,
+    stale_form,
+    statement_of,
+)
+from money_screen_helpers import book_reservation as book
+from test_webui import Screen, assert_refused, form_fields, rows
 
 
 @pytest.fixture(autouse=True)
@@ -48,89 +61,34 @@ def pinned_today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("kitward.store.shop_today", lambda store: date(2026, 12, 30))
 
 
-def make_shop(tmp_path: Path, timezone: str = "Africa/Cairo") -> Screen:
-    screen = Screen(tmp_path / "kitward.db")
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": timezone,
-                "currency": "EGP",
-                "tax_percent": "0",
-                "terms_days": "14",
-            },
-        )
-    )
-    add_registry(screen)
-    assert_ok(
-        screen.post(
-            "/customer",
-            {"code": "CUST-1", "name": "Harbor Build", "contact": "", "credit_limit": "300.00"},
-        )
-    )
-    return screen
-
-
-def book(screen: Screen, starts: str, ends: str) -> str:
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": starts,
-                "ends_on": ends,
-            },
-        )
-    )
-    reservation_id = rows(screen.db_path, "SELECT MAX(id) FROM reservations")[0][0]
-    return f"/reservations/{reservation_id}"
-
-
 def statement(screen: Screen, starts: str, ends: str) -> dict:
-    with Store.open(screen.db_path) as store:
-        return customer_statement(store, "CUST-1", starts, ends)
+    return statement_of(screen, "CUST-1", starts, ends)
 
 
 def test_case1_deposit_refund_by_deposit_method_refused(tmp_path: Path) -> None:
-    screen = make_shop(tmp_path)
+    screen = december_counter_shop(tmp_path, asset=None)
     base = book(screen, "2026-12-27", "2026-12-29")
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-27T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-29T09:00", "damage": "0.00", "cleaning": "0.00"}
-        )
-    )
+    hire_and_return(screen, base, "2026-12-27T09:00", "2026-12-29T09:00", "0.00")
 
     refused = assert_refused(
         screen.post(f"{base}/refund-deposit", {"amount": "100.00", "method": "deposit"})
     )
     assert "deposit" in refused.text.lower()
-    assert rows(screen.db_path, "SELECT kind, method, amount_cents FROM payments ORDER BY id") == [
-        ("deposit", "", 10000)
-    ]
-    invoice = screen.get(f"{base}/invoice").text
-    assert "Balance due 50.00 EGP" in invoice
+    assert payments_of(screen) == [("deposit", "", 10000)]
+    assert_invoice(screen, base, "Balance due 50.00 EGP")
 
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "50.00", "method": "cash"}))
-    stale = form_fields(screen.get().text, f"{base}/refund-deposit")
-    stale.update({"amount": "1.00", "method": "cash"})
-    assert_ok(screen.post(f"{base}/pay", {"amount": "50.00", "method": "deposit"}))
+    refund(screen, base, "50.00")
+    stale = stale_form(screen, f"{base}/refund-deposit", amount="1.00", method="cash")
+    pay(screen, base, "50.00", "deposit")
     assert_refused(screen.submit(f"{base}/refund-deposit", stale))
-    invoice = screen.get(f"{base}/invoice").text
-    assert "Paid 50.00 EGP" in invoice
-    assert "Balance due 0.00 EGP" in invoice
-    assert rows(
-        screen.db_path,
-        "SELECT kind, method, amount_cents FROM payments WHERE kind = 'refund' ORDER BY id",
-    ) == [("refund", "cash", 5000)]
+    assert_invoice(screen, base, "Paid 50.00 EGP", "Balance due 0.00 EGP")
+    assert refunds_of(screen) == [("refund", "cash", 5000)]
 
 
 def test_case2_dubai_month_boundary(tmp_path: Path) -> None:
-    screen = make_shop(tmp_path, timezone="Asia/Dubai")
+    screen = december_counter_shop(tmp_path, timezone="Asia/Dubai", asset=None)
     base = book(screen, "2026-04-01", "2026-04-03")
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-04-01T00:30"}))
+    checkout(screen, base, "2026-04-01T00:30")
 
     march = statement(screen, "2026-02-28T20:00:00Z", "2026-03-31T20:00:00Z")
     assert march["lines"] == []
@@ -146,20 +104,16 @@ def test_case2_dubai_month_boundary(tmp_path: Path) -> None:
     assert april["closing_balance_cents"] == 5000
     assert april["closing_custody_held_cents"] == 10000
 
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-04-03T09:00", "damage": "10.00", "cleaning": "0.00"}
-        )
-    )
+    return_asset(screen, base, "2026-04-03T09:00", "10.00", cleaning="0.00")
     april = statement(screen, "2026-03-31T20:00:00Z", "2026-04-30T20:00:00Z")
     assert april["closing_balance_cents"] == 6000
     assert april["closing_custody_held_cents"] == 10000
 
 
-def test_case10_overdue_out_deposit_refund_refused(tmp_path: Path) -> None:
-    screen = make_shop(tmp_path)
+def test_case10_overdue_out_deposit_refused(tmp_path: Path) -> None:
+    screen = december_counter_shop(tmp_path, asset=None)
     base = book(screen, "2026-12-27", "2026-12-29")
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-27T09:00"}))
+    checkout(screen, base, "2026-12-27T09:00")
 
     page = screen.get().text
     assert f'action="{base}/return"' in page
@@ -170,20 +124,11 @@ def test_case10_overdue_out_deposit_refund_refused(tmp_path: Path) -> None:
         ("deposit", 10000)
     ]
 
-    assert_ok(screen.post(f"{base}/pay", {"amount": "20.00", "method": "cash"}))
-    invoice = screen.get(f"{base}/invoice").text
-    assert "Balance due 30.00 EGP" in invoice
+    pay(screen, base, "20.00", "cash")
+    assert_invoice(screen, base, "Balance due 30.00 EGP")
     assert f'action="{base}/return"' in screen.get().text
 
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-30T09:00", "damage": "0.00", "cleaning": "0.00"}
-        )
-    )
-    invoice = screen.get(f"{base}/invoice").text
-    assert "Total 75.00 EGP" in invoice
-    assert "Balance due 55.00 EGP" in invoice
-    assert_ok(screen.post(f"{base}/pay", {"amount": "55.00", "method": "cash"}))
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "100.00", "method": "cash"}))
-    invoice = screen.get(f"{base}/invoice").text
-    assert "Balance due 0.00 EGP" in invoice
+    return_asset(screen, base, "2026-12-30T09:00", "0.00", cleaning="0.00")
+    assert_invoice(screen, base, "Total 75.00 EGP", "Balance due 55.00 EGP")
+    pay_and_refund(screen, base, pay_amount="55.00", due=None)
+    assert_invoice(screen, base, "Balance due 0.00 EGP")

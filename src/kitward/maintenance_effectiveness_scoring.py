@@ -13,17 +13,18 @@ from typing import Any
 
 from kitward import markers
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
-from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
+from kitward.errors import ValidationError
+from kitward.reports_support import checked_window_pair
+from kitward.store import Store, coded_id
 from kitward.timeparse import _FRACTIONAL as _FRACTIONAL
 from kitward.timeparse import UTC as UTC
 from kitward.timeparse import Instant as Instant
-from kitward.timeparse import require_window
 from kitward.trend_support import MAX_LIMIT as MAX_LIMIT
 from kitward.trend_support import MAX_WINDOW_DAYS as MAX_WINDOW_DAYS
 from kitward.trend_support import merged_seconds as merged_seconds
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as two_decimals
+from kitward.trend_support import threshold_band
 from kitward.validation import bounded_check, require_code
 
 MAX_REPEAT_DAYS = 365
@@ -32,7 +33,7 @@ BANDS = ("excellent", "effective", "mixed", "ineffective", "unrated")
 
 def instant(value: Instant, *, field: str) -> datetime:
     """An aware whole-second instant; fractions refused, not truncated."""
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         fractional_regex=True,
@@ -40,8 +41,6 @@ def instant(value: Instant, *, field: str) -> datetime:
         type_message=f"{field} must be a timezone-aware datetime",
         micro_message=f"{field} must not carry fractional seconds",
     )
-    assert result is not None  # a required instant never defaults
-    return result
 
 
 _bounded = bounded_check("{field} must be a whole number from {low} to {high}")
@@ -56,9 +55,7 @@ def checked(value: int | None, *, field: str, low: int, high: int) -> int | None
 
 def checked_window(starts_at: Instant, ends_at: Instant) -> tuple[datetime, datetime]:
     """The report window: aware instants, ordered, within the cap."""
-    start = instant(starts_at, field="starts_at")
-    end = instant(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, instant)
     if end - start > timedelta(days=MAX_WINDOW_DAYS):
         raise ValidationError(f"window must span at most {MAX_WINDOW_DAYS} days", code="bad_window")
     return start, end
@@ -71,12 +68,10 @@ def checked_filters(
     depot_filter = category_filter = None
     if depot_code is not None:
         depot_filter = require_code(depot_code, field="depot_code")
-        if store.fetch_one("SELECT id FROM depots WHERE code = ?", (depot_filter,)) is None:
-            raise NotFoundError(f"no depot with code {depot_filter!r}", code="depot_not_found")
+        coded_id(store, "depots", depot_filter)
     if category_code is not None:
         category_filter = require_code(category_code, field="category_code")
-        if store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_filter,)) is None:
-            raise NotFoundError(f"no category {category_filter!r}", code="category_not_found")
+        coded_id(store, "categories", category_filter, message="no category {code!r}")
     return depot_filter, category_filter
 
 
@@ -109,15 +104,8 @@ def blank() -> dict[str, Any]:
 def band(score: Fraction | None) -> str:
     if score is None:
         return "unrated"
-    return (
-        "excellent"
-        if score >= 85
-        else "effective"
-        if score >= 70
-        else "mixed"
-        if score >= 50
-        else "ineffective"
-    )
+    floors = ((85, "excellent"), (70, "effective"), (50, "mixed"))
+    return threshold_band(score, floors, "ineffective")
 
 
 def finish(figures: dict[str, Any]) -> dict[str, Any]:

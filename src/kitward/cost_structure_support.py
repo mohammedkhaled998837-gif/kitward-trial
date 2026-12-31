@@ -12,7 +12,7 @@ from datetime import datetime
 from fractions import Fraction
 
 from kitward.asset_report_support import UNATTRIBUTED as UNATTRIBUTED
-from kitward.errors import ValidationError
+from kitward.timeparse import month_labels
 from kitward.trend_support import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import moment as moment
@@ -23,18 +23,7 @@ COMPONENTS = ("maintenance", "writeoffs", "credits")
 
 
 def months(start: datetime, end: datetime) -> list[str]:
-    labels: list[str] = []
-    year, month = start.year, start.month
-    while (year, month) < (end.year, end.month) or (
-        (year, month) == (end.year, end.month) and end.day > 1
-    ):
-        labels.append(f"{year:04d}-{month:02d}")
-        month += 1
-        if month > 12:
-            year, month = year + 1, 1
-        if len(labels) > 600:
-            raise ValidationError("window spans more than 600 months", code="bad_window")
-    return labels
+    return month_labels(start, end, include_end_month=end.day > 1, max_months=600)
 
 
 def band(total_cost: int, net_revenue: int) -> str:

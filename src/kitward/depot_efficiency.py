@@ -38,6 +38,7 @@ from typing import Any
 
 from kitward import depot_performance
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import window_fields
 from kitward.depot_efficiency_data import WORK_KEYS as _WORK_KEYS
 from kitward.depot_efficiency_data import capital as _capital
 from kitward.depot_efficiency_data import throughput as _throughput
@@ -152,9 +153,7 @@ def efficiency_report(call: TrendCall) -> dict[str, Any]:
     money_keys = ("revenue_cents", "maintenance_cost_cents", "profit_cents")
     unattributed_money = {key: int(unattributed[key]) if unattributed else 0 for key in money_keys}
     return {
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "depots": ranked,
         "depot_count": len(depots),
         "rated_count": len(rated),

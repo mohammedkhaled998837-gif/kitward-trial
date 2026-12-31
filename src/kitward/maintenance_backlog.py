@@ -63,7 +63,6 @@ from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.backlog_rollups import _group_totals, _rollup
-from kitward.errors import ValidationError
 from kitward.maintenance_backlog_entries import judge_row as _judge_row
 from kitward.maintenance_backlog_entries import rank_entries as _rank_entries
 from kitward.maintenance_backlog_support import BANDS as _BANDS
@@ -71,6 +70,7 @@ from kitward.maintenance_backlog_support import BUCKETS as _BUCKETS
 from kitward.maintenance_backlog_support import STATES as _STATES
 from kitward.maintenance_backlog_support import Instant
 from kitward.maintenance_backlog_support import evaluation_instant as _evaluation_instant
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import register_filter_code as _filter_code
@@ -271,11 +271,9 @@ def overdue_backlog(
 
 def backlog_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat rows for CSV/table rendering, one per listed order."""
-    entries = report.get("entries") if isinstance(report, Mapping) else None
-    if not isinstance(entries, list) or any(
-        not isinstance(entry, Mapping) or "order_id" not in entry for entry in entries
-    ):
-        raise ValidationError("expected a maintenance backlog report", code="bad_report")
+    entries = _checked_report_entries(
+        report, "entries", "expected a maintenance backlog report", ("order_id",)
+    )
     return [
         {
             "rank": entry["rank"],

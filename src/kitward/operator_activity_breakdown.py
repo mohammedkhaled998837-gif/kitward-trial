@@ -17,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import grouped_by_key
 from kitward.timeparse import format_instant
 
 # Zero-filling a year of days is a readable report; zero-filling a
@@ -33,10 +34,7 @@ def share(part: int, total: int) -> float | None:
 
 
 def group(events: list[dict[str, Any]], key: str) -> dict[str, list[dict[str, Any]]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for event in events:
-        grouped.setdefault(str(event[key]), []).append(event)
-    return grouped
+    return grouped_by_key(events, key)
 
 
 def span(events: list[dict[str, Any]]) -> tuple[str | None, str | None]:

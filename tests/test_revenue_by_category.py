@@ -6,15 +6,14 @@ from datetime import datetime, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_reservation,
     instant_charge_row,
     raises_code,
@@ -65,10 +64,7 @@ def seed_world(store: Store) -> None:
     delivery 9,000 in Feb, 3,000 per line. R4 has no lines: other 777
     unattributed. Two charges sit outside the window.
     """
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST", active=0)
-    power, lift = insert_categories(store, "POWER", "LIFT")
-    insert_category(store, "EMPTY")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", east=0, empty=True)
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", south, power)

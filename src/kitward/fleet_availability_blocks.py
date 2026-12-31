@@ -15,6 +15,7 @@ from typing import Any
 from kitward import markers
 from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
 from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import asset_head
 from kitward.asset_report_support import checked_int as checked_int
 from kitward.asset_report_support import require_registered as require_registered
 from kitward.errors import ValidationError
@@ -138,11 +139,7 @@ def entry(
 ) -> dict[str, Any]:
     horizon_seconds = int((horizon_end - as_of).total_seconds())
     base = {
-        "asset_code": row["code"],
-        "name": row["name"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
+        **asset_head(row),
         "daily_rate_cents": int(row["daily_rate_cents"]),
         "replacement_cents": int(row["replacement_cents"]),
     }

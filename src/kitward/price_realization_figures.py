@@ -12,6 +12,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.trend_support import percent as percent
 from kitward.trend_support import proportional_allocate as _allocate
 from kitward.trend_support import rounded as rounded
@@ -117,8 +118,7 @@ def rental_entries(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
 
     entries.sort(key=sort_key)
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
     return entries
 
 

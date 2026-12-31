@@ -66,7 +66,8 @@ from fractions import Fraction
 from typing import Any
 
 from kitward import quote_followup
-from kitward.errors import ValidationError
+from kitward.asset_report_support import band_counts as _band_counts
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.revenue_forecast_accuracy_cohort import WEEK as _WEEK
 from kitward.revenue_forecast_accuracy_cohort import load as _load
 from kitward.revenue_forecast_accuracy_cohort import quote_status_at as _quote_status_at
@@ -198,9 +199,7 @@ def forecast_accuracy_report(
     ]
     totals = _metrics(entries)
     totals["provisional_entries"] = sum(1 for e in entries if e["provisional_rentals"] > 0)
-    totals["band_counts"] = {
-        band: sum(1 for lead in by_lead if lead["band"] == band) for band in _BANDS
-    }
+    totals["band_counts"] = _band_counts(by_lead, _BANDS)
     return {
         "as_of": format_instant(anchor),
         "origins": origin_count,
@@ -229,9 +228,6 @@ def forecast_accuracy_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     A mapping that did not come from :func:`forecast_accuracy_report`
     is refused rather than guessed at.
     """
-    entries = report.get("entries") if isinstance(report, Mapping) else None
-    if not isinstance(entries, list):
-        raise ValidationError("report must come from forecast_accuracy_report", code="bad_report")
     keys = (
         "origin",
         "target_week_start",
@@ -247,11 +243,7 @@ def forecast_accuracy_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         "ape_percent",
         "baseline_cents",
     )
-    rows: list[dict[str, Any]] = []
-    for entry in entries:
-        if not isinstance(entry, Mapping) or any(key not in entry for key in keys):
-            raise ValidationError(
-                "report must come from forecast_accuracy_report", code="bad_report"
-            )
-        rows.append({key: entry[key] for key in keys})
-    return rows
+    entries = _checked_report_entries(
+        report, "entries", "report must come from forecast_accuracy_report", keys
+    )
+    return [{key: entry[key] for key in keys} for entry in entries]

@@ -28,8 +28,9 @@ from typing import Any
 
 from kitward import depreciation
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import aware_instant, format_instant, require_window
+from kitward.timeparse import aware_instant, format_instant
 from kitward.trend_support import Instant as Instant
 from kitward.validation import require_int
 
@@ -80,9 +81,14 @@ def valuation_series(
     instant each was seen.
     """
     step = require_int(step_days, field="step_days", minimum=1, maximum=MAX_STEP_DAYS)
-    start = _instant(starts, field="starts")
-    end = _instant(ends, field="ends")
-    require_window(start, end, field="valuation window")
+    start, end = checked_window_pair(
+        starts,
+        ends,
+        _instant,
+        starts_field="starts",
+        ends_field="ends",
+        window_field="valuation window",
+    )
     moments = _sample_points(start, end, step)
 
     points: list[dict[str, Any]] = []

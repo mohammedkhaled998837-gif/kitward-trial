@@ -7,16 +7,15 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     raises_code,
 )
 from conftest import margin_rental_row as _rental
@@ -30,9 +29,7 @@ END = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
-    insert_category(store, "EMPTY")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", empty=True)
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     alpha = insert_customer(store, "ALPHA")

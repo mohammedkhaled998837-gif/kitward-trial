@@ -40,7 +40,7 @@ from kitward.booking_cancellation_support import stats as _stats
 from kitward.booking_cancellation_support import summarise as _summarise
 from kitward.booking_cancellation_support import values as _values
 from kitward.bookings import RESERVATION_STATUSES
-from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
@@ -197,16 +197,15 @@ def customer_cancellations(
 
 def cancellation_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten the per-customer ranking for CSV/table rendering."""
-    if not isinstance(report, Mapping) or "by_customer" not in report:
-        raise ValidationError("not a booking cancellation report", code="bad_report")
+    entries = _checked_report_entries(
+        report, "by_customer", "not a booking cancellation report", ("customer_code",)
+    )
     keys = ["customer_code", "reservation_count", "cancelled_count"]
     keys += ["cancellation_rate_percent", "quoted_cents", "cancelled_quoted_cents"]
     keys += ["cancelled_quoted_share_percent", "cancelled_deposit_cents"]
     keys += ["released_asset_seconds", "released_asset_days"]
     rows = []
-    for row in report["by_customer"]:
-        if not isinstance(row, Mapping) or "customer_code" not in row:
-            raise ValidationError("not a booking cancellation report", code="bad_report")
+    for row in entries:
         flat = {key: row[key] for key in keys}
         flat.update(mean_notice_seconds=row["notice"]["mean_seconds"])
         flat.update(median_notice_seconds=row["notice"]["median_seconds"])

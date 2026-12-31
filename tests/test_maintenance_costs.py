@@ -17,6 +17,7 @@ from conftest import (
     insert_reservation,
     order_row,
     raises_code,
+    report_by_code,
 )
 from kitward import maintenance_costs
 from kitward.errors import NotFoundError, ValidationError
@@ -165,17 +166,13 @@ def world(store: Store) -> Store:
     return store
 
 
-def _by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {row["asset_code"]: row for row in report["assets"]}
-
-
 def test_asset_figures_exact(world: Store) -> None:
     report = maintenance_costs.maintenance_cost_report(world, START, END)
     assert report["starts_at"] == "2026-02-01T00:00:00Z"
     assert report["ends_at"] == "2026-03-01T00:00:00Z"
     assert report["window_seconds"] == 28 * 86400
     assert [row["asset_code"] for row in report["assets"]] == ["EXC-1", "GEN-1", "GEN-2", "IDLE-1"]
-    rows = _by_code(report)
+    rows = report_by_code(report, "assets", "asset_code")
 
     gen1 = rows["GEN-1"]
     assert gen1["maintenance_orders"] == 3
@@ -288,10 +285,10 @@ def test_category_and_total_rollups_exact(world: Store) -> None:
 def test_repeat_window_is_configurable(world: Store) -> None:
     # Gaps of 14 and 17 days: repeats at 90 days, none at 10.
     narrow = maintenance_costs.maintenance_cost_report(world, START, END, repeat_window_days=10)
-    assert _by_code(narrow)["GEN-1"]["repeat_failures"] == 0
+    assert report_by_code(narrow, "assets", "asset_code")["GEN-1"]["repeat_failures"] == 0
     assert narrow["totals"]["assets_with_repeats"] == 0
     exact = maintenance_costs.maintenance_cost_report(world, START, END, repeat_window_days=14)
-    assert _by_code(exact)["GEN-1"]["repeat_failures"] == 1
+    assert report_by_code(exact, "assets", "asset_code")["GEN-1"]["repeat_failures"] == 1
 
 
 def test_filters_and_iso_text_window(world: Store) -> None:

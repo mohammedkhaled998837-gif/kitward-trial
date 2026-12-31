@@ -24,16 +24,15 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from kitward import damage_waiver
 from kitward.deposit_balance import _weights as _weights
-from kitward.errors import NotFoundError, StateError, ValidationError
-from kitward.ledger import insert_charge, rental_row, reservation_lines
+from kitward.errors import StateError, ValidationError
+from kitward.ledger import rental_row, reservation_lines
 from kitward.money import format_money
-from kitward.rentals_checks import LATE_GRACE
+from kitward.rentals_checks import LATE_GRACE, out_rental, return_charges
 from kitward.rentals_checks import checked_id as _checked_id
 from kitward.rentals_checks import checked_nonnegative_cents as _checked_nonnegative_cents
 from kitward.rentals_checks import require_aware as _require_aware
-from kitward.store import Store, refuse_future_money_event, utc_now
+from kitward.store import Store, coded_id, refuse_future_money_event, utc_now
 from kitward.timeparse import format_instant, late_days, parse_instant, zone_or_refuse
 from kitward.turnaround import queue_returned_assets
 from kitward.validation import optional_text, require_actor, require_code
@@ -113,19 +112,7 @@ def partial_return(
     refuse_future_money_event(store, returned_at, event="return")
     with store.transaction():
         zone = _zone(store, display_timezone)
-        rental = rental_row(store, rental_id)
-        if rental["status"] != "out":
-            raise StateError(
-                f"rental {rental_id} is {rental['status']}, not out; nothing on it can be returned",
-                code="not_out",
-            )
-        checked_out_at = parse_instant(str(rental["checked_out_at"]), field="checked_out_at")
-        if returned_at < checked_out_at:
-            raise ValidationError(
-                f"returned_at {format_instant(returned_at)} is before checkout "
-                f"{rental['checked_out_at']}",
-                code="return_before_checkout",
-            )
+        rental = out_rental(store, rental_id, returned_at, refusal="nothing on it can be returned")
         lines = reservation_lines(store, int(rental["reservation_id"]))
         by_code = {str(line["asset_code"]): line for line in lines}
         already = returned_asset_ids(store, rental_id)
@@ -133,9 +120,7 @@ def partial_return(
         for code in codes:
             line = by_code.get(code)
             if line is None:
-                exists = store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,))
-                if exists is None:
-                    raise NotFoundError(f"asset {code!r} does not exist", code="not_found")
+                coded_id(store, "assets", code, exists_message=True)
                 raise ValidationError(
                     f"asset {code!r} is not on rental {rental_id}", code="asset_not_on_rental"
                 )
@@ -154,48 +139,19 @@ def partial_return(
         days_late = late_days(due_at, returned_at, grace=LATE_GRACE)
         daily_total = sum(int(line["daily_rate_cents"]) for line in returning)
         late_cents = days_late * daily_total
-        charges_added: list[dict[str, Any]] = []
-        if late_cents > 0:
-            charges_added.append(
-                insert_charge(
-                    store,
-                    rental_id,
-                    "late",
-                    late_cents,
-                    f"{days_late} late day(s) at {format_money(daily_total)} per day "
-                    f"for {', '.join(codes)}",
-                    event_at=returned_at,
-                )
-            )
-        # Damage goes through the same waiver assessment as a full
-        # return: the cap is once per rental, spent across both paths.
-        damage_charged, damage_waived, waiver = damage_waiver.assess_damage(
-            store, rental_id, int(rental["reservation_id"]), damage_cents
+        charges_added, damage_charged, damage_waived = return_charges(
+            store,
+            rental,
+            late_cents=late_cents if late_cents > 0 else None,
+            late_note=(
+                f"{days_late} late day(s) at {format_money(daily_total)} per day "
+                f"for {', '.join(codes)}"
+            ),
+            damage_cents=damage_cents,
+            cleaning_cents=cleaning_cents,
+            note=note,
+            returned_at=returned_at,
         )
-        if damage_charged > 0:
-            damage_note = note or "damage"
-            if damage_waived > 0:
-                damage_note += (
-                    f"; damage waiver capped assessed {format_money(damage_cents)} "
-                    f"at {format_money(waiver['cap_cents'])}, "
-                    f"shop absorbed {format_money(damage_waived)}"
-                )
-            charges_added.append(
-                insert_charge(
-                    store, rental_id, "damage", damage_charged, damage_note, event_at=returned_at
-                )
-            )
-        if cleaning_cents > 0:
-            charges_added.append(
-                insert_charge(
-                    store,
-                    rental_id,
-                    "cleaning",
-                    cleaning_cents,
-                    note or "cleaning",
-                    event_at=returned_at,
-                )
-            )
         # Damage/cleaning belong to the event, not to one line; they are
         # recorded on the first line's row so the event total is stored
         # exactly once and the rows still sum to the charges.

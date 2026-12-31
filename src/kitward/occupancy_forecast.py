@@ -51,6 +51,7 @@ from kitward.occupancy_forecast_week import (
     _week_row,
 )
 from kitward.occupancy_forecast_week import _status as _status
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store, utc_now
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
@@ -255,13 +256,11 @@ def occupancy_forecast(
 def occupancy_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten to one row per cell/week for CSV/table; foreign
     mappings are refused rather than guessed at."""
-    cells = report.get("cells") if isinstance(report, Mapping) else None
-    if not isinstance(cells, list):
-        raise ValidationError("report must come from occupancy_forecast", code="bad_report")
+    cells = _checked_report_entries(
+        report, "cells", "report must come from occupancy_forecast", list_keys=("weeks",)
+    )
     rows: list[dict[str, Any]] = []
     for cell in cells:
-        if not isinstance(cell, Mapping) or not isinstance(cell.get("weeks"), list):
-            raise ValidationError("report must come from occupancy_forecast", code="bad_report")
         for week in cell["weeks"]:
             if not isinstance(week, Mapping):
                 raise ValidationError("report must come from occupancy_forecast", code="bad_report")

@@ -7,18 +7,16 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_reservations, seed_returned_rentals
 from conftest import (
     UTC,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
-    insert_reservation,
     insert_returned_rental,
     raises_code,
     unchanged,
@@ -34,62 +32,49 @@ END = "2026-04-01T00:00:00Z"
 
 def seed_world(store: Store) -> dict[str, int]:
     """Jan-Mar 2026: 10 booked days in Jan, 20 in Feb, 30 in Mar."""
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     # January: GEN-1 Mon 5 Jan to Thu 15 Jan, ten days.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(gen1, 10000)],
-        starts_at="2026-01-05T00:00:00Z",
-        ends_at="2026-01-15T00:00:00Z",
-        quoted_cents=100000,
+        [(customer, [(gen1, 10000)], "2026-01-05T00:00:00Z", "2026-01-15T00:00:00Z", 100000)],
     )
     # February: GEN-1 Sun 1 Feb to Sat 21 Feb, twenty days, returned.
-    insert_returned_rental(
+    # March: GEN-2 Sun 1 Mar to Tue 31 Mar, thirty days, returned.
+    seed_returned_rentals(
         store,
-        2,
-        customer,
-        [gen1],
-        checked_out_at="2026-02-01T00:00:00Z",
-        due_at="2026-02-21T00:00:00Z",
-        deposit_held_cents=50000,
+        [
+            (2, customer, [gen1], "2026-02-01T00:00:00Z", "2026-02-21T00:00:00Z", 50000),
+            (3, customer, [gen2], "2026-03-01T00:00:00Z", "2026-03-31T00:00:00Z", 50000),
+        ],
     )
     insert_charge(store, 2, "rental", 280000, "2026-02-10T00:00:00Z")
     insert_charge(store, 2, "damage", -10000, "2026-02-20T00:00:00Z")
-    # March: GEN-2 Sun 1 Mar to Tue 31 Mar, thirty days, returned.
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [gen2],
-        checked_out_at="2026-03-01T00:00:00Z",
-        due_at="2026-03-31T00:00:00Z",
-        deposit_held_cents=50000,
-    )
     insert_charge(store, 3, "rental", 310000, "2026-03-15T00:00:00Z")
     # Draft and cancelled bookings never count as demand.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(saw, 2500)],
-        starts_at="2026-01-05T00:00:00Z",
-        ends_at="2026-01-25T00:00:00Z",
-        status="draft",
-        quoted_cents=50000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(saw, 2500)],
-        starts_at="2026-02-01T00:00:00Z",
-        ends_at="2026-02-21T00:00:00Z",
-        status="cancelled",
-        quoted_cents=50000,
+        [
+            (
+                customer,
+                [(saw, 2500)],
+                "2026-01-05T00:00:00Z",
+                "2026-01-25T00:00:00Z",
+                50000,
+                "draft",
+            ),
+            (
+                customer,
+                [(saw, 2500)],
+                "2026-02-01T00:00:00Z",
+                "2026-02-21T00:00:00Z",
+                50000,
+                "cancelled",
+            ),
+        ],
     )
     return {"gen1": gen1, "gen2": gen2, "saw": saw, "customer": customer}
 
@@ -238,23 +223,14 @@ def test_clipping_overlap_and_partial_days(store: Store) -> None:
     power = insert_category(store, "POWER")
     customer = insert_customer(store, "CUST-1")
     gen1 = insert_asset(store, "GEN-1", north, power)
-    # Straddles the window start and the January/February boundary.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(gen1, 10000)],
-        starts_at="2026-01-30T12:00:00Z",
-        ends_at="2026-02-02T12:00:00Z",
-        quoted_cents=30000,
-    )
-    # Overlapping line on the same asset merges, never double counts.
-    insert_reservation(
-        store,
-        customer,
-        [(gen1, 10000)],
-        starts_at="2026-02-01T00:00:00Z",
-        ends_at="2026-02-03T00:00:00Z",
-        quoted_cents=20000,
+        [
+            # Straddles the window start and the January/February boundary.
+            (customer, [(gen1, 10000)], "2026-01-30T12:00:00Z", "2026-02-02T12:00:00Z", 30000),
+            # Overlapping line on the same asset merges, never double counts.
+            (customer, [(gen1, 10000)], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z", 20000),
+        ],
     )
     report = seasonality_report(store, "2026-01-31T00:00:00Z", "2026-02-03T00:00:00Z")
     months = by_name(report["months"])

@@ -22,6 +22,7 @@ from conftest import (
     extend_rental_cli,
     group_balances_cli,
     hire_cli,
+    hire_february_cli,
     pay_rental_cli,
     refund_deposit_cli,
     report_cli,
@@ -106,15 +107,7 @@ def test_kit_bundle_preview_extension_and_invoice(db: str, capsys: Capsys) -> No
 
 def test_cash_revenue_and_lifetime_agree_after_writeoff(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
-    _, rental_id = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "DRILL-1",
-        deposit="100.00",
-    )
+    _, rental_id = hire_february_cli(db, capsys, "DRILL-1", "100.00")
     # Rental 50.00 plus 10.00 damage; 45.00 cash and a 15.00 writeoff
     # settle it, and the deposit goes back whole.
     return_rental_cli(db, capsys, str(rental_id), at="2026-02-04T09:00:00Z", damage="10.00")
@@ -179,15 +172,7 @@ def test_group_balances_exposure_and_reminders(db: str, capsys: Capsys) -> None:
 
     # Each customer hires the drill for two days (50.00). CUST-1 pays
     # nothing; CUST-2 pays 20.00 and still owes 30.00.
-    _, first_rental = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "DRILL-1",
-        deposit="100.00",
-    )
+    _, first_rental = hire_february_cli(db, capsys, "DRILL-1", "100.00")
     return_rental_cli(db, capsys, str(first_rental), at="2026-02-04T09:00:00Z")
     # Returned kit sits in turnaround until marked ready; the next
     # hire cannot confirm or check out before that (README depot control).

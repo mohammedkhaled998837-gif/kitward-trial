@@ -21,8 +21,9 @@ from kitward.markers import (
     parse_detail,
     stored_moment,
 )
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_int, require_text
 
 FILED_ACTION = "insurance_claim.filed"
@@ -53,9 +54,9 @@ def _parse_policy_snapshot(value: Any) -> dict[str, Any] | None:
         policy_number = require_text(value["policy_number"], field="policy_number", max_length=100)
         premium = checked_cents(value["premium_cents"], field="premium_cents")
         excess = checked_cents(value["excess_cents"], field="excess_cents")
-        starts = _moment(value["starts_at"], field="starts_at")
-        ends = _moment(value["ends_at"], field="ends_at")
-        require_window(starts, ends, field="policy window")
+        starts, ends = checked_window_pair(
+            value["starts_at"], value["ends_at"], _moment, window_field="policy window"
+        )
     except (KeyError, ValidationError):
         return None
     return {

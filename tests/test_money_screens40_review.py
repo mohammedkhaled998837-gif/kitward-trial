@@ -37,16 +37,21 @@ from pathlib import Path
 
 import pytest
 
-from conftest import Capsys, run_cli_json
-from test_webui import (
-    GOOD_CUSTOMER,
-    add_registry,
-    assert_ok,
-    assert_refused,
-    import_customers,
-    make_screen,
-    rows,
+from conftest import Capsys
+from money_screen_helpers import (
+    assert_invoice,
+    book_reservation,
+    cli_correct_refused,
+    cli_pay_rental,
+    cli_refund_deposit,
+    correct_payment,
+    hire_and_return,
+    money_shop,
+    pay,
+    payments_of,
+    refund,
 )
+from test_webui import assert_refused, rows
 
 ZERO_WIDTH = "depo\u200bsit"
 FULLWIDTH = "\uff44\uff45\uff50\uff4f\uff53\uff49\uff54"
@@ -61,31 +66,12 @@ def pinned_today(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_deposit_refund_method_spellings_and_correction(tmp_path: Path, capsys: Capsys) -> None:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(screen, GOOD_CUSTOMER)
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-23",
-            },
-        )
-    )
-    reservation_id = rows(screen.db_path, "SELECT MAX(id) FROM reservations")[0][0]
-    base = f"/reservations/{reservation_id}"
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-20T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-23T09:00", "damage": "15.00", "cleaning": "0.00"}
-        )
-    )
+    screen = money_shop(tmp_path)
+    base = book_reservation(screen, "2026-12-20", "2026-12-23")
+    hire_and_return(screen, base, "2026-12-20T09:00", "2026-12-23T09:00", "15.00")
     rental_id = str(rows(screen.db_path, "SELECT MAX(id) FROM rentals")[0][0])
     db = str(screen.db_path)
-    assert "Balance due 90.00 EGP" in screen.get(f"{base}/invoice").text
+    assert_invoice(screen, base, "Balance due 90.00 EGP")
 
     for method in (
         " Deposit ",
@@ -101,99 +87,45 @@ def test_deposit_refund_method_spellings_and_correction(tmp_path: Path, capsys: 
             screen.post(f"{base}/refund-deposit", {"amount": "10.00", "method": method})
         )
         assert "deposit" in refused.text.lower()
-        assert rows(screen.db_path, "SELECT kind, method, amount_cents FROM payments") == [
-            ("deposit", "", 10000)
-        ]
+        assert payments_of(screen) == [("deposit", "", 10000)]
     for method in ("DePoSiT", ZERO_WIDTH):
-        code, document = run_cli_json(
-            db,
-            capsys,
-            "rental",
-            "refund-deposit",
-            rental_id,
-            "--amount",
-            "10.00",
-            "--method",
-            method,
-        )
+        code, document = cli_refund_deposit(db, capsys, rental_id, "10.00", method)
         assert code != 0, document
         assert document["error"] == "bad_choice"
         assert rows(screen.db_path, "SELECT COUNT(*) FROM payments") == [(1,)]
-    assert "Balance due 90.00 EGP" in screen.get(f"{base}/invoice").text
+    assert_invoice(screen, base, "Balance due 90.00 EGP")
 
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "25.00", "method": "card"}))
-    code, document = run_cli_json(
-        db,
-        capsys,
-        "rental",
-        "refund-deposit",
-        rental_id,
-        "--amount",
-        "15.00",
-        "--method",
-        "bank transfer",
-    )
+    refund(screen, base, "25.00", "card")
+    code, document = cli_refund_deposit(db, capsys, rental_id, "15.00", "bank transfer")
     assert code == 0, document
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "10.00", "method": "ca\u200bsh"}))
+    refund(screen, base, "10.00", "ca\u200bsh")
     home = screen.get().text
     assert "balance due including tax 90.00 EGP" in home
     assert "refunded 50.00 EGP" in home
     assert "remaining 50.00 EGP" in home
 
-    assert_ok(screen.post(f"{base}/pay", {"amount": "40.00", "method": ZERO_WIDTH}))
+    pay(screen, base, "40.00", ZERO_WIDTH)
     home = screen.get().text
     assert "balance due including tax 50.00 EGP" in home
     assert "applied to balance 40.00 EGP, remaining 10.00 EGP" in home
 
-    code, document = run_cli_json(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "11.00",
-        "--rental",
-        rental_id,
-        "--method",
-        FULLWIDTH,
-    )
+    code, document = cli_pay_rental(db, capsys, "CUST-1", rental_id, "11.00", FULLWIDTH)
     assert code != 0, document
     assert document["error"] == "deposit_exceeded"
     assert "10.00" in document["message"]
 
-    assert_ok(screen.post(f"{base}/correct-payment", {"amount": "15.00", "method": FULLWIDTH}))
+    correct_payment(screen, base, "15.00", FULLWIDTH)
     home = screen.get().text
     assert "balance due including tax 65.00 EGP" in home
     assert "applied to balance 25.00 EGP, remaining 25.00 EGP" in home
 
-    code, document = run_cli_json(
-        db,
-        capsys,
-        "rental",
-        "pay",
-        "--customer",
-        "CUST-1",
-        "--amount",
-        "26.00",
-        "--kind",
-        "refund",
-        "--rental",
-        rental_id,
-        "--method",
-        ZERO_WIDTH,
-        "--note",
-        "payment correction",
-    )
-    assert code != 0, document
+    document = cli_correct_refused(db, capsys, rental_id, "26.00", ZERO_WIDTH)
     assert document["error"] == "refund_exceeds_applied_deposit"
     assert "25.00" in document["message"]
 
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "25.00", "method": "cash"}))
-    assert_ok(screen.post(f"{base}/pay", {"amount": "65.00", "method": "cash"}))
-    invoice = screen.get(f"{base}/invoice").text
-    assert "Balance due 0.00 EGP" in invoice
+    refund(screen, base, "25.00")
+    pay(screen, base, "65.00", "cash")
+    assert_invoice(screen, base, "Balance due 0.00 EGP")
     assert rows(
         screen.db_path,
         "SELECT method, amount_cents FROM payments "

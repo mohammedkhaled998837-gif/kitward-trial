@@ -41,14 +41,12 @@ TASK_KEYS: tuple[str, ...] = tuple(DEFAULT_HANDLING_MINUTES)
 
 def moment(value: Instant, *, field: str) -> datetime:
     """A whole-second instant; fractional or offset-less refused."""
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         fractional_message=f"{field} must be a whole second",
         naive_message=f"{field} must carry a UTC offset",
     )
-    assert result is not None  # a required instant never defaults
-    return result
 
 
 _bounded = bounded_check("{field} must be a whole number from {low} to {high}")

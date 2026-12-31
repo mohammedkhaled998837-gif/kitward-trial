@@ -56,7 +56,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
 from kitward.seasonal_demand_cohort import checked_limit as _checked_limit
 from kitward.seasonal_demand_cohort import demand_by_category_month as _demand_by_category_month
 from kitward.seasonal_demand_profile import MONTH_NAMES, SEASONS
@@ -65,7 +68,7 @@ from kitward.seasonal_demand_profile import percent as _percent
 from kitward.seasonal_demand_profile import profile as _profile
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import aware_moment as _moment
 from kitward.trend_support import category_depot_filters as _filters
@@ -91,9 +94,7 @@ def seasonal_demand_report(call: TrendCall) -> dict[str, Any]:
     as empty.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    starts = _moment(starts_at, field="starts_at")
-    ends = _moment(ends_at, field="ends_at")
-    require_window(starts, ends)
+    starts, ends = checked_window_pair(starts_at, ends_at, _moment)
     require_window_cap(starts, ends)
     checked_limit = _checked_limit(call.limit)
     category, depot = _filters(store, call.category_code, call.depot_code)
@@ -125,8 +126,7 @@ def seasonal_demand_report(call: TrendCall) -> dict[str, Any]:
             }
         )
     categories.sort(key=lambda entry: (-int(entry["demand_seconds"]), str(entry["category_code"])))
-    for rank, entry in enumerate(categories, start=1):
-        entry["rank"] = rank
+    _assign_ranks(categories)
     if checked_limit is not None:
         categories = categories[:checked_limit]
 
@@ -195,14 +195,13 @@ def category_seasonal_demand(
 
 def seasonal_demand_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat category-by-calendar-month rows for CSV/table rendering."""
-    categories = report.get("by_category") if isinstance(report, Mapping) else None
-    if not isinstance(categories, list) or any(
-        not isinstance(entry, Mapping)
-        or "category_code" not in entry
-        or not isinstance(entry.get("months"), list)
-        for entry in categories
-    ):
-        raise ValidationError("report is not a seasonal demand report", code="bad_report")
+    categories = _checked_report_entries(
+        report,
+        "by_category",
+        "report is not a seasonal demand report",
+        ("category_code",),
+        list_keys=("months",),
+    )
     rows: list[dict[str, Any]] = []
     for entry in categories:
         for month in entry["months"]:

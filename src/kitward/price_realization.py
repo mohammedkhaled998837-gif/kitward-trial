@@ -44,13 +44,16 @@ from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.errors import NotFoundError, ValidationError
 from kitward.price_realization_cohort import load as _load
 from kitward.price_realization_figures import BANDS as _BANDS
 from kitward.price_realization_figures import figures as _figures
 from kitward.price_realization_figures import rental_entries as _rental_entries
 from kitward.price_realization_figures import rollup as _rollup
-from kitward.store import Store
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
+from kitward.store import Store, coded_id
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import parse_instant
 from kitward.trend_support import TrendCall, require_window_cap, trend_report
@@ -75,32 +78,20 @@ def price_realization_report(call: TrendCall) -> dict[str, Any]:
     and rollups always cover the whole cohort.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    starts = _moment(starts_at, field="starts_at")
-    ends = _moment(ends_at, field="ends_at")
-    if ends <= starts:
-        raise ValidationError("ends_at must be after starts_at", code="bad_window")
+    starts, ends = checked_window_pair(
+        starts_at, ends_at, _moment, refusal="ends_at must be after starts_at"
+    )
     require_window_cap(starts, ends)
     limit = _checked_limit(call.limit)
-    for code, query, field, error in (
-        (
-            call.customer_code,
-            "SELECT id FROM customers WHERE code = ?",
-            "customer_code",
-            "customer_not_found",
-        ),
-        (call.depot_code, "SELECT id FROM depots WHERE code = ?", "depot_code", "depot_not_found"),
-        (
-            call.category_code,
-            "SELECT id FROM categories WHERE code = ?",
-            "category_code",
-            "category_not_found",
-        ),
+    for code, table, field in (
+        (call.customer_code, "customers", "customer_code"),
+        (call.depot_code, "depots", "depot_code"),
+        (call.category_code, "categories", "category_code"),
     ):
         if code is None:
             continue
         checked = require_code(code, field=field)
-        if store.fetch_one(query, (checked,)) is None:
-            raise NotFoundError(f"{field} {checked} not found", code=error)
+        coded_id(store, table, checked, message="{field} {code} not found")
     rows = _load(
         store,
         starts,
@@ -123,9 +114,7 @@ def price_realization_report(call: TrendCall) -> dict[str, Any]:
         )
     totals = _figures(rows)
     # Band counts in totals are per rental, not per line.
-    totals["band_counts"] = {
-        band: sum(1 for entry in entries if entry["band"] == band) for band in _BANDS
-    }
+    totals["band_counts"] = _band_counts(entries, _BANDS)
     totals["provisional_rentals"] = sum(1 for entry in entries if entry["provisional"])
     totals["other_charges_cents"] = sum(int(row["other_charges_cents"]) for row in rows)
     totals["median_realization_percent"] = median
@@ -166,11 +155,9 @@ def rental_price_realization(store: Store, rental_id: int) -> dict[str, Any]:
 
 def price_realization_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report to one scalar row per rental."""
-    rentals = report.get("rentals") if isinstance(report, Mapping) else None
-    if not isinstance(rentals, list) or not all(
-        isinstance(entry, Mapping) and "rental_id" in entry and "band" in entry for entry in rentals
-    ):
-        raise ValidationError("report is not a price realization report", code="bad_report")
+    rentals = _checked_report_entries(
+        report, "rentals", "report is not a price realization report", ("rental_id", "band")
+    )
     keys = (
         "rank",
         "rental_id",

@@ -48,6 +48,7 @@ from kitward.cost_structure_support import moment as _moment
 from kitward.cost_structure_support import months as _months
 from kitward.cost_structure_support import percent as _percent
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import TrendCall, depot_single_fn, trend_report
@@ -69,10 +70,9 @@ def cost_structure_report(call: TrendCall) -> dict[str, Any]:
     totals and every rollup cover the whole window.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    start = _moment(starts_at, field="starts_at")
-    end = _moment(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("ends_at must be after starts_at", code="bad_window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, _moment, refusal="ends_at must be after starts_at"
+    )
     if (end - start).days > 3660:
         raise ValidationError("window is longer than 3660 days", code="bad_window")
     cap = _checked_limit(call.limit)

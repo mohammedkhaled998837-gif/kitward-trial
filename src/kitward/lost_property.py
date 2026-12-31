@@ -21,14 +21,13 @@ must not look alike when someone is asking after their property.
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
 from kitward.markers import detail_instant, detail_text
-from kitward.store import Store, utc_now
+from kitward.store import Store, read_fetchers, utc_now
 from kitward.timeparse import format_instant, parse_instant, zone_or_refuse
 from kitward.validation import optional_text, require_actor, require_int, require_text
 
@@ -59,16 +58,7 @@ def _read_failed(what: str) -> EnvironmentError_:
     )
 
 
-def _fetch_all(store: Store, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    try:
-        return store.fetch_all(sql, params)
-    except sqlite3.Error as exc:
-        raise _read_failed(str(exc)) from exc
-
-
-def _fetch_one(store: Store, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
-    rows = _fetch_all(store, sql, params)
-    return rows[0] if rows else None
+_fetch_all, _fetch_one = read_fetchers(lambda exc: _read_failed(str(exc)))
 
 
 def _zone(store: Store, timezone_name: str | None) -> tuple[tzinfo, str]:

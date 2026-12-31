@@ -14,12 +14,17 @@ from typing import Any
 
 from kitward.deposit_balance import correction_releases_custody
 from kitward.errors import NotFoundError
-from kitward.ledger_rows import is_deposit_method
+from kitward.ledger_rows import is_deposit_method, is_deposit_refund
 from kitward.reports import Instant, _instant_text, _window
 from kitward.store import Store
 from kitward.validation import require_code
 
 _AGING_BUCKETS = ("current", "days_1_30", "days_31_60", "days_61_90", "days_over_90")
+
+
+def _bucket_cents(buckets: dict[str, int]) -> dict[str, int]:
+    """Bucket amounts under their ``<bucket>_cents`` report keys."""
+    return {f"{bucket}_cents": buckets[bucket] for bucket in _AGING_BUCKETS}
 
 
 def _aging_bucket(age_seconds: int) -> str:
@@ -114,6 +119,18 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
         age = int((as_of_moment - aging_moment).total_seconds())
         return _aging_bucket(age)
 
+    def add_layer(
+        row: dict[str, Any],
+        bucket: str,
+        rental_id: int | None,
+        due_at: str | None,
+        amount: int,
+        aging_moment: Any,
+    ) -> None:
+        code = str(row["customer_code"])
+        names.setdefault(code, str(row["name"]))
+        entries.setdefault(code, []).append([bucket, rental_id, due_at, amount, aging_moment])
+
     def reduce(code: str, rental_id: Any, amount: int, newest_first: bool = False) -> int:
         """Take ``amount`` off entries; return what is left.
 
@@ -138,34 +155,40 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
             amount -= taken
         return amount
 
+    def reduce_rental_then_newest(
+        code: str, rental_id: int, amount: int, newest_first: bool
+    ) -> None:
+        """Reduce one rental, then clear any leftover newest-first.
+
+        A correction or settlement larger than its rental is customer
+        credit against the newest debt, never dropped excess and
+        never taken off the oldest debt standing.
+        """
+        leftover = reduce(code, rental_id, amount, newest_first=newest_first)
+        if leftover:
+            reduce(code, None, leftover, newest_first=True)
+
     # Positive charges first, corrections after: a correction dated
     # before the charge it corrects still counts against it, exactly
     # as the statement counts both.
     for row in charge_rows:
-        code = str(row["customer_code"])
-        names[code] = str(row["name"])
         amount = int(row["amount_cents"])
         if amount < 0:
             continue
         due_moment, _ = _instant_text(row["due_at"], field="due_at")
         charge_moment, _ = _instant_text(row["at"], field="created_at")
         aging_moment = max(due_moment, charge_moment)
-        entries.setdefault(code, []).append(
-            [
-                bucket_for(aging_moment),
-                int(row["rental_id"]),
-                str(row["due_at"]),
-                amount,
-                aging_moment,
-            ]
+        add_layer(
+            row,
+            bucket_for(aging_moment),
+            int(row["rental_id"]),
+            str(row["due_at"]),
+            amount,
+            aging_moment,
         )
     for row in sale_rows:
-        code = str(row["customer_code"])
-        names[code] = str(row["name"])
         sale_moment, _ = _instant_text(row["at"], field="created_at")
-        entries.setdefault(code, []).append(
-            [bucket_for(sale_moment), None, None, int(row["amount_cents"]), sale_moment]
-        )
+        add_layer(row, bucket_for(sale_moment), None, None, int(row["amount_cents"]), sale_moment)
     # Every positive layer first -- charges, sales and refunds -- then
     # every reduction, negative charges and settlements alike.
     # Allocation is on the net balance: a reduction recorded before a
@@ -175,10 +198,7 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
     for row in payment_rows:
         if str(row["kind"]) != "refund":
             continue
-        code = str(row["customer_code"])
-        names.setdefault(code, str(row["name"]))
-        note = str(row["note"] or "")
-        if note.lower().startswith("deposit refund"):
+        if is_deposit_refund(row["note"]):
             continue  # custody money, never settlement
         amount = int(row["amount_cents"])
         rental_id = int(row["rental_id"]) if row["rental_id"] is not None else None
@@ -189,26 +209,20 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
         _instant_text(row["at"], field="created_at")
         if rental_id is not None and row["due_at"] is not None:
             due_moment, _ = _instant_text(row["due_at"], field="due_at")
-            entries.setdefault(code, []).append(
-                [bucket_for(due_moment), rental_id, str(row["due_at"]), amount, due_moment]
+            add_layer(
+                row, bucket_for(due_moment), rental_id, str(row["due_at"]), amount, due_moment
             )
         else:
             # No due date: this layer is newer than every rental
             # layer, even one due in the future, so an unallocated
             # settlement clears it before any rental debt.
             newest = datetime.max.replace(tzinfo=timezone.utc)
-            entries.setdefault(code, []).append(["current", None, None, amount, newest])
+            add_layer(row, "current", None, None, amount, newest)
     for row in charge_rows:
         amount = int(row["amount_cents"])
         if amount >= 0:
             continue
-        code = str(row["customer_code"])
-        leftover = reduce(code, int(row["rental_id"]), -amount, newest_first=True)
-        if leftover:
-            # Overcorrection is customer credit: clear the newest
-            # debt first, as an unallocated settlement does, rather
-            # than dropping the excess and overstating the balance.
-            reduce(code, None, leftover, newest_first=True)
+        reduce_rental_then_newest(str(row["customer_code"]), int(row["rental_id"]), -amount, True)
     for row in payment_rows:
         kind = str(row["kind"])
         if kind not in ("payment", "writeoff"):
@@ -220,9 +234,7 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
         if rental_id is None:
             reduce(code, None, amount, newest_first=True)
         else:
-            leftover = reduce(code, rental_id, amount)
-            if leftover:
-                reduce(code, None, leftover, newest_first=True)
+            reduce_rental_then_newest(code, rental_id, amount, False)
     customers: list[dict[str, Any]] = []
     totals = {bucket: 0 for bucket in _AGING_BUCKETS}
     for code in sorted(entries):
@@ -245,7 +257,7 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
                 "name": names[code],
                 "balance_cents": balance,
                 "oldest_due_at": oldest_due,
-                **{f"{bucket}_cents": buckets[bucket] for bucket in _AGING_BUCKETS},
+                **_bucket_cents(buckets),
             }
         )
     return {
@@ -253,7 +265,7 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
         "customers": customers,
         "totals": {
             "balance_cents": sum(int(row["balance_cents"]) for row in customers),
-            **{f"{bucket}_cents": totals[bucket] for bucket in _AGING_BUCKETS},
+            **_bucket_cents(totals),
         },
     }
 
@@ -325,31 +337,30 @@ def customer_statement(
             WHERE s.customer_id = ? AND s.settlement = 'account'
               AND s.charge_id IS NULL
             UNION ALL
-            SELECT p.created_at,
-                   CASE WHEN p.kind = 'refund'
-                             AND lower(p.note) LIKE 'deposit refund%'
-                        THEN 'deposit_refund' ELSE p.kind END,
-                   p.rental_id,
-                   -p.amount_cents,
-                   CASE WHEN p.kind = 'refund'
-                             AND lower(p.note) LIKE 'deposit refund%' THEN 0
-                        WHEN p.kind = 'refund' THEN p.amount_cents
-                        ELSE -p.amount_cents END,
-                   CASE WHEN p.kind = 'refund'
-                             AND lower(p.note) LIKE 'deposit refund%'
-                        THEN -p.amount_cents
-                        WHEN p.kind = 'payment'
-                             AND lower(trim(p.method)) = 'deposit'
-                             AND lower(p.note) NOT LIKE
+            SELECT created_at,
+                   CASE WHEN deposit_refund THEN 'deposit_refund' ELSE kind END,
+                   rental_id,
+                   -amount_cents,
+                   CASE WHEN deposit_refund THEN 0
+                        WHEN kind = 'refund' THEN amount_cents
+                        ELSE -amount_cents END,
+                   CASE WHEN deposit_refund THEN -amount_cents
+                        WHEN kind = 'payment'
+                             AND lower(trim(method)) = 'deposit'
+                             AND lower(note) NOT LIKE
                                  'deposit applied to balance%'
-                        THEN -p.amount_cents ELSE 0 END,
-                   p.note, p.method,
-                   CASE WHEN p.kind = 'refund'
-                             AND lower(p.note) LIKE 'deposit refund%'
-                        THEN 3 ELSE 2 END,
-                   p.id
-            FROM payments p
-            WHERE p.customer_id = ? AND p.kind IN ('payment', 'writeoff', 'refund')
+                        THEN -amount_cents ELSE 0 END,
+                   note, method,
+                   CASE WHEN deposit_refund THEN 3 ELSE 2 END,
+                   id
+            FROM (
+                SELECT p.*,
+                       p.kind = 'refund'
+                           AND lower(p.note) LIKE 'deposit refund%'
+                           AS deposit_refund
+                FROM payments p
+                WHERE p.customer_id = ? AND p.kind IN ('payment', 'writeoff', 'refund')
+            )
         )
         ORDER BY at, sort_group, source_id
         """,
@@ -369,6 +380,10 @@ def customer_statement(
     # the correction and a later full deposit refund closes it
     # negative.
     applied_by_rental: dict[int, int] = {}
+
+    def adjust_applied(rental_id: int, delta: int) -> None:
+        applied_by_rental[rental_id] = applied_by_rental.get(rental_id, 0) + delta
+
     for row in rows:
         at = str(row["at"])
         if end_text is not None and at >= end_text:
@@ -377,9 +392,9 @@ def customer_statement(
         rental_id = row["rental_id"]
         if rental_id is not None and row["kind"] == "payment":
             if is_deposit_method(row["method"]):
-                applied_by_rental[int(rental_id)] = applied_by_rental.get(int(rental_id), 0) - int(
-                    row["amount_cents"]
-                )
+                # Statement amounts are signed negative for payments, so
+                # the applied part grows by the amount handed over.
+                adjust_applied(int(rental_id), -int(row["amount_cents"]))
         elif (
             rental_id is not None
             and row["kind"] == "refund"
@@ -387,16 +402,14 @@ def customer_statement(
             and correction_releases_custody(row["method"])
         ):
             released = min(applied_by_rental.get(int(rental_id), 0), -int(row["amount_cents"]))
-            applied_by_rental[int(rental_id)] = applied_by_rental.get(int(rental_id), 0) - released
+            adjust_applied(int(rental_id), -released)
             custody_effect += released
-        if start_text is not None and at < start_text:
-            opening_balance += int(row["balance_effect_cents"])
-            opening_custody += custody_effect
-            balance = opening_balance
-            custody = opening_custody
-            continue
         balance += int(row["balance_effect_cents"])
         custody += custody_effect
+        if start_text is not None and at < start_text:
+            opening_balance = balance
+            opening_custody = custody
+            continue
         lines.append(
             {
                 "at": at,

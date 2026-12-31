@@ -32,7 +32,7 @@ from kitward.rentals_availability import require_assets_available as _require_as
 from kitward.rentals_availability import (
     require_early_checkout_clear as _require_early_checkout_clear,
 )
-from kitward.rentals_checks import LATE_GRACE, RENTAL_STATUSES
+from kitward.rentals_checks import LATE_GRACE, RENTAL_STATUSES, out_rental, return_charges
 from kitward.rentals_checks import checked_id as _checked_id
 from kitward.rentals_checks import checked_nonnegative_cents as _checked_nonnegative_cents
 from kitward.rentals_checks import require_aware as _require_aware
@@ -266,19 +266,7 @@ def return_rental(
     note = optional_text(note, field="note")
     refuse_future_money_event(store, returned_at, event="return")
     with store.transaction():
-        rental = rental_row(store, rental_id)
-        if rental["status"] != "out":
-            raise StateError(
-                f"rental {rental_id} is {rental['status']}, not out; it cannot be returned",
-                code="not_out",
-            )
-        checked_out_at = parse_instant(str(rental["checked_out_at"]), field="checked_out_at")
-        if returned_at < checked_out_at:
-            raise ValidationError(
-                f"returned_at {format_instant(returned_at)} is before checkout "
-                f"{rental['checked_out_at']}",
-                code="return_before_checkout",
-            )
+        rental = out_rental(store, rental_id, returned_at, refusal="it cannot be returned")
         lines = reservation_lines(store, int(rental["reservation_id"]))
         # Lines already brought back one by one were priced then; this
         # final return covers only what is still out, so no line is
@@ -317,48 +305,17 @@ def return_rental(
             )
         due_at = parse_instant(str(rental["due_at"]), field="due_at")
         days_late = late_days(due_at, returned_at, grace=LATE_GRACE)
-        charges_added: list[dict[str, Any]] = []
-        if days_late > 0:
-            daily_total = sum(int(line["daily_rate_cents"]) for line in lines)
-            charges_added.append(
-                insert_charge(
-                    store,
-                    rental_id,
-                    "late",
-                    days_late * daily_total,
-                    f"{days_late} late day(s) at {format_money(daily_total)} per day",
-                    event_at=returned_at,
-                )
-            )
-        # Same waiver assessment as a partial return: the cap is once
-        # per rental, and damage charged earlier spends it.
-        damage_charged, damage_waived, waiver = damage_waiver.assess_damage(
-            store, rental_id, int(rental["reservation_id"]), damage_cents
+        daily_total = sum(int(line["daily_rate_cents"]) for line in lines)
+        charges_added, damage_charged, damage_waived = return_charges(
+            store,
+            rental,
+            late_cents=days_late * daily_total if days_late > 0 else None,
+            late_note=f"{days_late} late day(s) at {format_money(daily_total)} per day",
+            damage_cents=damage_cents,
+            cleaning_cents=cleaning_cents,
+            note=note,
+            returned_at=returned_at,
         )
-        if damage_charged > 0:
-            damage_note = note or "damage"
-            if damage_waived > 0:
-                damage_note += (
-                    f"; damage waiver capped assessed {format_money(damage_cents)} "
-                    f"at {format_money(waiver['cap_cents'])}, "
-                    f"shop absorbed {format_money(damage_waived)}"
-                )
-            charges_added.append(
-                insert_charge(
-                    store, rental_id, "damage", damage_charged, damage_note, event_at=returned_at
-                )
-            )
-        if cleaning_cents > 0:
-            charges_added.append(
-                insert_charge(
-                    store,
-                    rental_id,
-                    "cleaning",
-                    cleaning_cents,
-                    note or "cleaning",
-                    event_at=returned_at,
-                )
-            )
         store.connection.execute(
             "UPDATE rentals SET status = 'returned', returned_at = ? WHERE id = ?",
             (format_instant(returned_at), rental_id),

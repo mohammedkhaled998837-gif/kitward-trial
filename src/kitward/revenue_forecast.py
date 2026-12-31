@@ -57,7 +57,7 @@ from typing import Any
 
 from kitward import quote_followup
 from kitward.asset_report_support import WEEK as _WEEK
-from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.revenue_forecast_accuracy_scoring import weighted as _weighted
 from kitward.store import Store, utc_now
 from kitward.timeparse import UTC as UTC
@@ -245,9 +245,6 @@ def revenue_forecast_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     A mapping that did not come from :func:`revenue_forecast` is
     refused rather than guessed at.
     """
-    weeks = report.get("weeks") if isinstance(report, Mapping) else None
-    if not isinstance(weeks, list):
-        raise ValidationError("report must come from revenue_forecast", code="bad_report")
     keys = (
         "week_start",
         "week_end",
@@ -259,9 +256,5 @@ def revenue_forecast_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         "forecast_cents",
         "cumulative_forecast_cents",
     )
-    rows: list[dict[str, Any]] = []
-    for week in weeks:
-        if not isinstance(week, Mapping) or any(key not in week for key in keys):
-            raise ValidationError("report must come from revenue_forecast", code="bad_report")
-        rows.append({key: week[key] for key in keys})
-    return rows
+    weeks = _checked_report_entries(report, "weeks", "report must come from revenue_forecast", keys)
+    return [{key: week[key] for key in keys} for week in weeks]

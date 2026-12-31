@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from kitward.asset_report_support import service_plan_names as _service_plan_names
 from kitward.maintenance_budget_lines import blank
 from kitward.store import Store
 
@@ -27,9 +28,7 @@ class CohortData:
 
 def load(store: Store, start_text: str, end_text: str) -> CohortData:
     """Accumulate window orders into the four bucket mappings."""
-    plan_names: dict[int, set[str]] = {}
-    for plan in store.fetch_all("SELECT asset_id, name FROM service_plans"):
-        plan_names.setdefault(int(plan["asset_id"]), set()).add(str(plan["name"]).casefold())
+    plan_names = _service_plan_names(store)
 
     orders = store.fetch_all(
         "SELECT mo.asset_id AS asset_id, mo.kind AS kind, mo.starts_at AS starts_at, "

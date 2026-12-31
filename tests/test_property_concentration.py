@@ -1,15 +1,19 @@
 """Property revenue concentration: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E701, E702, SIM905 -- packed size cap
+# ruff: noqa: I001, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
+from conftest import (insert_asset,
     insert_category, insert_charge, insert_customer, insert_depot,
-    insert_returned_rental, raises_code, run_cli_json, seed_cli,
+    insert_returned_rental, raises_code, run_cli_json,
     UTC, fraction_2dp as rnd, stamp,
-    unchanged, md_h as M, percent_2dp as pct,
+    md_h as M, percent_2dp as pct,
 )
+from cli_law_helpers import (assert_bad_instants_refused, assert_bad_limits_refused,
+    assert_cli_answer, assert_cli_law_tail,
+    assert_foreign_rows_refused, bad_instants, broken_tz_instants, sweep_cases, seeded_unchanged,
+    seed_cli_customer)
 from kitward import revenue_concentration as conc
 from kitward.errors import ValidationError; from kitward.store import Store
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -144,14 +148,12 @@ def model(start, end, limit=None):
         "unattributed_cents": sum(c[3] for c in inside if not c[2])},
         "dimensions": dims, "most_concentrated_dimension": most}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260214)
-        windows = [(M(2, 1, 0), M(3, 1, 0)), (M(3, 20, 0), M(3, 21, 0)), (M(4, 1, 0), M(4, 2, 0)),
-                   (BASE, M(4, 1, 0)), (M(3, 1, 0), M(3, 26, 0))]
-        for _ in range(160):
-            start = BASE + timedelta(days=rng.randrange(96), hours=rng.choice((0, 9)))
-            windows.append((start, start + timedelta(days=rng.randrange(1, 51))))
+    with seeded_unchanged(store, world):
+        windows, rng = sweep_cases([(M(2, 1, 0), M(3, 1, 0)), (M(3, 20, 0), M(3, 21, 0)),
+                (M(4, 1, 0), M(4, 2, 0)), (BASE, M(4, 1, 0)), (M(3, 1, 0), M(3, 26, 0))],
+            lambda rng: ((start := BASE + timedelta(days=rng.randrange(96),
+                hours=rng.choice((0, 9)))), start + timedelta(days=rng.randrange(1, 51))),
+            seed=20260214)
         seen: dict[str, Any] = {"truncated": 0, "no_revenue": 0, "negative": 0,
             "non_positive": 0, "unattributed": 0, "bands": set(), "most": set()}
         for start, end in windows:
@@ -190,31 +192,21 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     rows = conc.concentration_rows(report)
     assert rows == [{"dimension": dim, **row} for dim in DIMS
                     for row in report["dimensions"][dim]["entities"]]
-    for foreign in ({}, {"dimensions": {}}, [], None,
-                    {"dimensions": {d: {"entities": "x"} for d in DIMS}},
-                    {"dimensions": {d: {"entities": [{"code": "X"}]} for d in DIMS}}):
-        with raises_code(ValidationError, "bad_report"):
-            conc.concentration_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(conc.concentration_rows, {}, {"dimensions": {}}, [], None,
+        {"dimensions": {d: {"entities": "x"} for d in DIMS}},
+        {"dimensions": {d: {"entities": [{"code": "X"}]} for d in DIMS}})
     for bad_dim in ("asset", "CUSTOMER", "", None, "x" * 5000, ["customer"]):
         with raises_code(ValidationError, "bad_choice", short=True):
             conc.dimension_concentration(store, bad_dim, start, end, limit=0)  # type: ignore
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"):  # limit judged before window
-            conc.concentration_report(store, end, start, limit=bad_limit)  # type: ignore
+    # limit judged before window
+    assert_bad_limits_refused(lambda bad: conc.concentration_report(store, end, start, limit=bad))
     for args in ((end, start), (start, start), (start, datetime(2080, 1, 1, tzinfo=UTC))):
         with raises_code(ValidationError, "bad_window"):
             conc.concentration_report(store, *args)
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "",
-                "x" * 5000, 20260201, datetime(2026, 2, 1),
-                *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
-                datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True):
-                conc.concentration_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: conc.concentration_report(store, s, e),
+        bad_instants(M(2, 1), *broken_tz_instants(M(2, 1))), (start, end))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys)
-    opened = Store.open(db)
-    cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
+    opened, cust = seed_cli_customer(db, capsys)
     asset = int(opened.fetch_one("SELECT id FROM assets", ())["id"])  # type: ignore
     insert_returned_rental(opened, 900, cust, [asset], checked_out_at="2026-02-02T09:00:00Z",
         due_at="2026-02-09T09:00:00Z", deposit_held_cents=0)
@@ -224,20 +216,15 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     insert_charge(opened, 901, "other", -999, "2026-02-06T09:00:00Z")
     expected = conc.concentration_report(opened, M(2, 1, 0), M(3, 1, 0)); opened.close()
     window = "--from 2026-02-01T00:00:00Z --to 2026-03-01T00:00:00Z".split()
-    code, payload = run_cli_json(db, capsys, "report", "revenue-concentration", *window)
-    assert code == 0 and payload == expected
+    assert_cli_answer(db, capsys,
+        ("report", "revenue-concentration", *window), expected)
     code, rows = run_cli_json(db, capsys, "report", "revenue-concentration-rows",
                               *window, "--limit", "1")
     assert code == 0 and rows == conc.concentration_rows(
         {**expected, "dimensions": {d: {**v, "entities": v["entities"][:1]}
                                      for d, v in expected["dimensions"].items()}})
-    for extra, error in ((("--limit", "0"), "bad_int"), (("--limit", "1001"), "bad_int")):
-        code, payload = run_cli_json(db, capsys, "report", "revenue-concentration", *window, *extra)
-        assert code == 2 and payload["error"] == error
-    code, payload = run_cli_json(db, capsys, "report", "revenue-concentration",
-        "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and payload["error"] == "bad_window"  # reversed window
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "revenue-concentration",
-                     "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys,
+        ("report", "revenue-concentration", *window),
+        bad_int=(("--limit", "0"), ("--limit", "1001")),
+        window_refusals=(("report", "revenue-concentration"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

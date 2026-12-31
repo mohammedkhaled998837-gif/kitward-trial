@@ -13,8 +13,8 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
-from kitward.asset_report_support import score_band
-from kitward.timeparse import format_instant, parse_instant
+from kitward.asset_report_support import asset_head, score_band
+from kitward.timeparse import parse_instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
 from kitward.trend_support import rounded_cents as round_cents
@@ -88,11 +88,7 @@ def asset_entry(
 
     booked_days = Fraction(booked_seconds, SECONDS_PER_DAY)
     return {
-        "asset_code": row["code"],
-        "depot_code": row["depot_code"],
-        "category_code": row["category_code"],
-        "status": row["status"],
-        "in_service_at": format_instant(in_service),
+        **asset_head(row, in_service, name=False),
         "age_days": rounded(Fraction(age_seconds, SECONDS_PER_DAY)),
         "life_years": life_years,
         "life_consumed_percent": rounded(Fraction(consumed_seconds * 100, life_seconds)),

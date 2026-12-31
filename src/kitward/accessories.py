@@ -20,14 +20,13 @@ a shop that cannot read its key log must not be told nothing is out.
 from __future__ import annotations
 
 import json
-import sqlite3
 from typing import Any
 
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, ValidationError
 from kitward.ledger_rows import insert_charge
 from kitward.markers import detail_int, detail_text
 from kitward.money import format_money, require_cents
-from kitward.store import Store
+from kitward.store import Store, read_fetchers
 from kitward.validation import require_actor, require_code, require_int, require_text
 
 DEFINED_ACTION = "accessory.defined"
@@ -44,15 +43,16 @@ def _read_failed(detail: str) -> EnvironmentError_:
     )
 
 
+_fetch_all, _fetch_one = read_fetchers(lambda exc: _read_failed(str(exc)))
+
+
 def _markers(store: Store) -> list[dict[str, Any]]:
-    try:
-        rows = store.fetch_all(
-            "SELECT id, action, entity, entity_id, detail, created_at FROM audit_log "
-            "WHERE action IN (?, ?, ?, ?) ORDER BY id",
-            _ACTIONS,
-        )
-    except sqlite3.Error as exc:
-        raise _read_failed(str(exc)) from exc
+    rows = _fetch_all(
+        store,
+        "SELECT id, action, entity, entity_id, detail, created_at FROM audit_log "
+        "WHERE action IN (?, ?, ?, ?) ORDER BY id",
+        _ACTIONS,
+    )
     markers: list[dict[str, Any]] = []
     for row in rows:
         try:
@@ -101,10 +101,7 @@ def _scope_row(store: Store, scope_type: str, code: str) -> dict[str, Any]:
         if scope_type == "asset"
         else "SELECT id, code FROM categories WHERE code = ?"
     )
-    try:
-        row = store.fetch_one(sql, (cleaned,))
-    except sqlite3.Error as exc:
-        raise _read_failed(str(exc)) from exc
+    row = _fetch_one(store, sql, (cleaned,))
     if row is None:
         raise NotFoundError(f"no {scope_type} with code {cleaned!r}", code="not_found")
     return row
@@ -203,12 +200,11 @@ def list_accessories(
 
 def _rental(store: Store, rental_id: int) -> dict[str, Any]:
     rental_id = require_int(rental_id, field="rental_id", minimum=1)
-    try:
-        row = store.fetch_one(
-            "SELECT id, reservation_id, status, returned_at FROM rentals WHERE id = ?", (rental_id,)
-        )
-    except sqlite3.Error as exc:
-        raise _read_failed(str(exc)) from exc
+    row = _fetch_one(
+        store,
+        "SELECT id, reservation_id, status, returned_at FROM rentals WHERE id = ?",
+        (rental_id,),
+    )
     if row is None:
         raise NotFoundError(f"no rental with id {rental_id}", code="not_found")
     return row
@@ -218,14 +214,12 @@ def _status(store: Store, rental_id: int) -> dict[str, Any]:
     rental = _rental(store, rental_id)
     markers = _markers(store)
     definitions = _definitions(markers)
-    try:
-        assets = store.fetch_all(
-            "SELECT a.id, a.code, a.category_id FROM reservation_lines l "
-            "JOIN assets a ON a.id = l.asset_id WHERE l.reservation_id = ? ORDER BY a.code",
-            (int(rental["reservation_id"]),),
-        )
-    except sqlite3.Error as exc:
-        raise _read_failed(str(exc)) from exc
+    assets = _fetch_all(
+        store,
+        "SELECT a.id, a.code, a.category_id FROM reservation_lines l "
+        "JOIN assets a ON a.id = l.asset_id WHERE l.reservation_id = ? ORDER BY a.code",
+        (int(rental["reservation_id"]),),
+    )
     items: dict[tuple[str, str], dict[str, Any]] = {}
     for asset in assets:
         merged: dict[str, dict[str, Any]] = {}

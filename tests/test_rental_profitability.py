@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     audit_count,
@@ -16,7 +17,6 @@ from conftest import (
     insert_customer,
     insert_depots,
     insert_payment,
-    insert_returned_rental,
     raises_code,
 )
 from kitward import rental_profitability
@@ -47,15 +47,21 @@ def world(store: Store) -> Store:
     saw = insert_asset(store, "SAW-1", south, plant, replacement_cents=1_825_000)
     drill = insert_asset(store, "DRILL-1", north, plant, replacement_cents=730_000)
 
-    # Rental 1: eight days, late, damage partly credited, part written off.
-    insert_returned_rental(
+    # Rental 1: eight days, late, damage partly credited, part written
+    # off. Rental 2: mixed depots, delivery reversed, deposit
+    # over-refunded, inspection damage never billed. Rental 3: still
+    # out, so provisional. Rentals 4 and 5 fall outside the checkout
+    # window. Rental 6: unrecovered damage makes it loss-making.
+    seed_returned_rentals(
         store,
-        1,
-        alpha,
-        [gen],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-09T09:00:00Z",
-        deposit_held_cents=100_000,
+        [
+            (1, alpha, [gen], "2026-02-02T09:00:00Z", "2026-02-09T09:00:00Z", 100_000),
+            (2, beta, [saw, drill], "2026-02-05T09:00:00Z", "2026-02-07T09:00:00Z", 50_000),
+            (3, alpha, [saw], "2026-02-20T09:00:00Z", "2026-02-22T09:00:00Z", 20_000),
+            (4, beta, [gen], "2026-01-15T09:00:00Z", "2026-01-16T09:00:00Z", 0),
+            (5, beta, [gen], "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", 0),
+            (6, beta, [drill], "2026-02-10T09:00:00Z", "2026-02-11T09:00:00Z", 0),
+        ],
     )
     store.connection.execute("UPDATE rentals SET returned_at = '2026-02-10T09:00:00Z' WHERE id = 1")
     for kind, amount in [
@@ -71,69 +77,15 @@ def world(store: Store) -> Store:
     insert_payment(store, alpha, 1, "refund", 3_000, "2026-02-12T09:00:00Z")
     insert_payment(store, alpha, 1, "writeoff", 7_000, "2026-02-20T09:00:00Z")
     insert_payment(store, alpha, 1, "refund", 100000, "2026-02-12T09:00:00Z", note="deposit refund")
-
-    # Rental 2: mixed depots, delivery reversed, deposit over-refunded,
-    # inspection damage never billed.
-    insert_returned_rental(
-        store,
-        2,
-        beta,
-        [saw, drill],
-        checked_out_at="2026-02-05T09:00:00Z",
-        due_at="2026-02-07T09:00:00Z",
-        deposit_held_cents=50_000,
-    )
     for kind, amount in [("rental", 20_000), ("delivery", 5_000), ("delivery", -5_000)]:
         insert_charge(store, 2, kind, amount, "2026-02-07T09:00:00Z")
     _inspection(store, saw, 2, 3_000)
     insert_payment(store, beta, 2, "payment", 20_000, "2026-02-08T09:00:00Z")
     insert_payment(store, beta, 2, "refund", 55_000, "2026-02-08T09:00:00Z", note="Deposit Refund")
-
-    # Rental 3: still out, so provisional.
-    insert_returned_rental(
-        store,
-        3,
-        alpha,
-        [saw],
-        checked_out_at="2026-02-20T09:00:00Z",
-        due_at="2026-02-22T09:00:00Z",
-        deposit_held_cents=20_000,
-    )
     store.connection.execute("UPDATE rentals SET status = 'out', returned_at = NULL WHERE id = 3")
     insert_charge(store, 3, "rental", 8_000, "2026-02-20T09:00:00Z")
-
-    # Rentals 4 and 5 fall outside the checkout window.
-    insert_returned_rental(
-        store,
-        4,
-        beta,
-        [gen],
-        checked_out_at="2026-01-15T09:00:00Z",
-        due_at="2026-01-16T09:00:00Z",
-        deposit_held_cents=0,
-    )
     insert_charge(store, 4, "rental", 999_999, "2026-01-16T09:00:00Z")
-    insert_returned_rental(
-        store,
-        5,
-        beta,
-        [gen],
-        checked_out_at="2026-03-01T00:00:00Z",
-        due_at="2026-03-02T00:00:00Z",
-        deposit_held_cents=0,
-    )
     insert_charge(store, 5, "rental", 888_888, "2026-03-02T00:00:00Z")
-
-    # Rental 6: unrecovered damage makes it loss-making.
-    insert_returned_rental(
-        store,
-        6,
-        beta,
-        [drill],
-        checked_out_at="2026-02-10T09:00:00Z",
-        due_at="2026-02-11T09:00:00Z",
-        deposit_held_cents=0,
-    )
     insert_charge(store, 6, "rental", 1_000, "2026-02-11T09:00:00Z")
     _inspection(store, drill, 6, 5_000)
     return store

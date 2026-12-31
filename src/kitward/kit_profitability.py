@@ -38,6 +38,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.errors import NotFoundError
 from kitward.kit_profitability_cohort import load as _load
 from kitward.kit_profitability_entries import (
@@ -128,8 +129,7 @@ def kit_profitability_report(call: TrendCall) -> dict[str, Any]:
             entry["kit_code"],
         ),
     )
-    for rank, entry in enumerate(ranked, start=1):
-        entry["rank"] = rank
+    _assign_ranks(ranked)
     ordered = ranked + [entry for entry in entries if entry["empty"]]
 
     totals = _totals(entries)

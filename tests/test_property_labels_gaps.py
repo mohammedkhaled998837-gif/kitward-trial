@@ -33,6 +33,7 @@ from conftest import (
     run_cli,
     seed_fleet,
 )
+from conftest import cleaned_label as cleaned
 from conftest import money_text as money
 from kitward import labels
 from kitward.errors import NotFoundError, ValidationError
@@ -61,10 +62,6 @@ BY_CODE = {row[0]: row for row in ASSETS}
 
 def bad(value: object) -> Any:
     return value
-
-
-def cleaned(text: str) -> str:
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
 
 
 def wrap(text: str, width: int, indent: str = "") -> list[str]:

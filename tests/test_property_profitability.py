@@ -1,14 +1,14 @@
 """Property customer profitability: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; import re; from datetime import datetime, timedelta
+import re; from datetime import timedelta
 from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_customer, raises_code,
-    run_cli_json, seed_cli,
-    stamp,
-    unchanged, md_h as D, percent_2dp as pct,
+from conftest import (insert_customer, raises_code,
+    run_cli_json, stamp,
+    md_h as D, percent_2dp as pct,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, seed_fulfilled_rental, assert_bad_instants_refused, seeded_unchanged, sweep_cases, seed_cli_customer
 from kitward import customer_profitability as cp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 CUSTOMERS = [("ALPHA-1", 0), ("BRAVO-1", 1), ("CHARLIE-1", 0), ("DELTA-1", 0),
@@ -48,16 +48,9 @@ def seed(store):
     ids = [insert_customer(store, code, blocked=blocked) for code, blocked in CUSTOMERS]
     reservations = []
     for cust, charges in RENTALS:
-        cur = store.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, "
-            "status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-            (ids[cust], stamp(D(1, 1)), stamp(D(4, 1)), stamp(D(1, 1))))
-        reservations.append(cur.lastrowid)
-        cur = store.connection.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-            "returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-            (reservations[-1], stamp(D(1, 1)), stamp(D(4, 1)), stamp(D(4, 1)), stamp(D(1, 1))))
-        for kind, amount, at in charges:
-            store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-                "VALUES (?, ?, ?, ?)", (cur.lastrowid, kind, amount, stamp(at)))
+        reservation, _ = seed_fulfilled_rental(store, ids[cust], D(1, 1), D(4, 1),
+            D(4, 1), charges)
+        reservations.append(reservation)
     for action, entity, ref, detail, at in AUDITS:
         entity_id = ids[ref] if entity == "customer" and ref < len(ids) else \
             reservations[ref] if entity == "reservation" else ref
@@ -141,19 +134,14 @@ def model(start, end, customer_code=None, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "customers": selected,
         "customer_count": len(selected), "truncated": truncated, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         counters = dict.fromkeys(("truncated", "filtered", "unreadable", "negative", "share_none",
             "rate_none", "quiet", "tie"), 0)
         cases = [(D(1, 1), D(4, 1), None, None), (D(1, 1), D(1, 13), None, None),
             (D(2, 1, 0), D(2, 2, 0), None, 2), (D(1, 15), D(3, 1, 0), "ALPHA-1", None),
             (D(3, 1, 0), D(3, 2, 0), None, 1)]
-        for _ in range(160):
-            start = D(1, 1, 0) + timedelta(days=rng.randrange(0, 80), hours=rng.choice((0, 9, 23)))
-            end = start + timedelta(days=rng.randrange(1, 60), hours=rng.choice((0, 1, 9)))
-            cases.append((start, end, rng.choice((None, None, "ALPHA-1", "CHARLIE-1", "echo-1")),
-                rng.choice((None, 1, 2, 3, 6, 1000))))
+        cases, _ = sweep_cases(cases, lambda rng: ((start := D(1, 1, 0) + timedelta(days=rng.randrange(0, 80), hours=rng.choice((0, 9, 23)))), start + timedelta(days=rng.randrange(1, 60), hours=rng.choice((0, 1, 9))), rng.choice((None, None, "ALPHA-1", "CHARLIE-1", "echo-1")),
+            rng.choice((None, 1, 2, 3, 6, 1000))), seed=20261227)
         for start, end, customer, limit in cases:
             expected = model(start, end, customer, limit)
             got = cp.customer_profitability(store, start, end, customer_code=customer, limit=limit)
@@ -177,8 +165,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     single = cp.customer_profitability(store, start, end, customer_code=" ALPHA-1 ", limit=1)
     assert single == model(start, end, "ALPHA-1", 1) and single["customers"][0]["rank"] == 1
     assert cp.customer_profitability(store, start, end, limit=1000) == model(start, end, None, 1000)
-    for foreign in ({}, {"customers": "x"}, {"customers": [{"customer_code": "A"}]}, []):
-        with raises_code(ValidationError, "bad_report"): cp.profitability_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(cp.profitability_rows, {}, {"customers": "x"}, {"customers": [{"customer_code": "A"}]}, [])
     for args, kwargs, code in ((("junk", "junk"), {"limit": 0}, "bad_time"),
             ((start, "junk"), {"limit": 0}, "bad_time"), ((end, start), {"limit": 0}, "bad_window"),
             ((start, start), {}, "bad_window"), ((start, end), {"limit": 0, "customer_code": "NOPE"}, "bad_int"),
@@ -188,33 +175,17 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     for bad_limit in (0, 1001, True, 1.5, "2", 10**5000):
         with raises_code(ValidationError, "bad_int"):
             cp.customer_profitability(store, start, end, limit=bad_limit)  # type: ignore[arg-type]
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000,
-            None, 7, datetime(2026, 2, 1, 9), datetime(2026, 2, 1, 9, tzinfo=OffsetlessTz()),
-            datetime(2026, 2, 1, 9, tzinfo=BrokenTz()), datetime(2026, 2, 1, 9, tzinfo=WideTz())):
-        for args in ((bad, end), (start, bad)):
-            if bad is None: continue  # None bounds default to now; flagged, not pinned
-            with raises_code(ValidationError, "bad_time", short=True):
-                cp.customer_profitability(store, *args)  # type: ignore[arg-type]
+    # None bounds default to now; flagged, not pinned
+    assert_bad_instants_refused(lambda s, e: cp.customer_profitability(store, s, e), bad_instants(D(2, 1), 7, *broken_tz_instants(D(2, 1))), (start, end))
     with raises_code(NotFoundError, "customer_not_found"):
         cp.customer_profitability(store, start, end, customer_code="alpha-1")
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys)
-    opened = Store.open(db)
-    cust = opened.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")
-    assert cust is not None
-    cur = opened.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, "
-        "status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-        (cust["id"], stamp(D(2, 1)), stamp(D(2, 3)), stamp(D(2, 1))))
-    reservation = cur.lastrowid
-    cur = opened.connection.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-        "returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-        (reservation, stamp(D(2, 1)), stamp(D(2, 3)), stamp(D(2, 3)), stamp(D(2, 1))))
-    for kind, amount in (("rental", 25000), ("damage", -5000)):
-        opened.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-            "VALUES (?, ?, ?, ?)", (cur.lastrowid, kind, amount, stamp(D(2, 2))))
+    opened, cust = seed_cli_customer(db, capsys)
+    seed_fulfilled_rental(opened, cust, D(2, 1), D(2, 3), D(2, 3),
+        (("rental", 25000, D(2, 2)), ("damage", -5000, D(2, 2))))
     opened.connection.execute("INSERT INTO audit_log(actor, action, entity, entity_id, detail, "
         "created_at) VALUES ('tester', 'discount_code.applied', 'customer', ?, ?, ?)",
-        (cust["id"], code_detail("CUST-1", 25000, 2500, 22500), stamp(D(2, 1))))
+        (cust, code_detail("CUST-1", 25000, 2500, 22500), stamp(D(2, 1))))
     opened.connection.commit()
     expected = cp.customer_profitability(opened, D(2, 1, 0), D(3, 1, 0)); opened.close()
     code, document = run_cli_json(db, capsys, "report", "customer-profitability",
@@ -223,16 +194,10 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "customer-profitability-rows",
         "--from", "2026-02-01T02:00:00+02:00", "--to", "2026-03-01T00:00:00Z", "--limit", "1")
     assert code == 0 and rows == expected["customers"]
-    code, document = run_cli_json(db, capsys, "report", "customer-profitability",
-        "--from", "2026-02-01T00:00:00Z", "--to", "2026-03-01T00:00:00Z", "--customer", "NOPE")
-    assert code == 1 and document["error"] == "customer_not_found"
-    code, document = run_cli_json(db, capsys, "report", "customer-profitability",
-        "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and document["error"] == "bad_window"
-    code, document = run_cli_json(db, capsys, "report", "customer-profitability",
-        "--from", "2026-02-01T00:00:00Z", "--to", "2026-03-01T00:00:00Z", "--limit", "0")
-    assert code == 2 and document["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "customer-profitability",
-            "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    window = ("report", "customer-profitability", "--from", "2026-02-01T00:00:00Z",
+              "--to", "2026-03-01T00:00:00Z")
+    assert_cli_law_tail(db, capsys, window,
+        not_found=((("--customer", "NOPE"), "customer_not_found"),),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "customer-profitability"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

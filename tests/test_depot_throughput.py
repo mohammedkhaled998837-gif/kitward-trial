@@ -17,10 +17,10 @@ from conftest import (
     insert_customer,
     insert_depot,
     insert_depots,
-    insert_maintenance_order,
     insert_reservation,
     insert_transfer,
     raises_code,
+    seed_maintenance_orders,
     stamp,
 )
 from conftest import staffing_rental_row as _rental
@@ -132,38 +132,39 @@ def world(store: Store) -> Store:
         store, fourth_rental, "collection", scheduled_days=9, status="en_route", completed_days=None
     )
 
-    insert_maintenance_order(
+    seed_maintenance_orders(
         store,
-        gen1,
-        stamp(START + timedelta(days=6)),
-        "done",
-        5_000,
-        ends_at=stamp(START + timedelta(days=7)),
-    )
-    insert_maintenance_order(
-        store,
-        drill,
-        stamp(START + timedelta(days=6)),
-        "done",
-        1_000,
-        ends_at=stamp(START + timedelta(days=7)),
-    )
-    # Open work due before the end is backlog; the done orders are not.
-    insert_maintenance_order(
-        store,
-        gen2,
-        stamp(START + timedelta(days=9)),
-        "scheduled",
-        900,
-        ends_at=stamp(START + timedelta(days=11)),
-    )
-    insert_maintenance_order(
-        store,
-        saw,
-        stamp(START + timedelta(days=9)),
-        "in_progress",
-        700,
-        ends_at=stamp(START + timedelta(days=11)),
+        [
+            (
+                gen1,
+                stamp(START + timedelta(days=6)),
+                "done",
+                5_000,
+                stamp(START + timedelta(days=7)),
+            ),
+            (
+                drill,
+                stamp(START + timedelta(days=6)),
+                "done",
+                1_000,
+                stamp(START + timedelta(days=7)),
+            ),
+            # Open work due before the end is backlog; the done orders are not.
+            (
+                gen2,
+                stamp(START + timedelta(days=9)),
+                "scheduled",
+                900,
+                stamp(START + timedelta(days=11)),
+            ),
+            (
+                saw,
+                stamp(START + timedelta(days=9)),
+                "in_progress",
+                700,
+                stamp(START + timedelta(days=11)),
+            ),
+        ],
     )
     for order in store.fetch_all(
         "SELECT id FROM maintenance_orders WHERE status IN ('scheduled', 'in_progress')"

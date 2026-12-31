@@ -11,16 +11,12 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from kitward import pricing
+from kitward import pricing, selection
+from kitward.bookings import insert_draft_reservation, insert_reservation_line
 from kitward.errors import NotFoundError
 from kitward.notifications import notify
-from kitward.selection import (
-    BLOCKING_MAINTENANCE_STATUSES,
-    BLOCKING_RESERVATION_STATUSES,
-    BLOCKING_TRANSFER_STATUSES,
-)
-from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant, parse_instant
+from kitward.store import Store
+from kitward.timeparse import parse_instant
 
 _ENTRY_SELECT = (
     "SELECT w.id, c.code AS customer_code, a.code AS asset_code, "
@@ -48,33 +44,9 @@ def _asset_free(store: Store, asset_id: int, starts_text: str, ends_text: str) -
     earlier in the same sweep, do not block an offer.
     """
     row = store.fetch_one(
-        "SELECT 1 AS free FROM assets AS a WHERE a.id = ? AND a.status = 'available' "
-        "AND NOT EXISTS ("
-        "  SELECT 1 FROM reservation_lines AS rl "
-        "  JOIN reservations AS r ON r.id = rl.reservation_id "
-        "  WHERE rl.asset_id = a.id AND r.status IN (?, ?) "
-        "  AND r.starts_at < ? AND ? < r.ends_at"
-        ") AND NOT EXISTS ("
-        "  SELECT 1 FROM maintenance_orders AS m "
-        "  WHERE m.asset_id = a.id AND m.status IN (?, ?) "
-        "  AND m.starts_at < ? AND ? < m.ends_at"
-        ") AND NOT EXISTS ("
-        "  SELECT 1 FROM transfers AS t "
-        "  WHERE t.asset_id = a.id AND t.status IN (?, ?) "
-        "  AND t.starts_at < ? AND ? < t.ends_at"
-        ")",
-        (
-            asset_id,
-            *BLOCKING_RESERVATION_STATUSES,
-            ends_text,
-            starts_text,
-            *BLOCKING_MAINTENANCE_STATUSES,
-            ends_text,
-            starts_text,
-            *BLOCKING_TRANSFER_STATUSES,
-            ends_text,
-            starts_text,
-        ),
+        "SELECT 1 AS free FROM assets AS a WHERE a.id = ? AND a.status = 'available' "  # noqa: S608 -- fixed clause, values bound
+        + selection.NO_BLOCKING_OVERLAP_CLAUSE,
+        (asset_id, *selection.blocking_overlap_params(starts_text, ends_text)),
     )
     return row is not None
 
@@ -109,35 +81,16 @@ def _promote_entry(
     note = f"Promoted from waitlist entry {entry['id']}"
     if entry["note"]:
         note = f"{note}: {entry['note']}"
-    cursor = conn.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-        "quoted_cents, deposit_cents, note, created_at) "
-        "VALUES (?, ?, ?, 'draft', ?, ?, ?, ?)",
-        (
-            entry["customer_id"],
-            entry["starts_at"],
-            entry["ends_at"],
-            quoted["rental_cents"],
-            quoted["deposit_cents"],
-            note,
-            format_instant(utc_now()),
-        ),
+    reservation_id = insert_draft_reservation(
+        conn,
+        customer_id=int(entry["customer_id"]),
+        starts_text=str(entry["starts_at"]),
+        ends_text=str(entry["ends_at"]),
+        quoted_cents=int(quoted["rental_cents"]),
+        deposit_cents=int(quoted["deposit_cents"]),
+        note=note,
     )
-    reservation_id = int(cursor.lastrowid or 0)
-    conn.execute(
-        "INSERT INTO reservation_lines(reservation_id, asset_id, "
-        "daily_rate_cents, deposit_cents, hourly_rate_cents, "
-        "half_day_rate_cents, minimum_hours) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            reservation_id,
-            asset["id"],
-            asset["daily_rate_cents"],
-            asset["deposit_cents"],
-            band.hourly_rate_cents if band else None,
-            band.half_day_rate_cents if band else None,
-            band.minimum_hours if band else None,
-        ),
-    )
+    insert_reservation_line(conn, reservation_id, int(asset["id"]), asset, band)
     conn.execute("UPDATE waitlist_entries SET status = 'promoted' WHERE id = ?", (entry["id"],))
     notify(
         conn,

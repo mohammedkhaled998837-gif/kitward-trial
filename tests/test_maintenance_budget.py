@@ -8,14 +8,12 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     CREATED,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
-    insert_category,
-    insert_depots,
     order_row,
     raises_code,
     service_plan_row,
@@ -55,9 +53,7 @@ _plan = partial(service_plan_row, interval_days=365, last_done_at=CREATED, creat
 
 def seed_world(store: Store) -> None:
     """February 2026: POWER spends 100,000, TOOL 5,000, EMPTY nothing."""
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", empty=True)
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", south, power)
     saw = insert_asset(store, "SAW-1", north, tool)

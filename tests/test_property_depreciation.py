@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 import desk_day
+from cli_law_helpers import assert_cli_law_tail, fleet_valuation_model, insert_asset_row
 from conftest import (
     UTC,
     BrokenTz,
@@ -51,12 +52,9 @@ class World:
         return self.depots[code]
     def asset(self, code: str, depot: str = "NORTH", status: str = "available",
               cost: int = 120000, created: str = "2026-01-01T00:00:00Z") -> dict[str, Any]:
-        asset_id = int(self.store.connection.execute(
-            "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-            "deposit_cents, replacement_cents, status, created_at) "
-            "VALUES (?, ?, ?, ?, 10000, 50000, ?, ?, ?)",
-            (code, f"Asset {code}", self.category, self.depot(depot), cost, status,
-             created)).lastrowid or 0)
+        asset_id = insert_asset_row(
+            self.store, code, f"Asset {code}", self.category, self.depot(depot),
+            cost, status, created)
         entry = {"id": asset_id, "code": code, "depot": depot, "status": status,
                  "cost": cost, "created": created}
         self.assets.append(entry)
@@ -74,37 +72,9 @@ def model_schedule(entry: dict[str, Any], method: str, life: int, salvage: int,
             **valuation(entry["cost"], in_service, method, life, salvage, as_of)}
 def model_fleet(world: World, method: str, life: int, salvage: int,
                 as_of: datetime) -> dict[str, Any]:
-    assets, excluded = [], 0
-    for entry in sorted(world.assets, key=lambda item: item["code"]):
-        in_service = moment(entry["created"])
-        if in_service > as_of:
-            excluded += 1
-            continue
-        valued = valuation(entry["cost"], in_service, method, life, salvage, as_of)
-        assets.append({"asset_code": entry["code"], "depot_code": entry["depot"],
-                       "status": entry["status"], "in_service_at": stamp(in_service),
-                       "cost_cents": valued["cost_cents"],
-                       "salvage_cents": valued["salvage_cents"],
-                       "accumulated_cents": valued["accumulated_cents"],
-                       "book_value_cents": valued["book_value_cents"],
-                       "fully_depreciated": valued["fully_depreciated"]})
-    def totals(group: list[dict[str, Any]]) -> dict[str, Any]:
-        return {"asset_count": len(group),
-                "cost_cents": sum(a["cost_cents"] for a in group),
-                "accumulated_cents": sum(a["accumulated_cents"] for a in group),
-                "book_value_cents": sum(a["book_value_cents"] for a in group)}
-    return {"method": method, "life_years": life, "salvage_percent": salvage,
-            "as_of": stamp(as_of), "assets": assets,
-            "by_depot": [{"depot_code": code, **totals(
-                [a for a in assets if a["depot_code"] == code])}
-                for code in sorted(world.depots)],
-            "by_status": [{"status": status, **totals(
-                [a for a in assets if a["status"] == status])} for status in STATUSES],
-            "totals": {**totals(assets),
-                       "salvage_cents": sum(a["salvage_cents"] for a in assets),
-                       "fully_depreciated_count":
-                           sum(1 for a in assets if a["fully_depreciated"]),
-                       "excluded_not_in_service": excluded}}
+    return fleet_valuation_model(world.assets, list(world.depots), method,
+                                 life, salvage, as_of,
+                                 normalize_in_service=True)
 
 def build_world(store: Store) -> World:
     world = World(store)
@@ -373,7 +343,8 @@ def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> N
     assert code == 0  # excluded and fully depreciated assets are not negative
     assert fleet == model_fleet(world, "declining_balance", 3, 10, moment(at))
     assert fleet["totals"]["excluded_not_in_service"] >= 1
-    for args, exit_code, error in [
+    assert_cli_law_tail(db, capsys, ("report", "depreciation"),
+        refusals=[
             (("report", "depreciation", "NOPE-1", *terms), 1, "asset_not_found"),
             (("report", "book-value", "FUTURE-1", *terms), 2, "bad_time"),
             (("report", "depreciation", "GEN-1", "--method", "straight_line",
@@ -381,17 +352,13 @@ def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> N
             (("report", "fleet-valuation", "--method", "straight_line",
               "--life-years", "51", "--salvage-percent", "10"), 2, "bad_int"),
             (("report", "fleet-valuation", "--method", "straight_line",
-              "--life-years", "5", "--salvage-percent", "91"), 2, "bad_int")]:
-        code, doc = run_cli_json(db, capsys, *args)
-        assert code == exit_code and doc["error"] == error, (args, doc)
-    for args in (("report", "depreciation", "GEN-1", "--method", "sum_of_years",
-                  "--life-years", "5", "--salvage-percent", "10"),
-                 ("report", "depreciation", "GEN-1", "--method", "straight_line",
-                  "--life-years", "five", "--salvage-percent", "10"),
-                 ("report", "depreciation", "GEN-1", "--method", "straight_line",
-                  "--life-years", "5"),
-                 ("report", "fleet-valuation", "--method", "straight_line",
-                  "--life-years", "5", "--salvage-percent", "10", "--as-of", "garbage")):
-        with pytest.raises(SystemExit) as caught:  # argparse refuses the shape
-            run_cli_json(db, capsys, *args)
-        assert caught.value.code == 2
+              "--life-years", "5", "--salvage-percent", "91"), 2, "bad_int")],
+        junk=(("report", "depreciation", "GEN-1", "--method", "sum_of_years",
+               "--life-years", "5", "--salvage-percent", "10"),
+              ("report", "depreciation", "GEN-1", "--method", "straight_line",
+               "--life-years", "five", "--salvage-percent", "10"),
+              ("report", "depreciation", "GEN-1", "--method", "straight_line",
+               "--life-years", "5"),
+              ("report", "fleet-valuation", "--method", "straight_line",
+               "--life-years", "5", "--salvage-percent", "10",
+               "--as-of", "garbage")))

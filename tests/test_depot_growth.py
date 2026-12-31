@@ -18,6 +18,7 @@ from conftest import (
     insert_depots,
     insert_returned_rental,
     raises_code,
+    report_by_code,
     stamp,
 )
 from conftest import OffsetlessTz as _NoOffset
@@ -84,10 +85,6 @@ def world(store: Store) -> Store:
     return store
 
 
-def _by_code(report: dict) -> dict:
-    return {entry["depot_code"]: entry for entry in report["depots"]}
-
-
 def test_growth_exact(world: Store) -> None:
     before = audit_count(world)
     report = depot_growth.growth_report(world, START, END)
@@ -96,7 +93,7 @@ def test_growth_exact(world: Store) -> None:
     assert report["prior_ends_at"] == "2026-03-01T09:00:00Z"
     assert report["window_days"] == 28.0
     assert [entry["depot_code"] for entry in report["depots"]] == ["SOUTH", "NORTH", "EAST", "WEST"]
-    depots = _by_code(report)
+    depots = report_by_code(report, "depots", "depot_code")
 
     south = depots["SOUTH"]
     assert south["rank"] == 1

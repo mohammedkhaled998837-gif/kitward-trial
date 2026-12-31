@@ -37,6 +37,7 @@ from kitward.customer_service_quality_scoring import entry as _entry
 from kitward.customer_service_quality_scoring import percent as _percent
 from kitward.customer_service_quality_scoring import points as _points
 from kitward.errors import NotFoundError, ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import MAX_WINDOW_DAYS, TrendCall, trend_report
@@ -191,11 +192,9 @@ def customer_service_quality(
 
 def service_quality_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a report's customer list for CSV/table rendering."""
-    customers = report.get("customers") if isinstance(report, Mapping) else None
-    if not isinstance(customers, list) or any(
-        not isinstance(entry, Mapping) or "customer_code" not in entry for entry in customers
-    ):
-        raise ValidationError("not a service quality report", code="bad_report")
+    customers = _checked_report_entries(
+        report, "customers", "not a service quality report", ("customer_code",)
+    )
     rows: list[dict[str, Any]] = []
     for entry in customers:
         components = entry.get("components") or {}

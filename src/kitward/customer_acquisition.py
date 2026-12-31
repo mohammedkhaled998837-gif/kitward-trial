@@ -55,6 +55,7 @@ from kitward.customer_acquisition_support import percent as _percent
 from kitward.customer_acquisition_support import presented as _presented
 from kitward.customer_acquisition_support import wait_stats as _wait_stats
 from kitward.errors import NotFoundError, ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import rounded as _two_decimals
@@ -270,15 +271,12 @@ def acquisition_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     Refuses mappings that did not come from :func:`acquisition_report`,
     so a hand-built dict cannot be rendered as if it were measured.
     """
-    months = report.get("acquisition_months") if isinstance(report, Mapping) else None
-    if not isinstance(months, list) or not all(
-        isinstance(row, Mapping)
-        and "period" in row
-        and "acquired_customers" in row
-        and "cumulative_acquired_customers" in row
-        for row in months
-    ):
-        raise ValidationError("report did not come from acquisition_report", code="bad_report")
+    months = _checked_report_entries(
+        report,
+        "acquisition_months",
+        "report did not come from acquisition_report",
+        ("period", "acquired_customers", "cumulative_acquired_customers"),
+    )
     return [
         {
             "period": row["period"],

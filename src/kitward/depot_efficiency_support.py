@@ -17,7 +17,7 @@ from typing import Any
 
 from kitward import markers
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
-from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.timeparse import Instant as Instant
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
@@ -100,11 +100,7 @@ def metrics(
 
 def depot_report_rows(report: Mapping[str, Any], message: str) -> list[dict[str, Any]]:
     """Flatten a depot report to scalar rows; reasons join into one cell."""
-    depots = report.get("depots")
-    if not isinstance(depots, list) or not all(
-        isinstance(row, Mapping) and "depot_code" in row and "reasons" in row for row in depots
-    ):
-        raise ValidationError(message, code="bad_report")
+    depots = _checked_report_entries(report, "depots", message, ("depot_code", "reasons"))
     rows: list[dict[str, Any]] = []
     for row in depots:
         flat = dict(row)

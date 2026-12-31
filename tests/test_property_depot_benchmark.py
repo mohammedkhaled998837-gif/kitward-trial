@@ -1,68 +1,26 @@
 """Property depot benchmark: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import timedelta, timezone
+from datetime import timedelta, timezone
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (assert_depot_cli_law, depot_small_store, BrokenTz, OffsetlessTz, WideTz, audit_count, raises_code, fraction_2dp_or_none as present, stamp,
+from conftest import (assert_depot_cli_law, depot_small_store, raises_code, fraction_2dp_or_none as present, stamp,
     md_h as D,
-    unchanged, seed_depot_survey_world,
+    seed_depot_survey_world,
 )
+from cli_law_helpers import (assert_bad_instants_refused, DEPOT_WORLD_DEPOTS as DEPOTS, DEPOT_WORLD_MAINTENANCE as MAINT,
+    DEPOT_WORLD_RESERVATIONS as RES, assert_bad_limits_refused, assert_foreign_rows_refused,
+    bad_instants, broken_tz_instants, depot_world_rows, seeded_unchanged, sweep_cases)
 from conftest import median_of
 from kitward import depot_benchmark as bench
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
-DEPOTS = [("NORTH", 1), ("SOUTH", 1), ("EAST", 0), ("WEST", 1), ("YARD", 1)]
 ASSETS = [("GEN-1", 0, "available"), ("GEN-2", 0, "available"), ("DRILL-1", 1, "available"),
     ("SAW-1", 1, "retired"), ("PUMP-1", 2, "maintenance"), ("MIX-1", 4, "available")]
-# lines, starts, ends, status, due, returned, charges (cents, created), survey (score, at)
-RES = [((0,), D(2, 2), D(2, 4), "confirmed", D(2, 4), D(2, 5), ((20001, D(2, 2)), (10000, D(2, 5))), (5, D(2, 6))),
-    ((2,), D(2, 2), D(2, 3), "fulfilled", D(2, 3), D(2, 3), ((4000, D(2, 2)),), (2, D(2, 4))),
-    ((1, 2), D(2, 3), D(2, 5), "confirmed", D(2, 5), None, ((38001, D(2, 3)), (-501, D(2, 4)), (-1001, D(2, 4))), None),
-    ((), D(2, 2), D(2, 3), "confirmed", D(2, 3), D(2, 3), ((333, D(2, 3)),), (1, D(2, 4))),
-    ((4,), D(1, 30), D(2, 3), "confirmed", D(2, 3), D(2, 2), ((9000, D(1, 31)),), (4, D(2, 3))),
-    ((3,), D(2, 6), D(2, 8), "draft", D(2, 8), None, ((7000, D(2, 6)),), None),
-    ((0, 1, 2), D(3, 1), D(3, 4), "cancelled", D(3, 4), D(3, 6), ((30002, D(3, 1)), (-2, D(3, 2))), (3, D(3, 7))),
-    ((1,), D(2, 10), D(2, 12), "expired", D(2, 12), None, ((-5000, D(2, 10)),), None),
-    ((1,), D(4, 1), D(4, 2), "confirmed", D(4, 2), D(4, 2), ((10**12, D(4, 1)),), (5, D(4, 3))),
-    ((2, 3), D(2, 15), D(2, 17), "confirmed", D(2, 17), D(2, 17), ((8001, D(2, 15)), (1001, D(2, 15)), (-1001, D(2, 16))), None),
-    ((4, 0), D(2, 20), D(2, 22), "confirmed", D(2, 22), D(2, 25), ((11001, D(2, 20)),), (2, D(2, 26))),
-    ((3,), D(12, 30, y=2025), D(1, 2), "fulfilled", D(1, 2), D(1, 2), ((6000, D(12, 31, y=2025)),), (4, D(1, 3))),
-    ((0,), D(5, 10), D(5, 11), "confirmed", D(5, 11), None, ((5000, D(5, 10)),), None),
-    ((5,), D(2, 2), D(2, 3), "cancelled", D(2, 3), D(2, 3), ((0, D(2, 2)),), None)]
-MAINT = [(0, D(2, 3), "done", 7500), (2, D(2, 3), "done", 2000), (4, D(1, 15), "done", 3000), (1, D(2, 3), "scheduled", 9999),
-    (3, D(3, 2), "done", 4500), (0, D(2, 4), "cancelled", 1111), (2, D(4, 1), "done", 10**9), (1, D(2, 20), "done", 60000), (5, D(2, 2), "done", 0)]
 MAXIMA = {"utilization": 35, "profitability": 35, "reliability": 20, "maintenance_efficiency": 10}
 def seed(store):
     return seed_depot_survey_world(store, DEPOTS, ASSETS, RES, MAINT, junk_survey_audit=True)
 def raw_rows(start, end):
-    window = int((end - start).total_seconds()); rows = []
-    for index, (code, active) in enumerate(DEPOTS):
-        count = sum(1 for a in ASSETS if a[1] == index)
-        rows.append({"depot_code": code, "name": f"{code.title()} depot", "active": bool(active), "asset_count": count,
-            "booked_seconds": 0, "capacity_seconds": count * window, "revenue_cents": 0, "maintenance_cost_cents": 0,
-            "due_lines": 0, "overdue_lines": 0, "surveys": []})
-    unattributed = 0; headline = []
-    for lines, starts, ends, status, due, returned, charges, survey in RES:
-        if status in ("confirmed", "fulfilled"):
-            overlap = max(0, int((min(end, ends) - max(start, starts)).total_seconds()))
-            for line in lines: rows[ASSETS[line][1]]["booked_seconds"] += overlap
-        for amount, created in charges:
-            if not start <= created < end: continue
-            if not lines: unattributed += amount; continue
-            share = abs(amount) // len(lines) * (1 if amount >= 0 else -1)
-            first = min(lines, key=lambda i: (DEPOTS[ASSETS[i][1]][0], ASSETS[i][0]))
-            for line in lines: rows[ASSETS[line][1]]["revenue_cents"] += share
-            rows[ASSETS[first][1]]["revenue_cents"] += amount - share * len(lines)
-        if start <= due < end:
-            overdue = (returned is not None and returned > due) or (returned is None and due < end)
-            for line in lines: rows[ASSETS[line][1]]["due_lines"] += 1; rows[ASSETS[line][1]]["overdue_lines"] += int(overdue)
-        if survey and start <= survey[1] < end:
-            headline.append(survey[0])
-            for depot in {ASSETS[line][1] for line in lines}: rows[depot]["surveys"].append(survey[0])
-    for asset, starts, status, cost in MAINT:
-        if status == "done" and start <= starts < end: rows[ASSETS[asset][1]]["maintenance_cost_cents"] += cost
-    for row in rows: row["profit_cents"] = row["revenue_cents"] - row["maintenance_cost_cents"]
-    return rows, unattributed, headline
+    return depot_world_rows(start, end, ASSETS, RES)
 median = median_of
 def relative(ratio, maximum): return Fraction(maximum) * min(max(ratio, Fraction(0)), Fraction(3, 2)) / Fraction(3, 2)
 def survey_fig(scores): return (len(scores), present(Fraction(sum(scores), len(scores))) if scores else None, sum(1 for s in scores if s <= 2))
@@ -135,14 +93,10 @@ def model(start, end, limit=None):
             "leader_code": rated[0]["depot_code"] if rated else None, "laggard_code": rated[-1]["depot_code"] if rated else None},
         "survey_unreadable_records": 1}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260202)
+    with seeded_unchanged(store, seed):
         fixed = [(D(1, 10), D(1, 12)), (D(2, 10), D(2, 11)), (D(2, 2), D(3, 10)), (D(4, 1), D(4, 3)), (D(12, 30, y=2025), D(1, 5)), (D(2, 2), D(2, 2) + timedelta(seconds=1)), (D(2, 2), D(2, 3)), (D(1, 30), D(2, 1))]
-        cases = [(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, 2, 4, 1000, None, 3, None), strict=True)]
-        for _ in range(160):
-            start = D(12, 28, y=2025) + timedelta(days=rng.randrange(160), hours=rng.choice((0, 1, 7, 23)))
-            cases.append((start, start + timedelta(days=rng.randrange(1, 70), hours=rng.choice((0, 3, 11))), rng.choice((None, 1, 2, 3, 4, 5, 1000))))
+        cases, _ = sweep_cases([(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, 2, 4, 1000, None, 3, None), strict=True)],
+            lambda rng: ((start := D(12, 28, y=2025) + timedelta(days=rng.randrange(160), hours=rng.choice((0, 1, 7, 23)))), start + timedelta(days=rng.randrange(1, 70), hours=rng.choice((0, 3, 11))), rng.choice((None, 1, 2, 3, 4, 5, 1000))), seed=20260202)
         bands: set[str] = set(); cnt = dict.fromkeys(("truncated", "unrated", "unattributed", "nonpositive_fleet", "zero_booked", "survey_spread"), 0)
         for start, end, limit in cases:
             expected = model(start, end, limit); assert bench.depot_benchmark(store, start, end, limit=limit) == expected
@@ -168,23 +122,17 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
         assert {k: v for k, v in row.items() if k not in {f"{n}_points" for n in MAXIMA} and k != "reasons"} == {k: v for k, v in entry.items() if k not in ("components", "reasons")}
         assert row["reasons"] == ";".join(entry["reasons"])
         for name in MAXIMA: assert row[f"{name}_points"] == entry["components"][name]["points"]
-    for foreign in ({}, {"depots": "x"}, {"depots": [{"depot_code": "NORTH"}]}):
-        with raises_code(ValidationError, "bad_report"): bench.benchmark_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(bench.benchmark_rows, {}, {"depots": "x"}, {"depots": [{"depot_code": "NORTH"}]})
     for entry in expected["depots"]:
         assert bench.depot_benchmark_entry(store, f"  {entry['depot_code']}  ", start, end) == {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": expected["window_seconds"], "depot": entry, "benchmark": expected["benchmark"]}
     # Precedence: limit before window; code shape, then existence, then window.
     with raises_code(ValidationError, "bad_int"): bench.depot_benchmark(store, end, start, limit=0)
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"): bench.depot_benchmark(store, start, end, limit=bad_limit)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: bench.depot_benchmark(store, start, end, limit=bad))
     for args, error, code in ((("bad code!", end, start), ValidationError, "bad_code"), (("WESTX", end, start), NotFoundError, "depot_not_found"), (("unattributed", start, end), NotFoundError, "depot_not_found"), (("north", start, end), NotFoundError, "depot_not_found")):
         with raises_code(error, code): bench.depot_benchmark_entry(store, *args)
     for args in ((end, start), (start, start)):
         with raises_code(ValidationError, "bad_window"): bench.depot_benchmark(store, *args)
-    bad_instants = ("2026-02-02T09:00:00.500Z", "2026-02-02T09:00:00", "2026-02-02", "", "x" * 5000, 7, b"2026-02-02T09:00:00Z",
-        start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz()), start.replace(tzinfo=BrokenTz()), start.replace(tzinfo=WideTz()))
-    for bad in bad_instants:
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True): bench.depot_benchmark(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: bench.depot_benchmark(store, s, e), bad_instants(start, 7, b"2026-02-02T09:00:00Z", *broken_tz_instants(start)), (start, end))
     tie = small_store(tmp_path / "tie.db", (("AAA", 100), ("BBB", 200), ("CCC", -10000)))
     ranked = bench.depot_benchmark(tie, D(2, 2), D(2, 3))["depots"]
     # Due instant equals the window end, so reliability is unmeasured for all three.

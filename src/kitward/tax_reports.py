@@ -8,9 +8,11 @@ periods therefore never double count a row.
 
 The tax figure is a model, not a ledger entry: nothing is posted, and
 the rate is supplied by the caller as a whole percent, exactly as on an
-invoice (see :mod:`kitward.invoices`). Rental, late, damage, cleaning
-and delivery charges are taxable; ``other`` charges are reported as
-non-taxable. Negative charges are adjustments: taxable adjustments
+invoice (see :mod:`kitward.invoices`). A charge taxed as recorded
+(an addition answered taxed, a late fee answered untaxed) counts by
+that answer; charges written before the answer was recorded keep the
+historical kind rule, every kind taxable except ``other``. Negative
+charges are adjustments: taxable adjustments
 reduce the taxable base, and the base is floored at zero so a period
 whose credits outweigh its taxable charges owes no tax and is owed no
 tax credit by this report. Tax is ``percent_of`` the base, rounded half
@@ -74,7 +76,16 @@ def _charge_rows(store: Store, start_text: str, end_text: str) -> list[dict[str,
                COALESCE(SUM(CASE WHEN amount_cents < 0 THEN amount_cents END), 0)
                    AS adjustments_cents,
                SUM(amount_cents) AS total_cents,
-               COUNT(*) AS charge_count
+               COUNT(*) AS charge_count,
+               COALESCE(SUM(CASE WHEN COALESCE(taxable, kind <> 'other')
+                                 AND amount_cents > 0 THEN amount_cents END), 0)
+                   AS taxable_gross_cents,
+               COALESCE(SUM(CASE WHEN COALESCE(taxable, kind <> 'other')
+                                 AND amount_cents < 0 THEN amount_cents END), 0)
+                   AS taxable_adjustments_cents,
+               COALESCE(SUM(CASE WHEN COALESCE(taxable, kind <> 'other')
+                                 THEN amount_cents END), 0)
+                   AS taxable_total_cents
         FROM charges
         WHERE created_at >= ? AND created_at < ?
         GROUP BY kind
@@ -88,11 +99,18 @@ def _charge_rows(store: Store, start_text: str, end_text: str) -> list[dict[str,
         report.append(
             {
                 "kind": kind,
-                "taxable": kind in TAXABLE_KINDS,
+                "taxable": (
+                    bool(row["taxable_gross_cents"] or row["taxable_adjustments_cents"])
+                    if row
+                    else kind in TAXABLE_KINDS
+                ),
                 "gross_cents": int(row["gross_cents"]) if row else 0,
                 "adjustments_cents": int(row["adjustments_cents"]) if row else 0,
                 "total_cents": int(row["total_cents"]) if row else 0,
                 "charge_count": int(row["charge_count"]) if row else 0,
+                "taxable_gross_cents": int(row["taxable_gross_cents"]) if row else 0,
+                "taxable_adjustments_cents": (int(row["taxable_adjustments_cents"]) if row else 0),
+                "taxable_total_cents": int(row["taxable_total_cents"]) if row else 0,
             }
         )
     return report
@@ -149,12 +167,16 @@ def _period_metrics(
     store: Store, start_text: str, end_text: str, tax_percent: int
 ) -> dict[str, Any]:
     by_kind = _charge_rows(store, start_text, end_text)
-    gross_taxable = sum(row["gross_cents"] for row in by_kind if row["taxable"])
-    taxable_adjustments = sum(row["adjustments_cents"] for row in by_kind if row["taxable"])
+    gross_taxable = sum(row["taxable_gross_cents"] for row in by_kind)
+    taxable_adjustments = sum(row["taxable_adjustments_cents"] for row in by_kind)
     net_taxable = gross_taxable + taxable_adjustments
     taxable_base = max(net_taxable, 0)
     tax_cents = percent_of(taxable_base, tax_percent)
     charges_total = sum(row["total_cents"] for row in by_kind)
+    non_taxable = charges_total - sum(row["taxable_total_cents"] for row in by_kind)
+    for row in by_kind:  # the recorded-answer split stays internal
+        del row["taxable_gross_cents"], row["taxable_adjustments_cents"]
+        del row["taxable_total_cents"]
     metrics: dict[str, Any] = {
         "by_kind": by_kind,
         "charges_total_cents": charges_total,
@@ -165,7 +187,7 @@ def _period_metrics(
         "taxable_adjustments_cents": taxable_adjustments,
         "net_taxable_cents": net_taxable,
         "taxable_base_cents": taxable_base,
-        "non_taxable_cents": sum(row["total_cents"] for row in by_kind if not row["taxable"]),
+        "non_taxable_cents": non_taxable,
         "tax_percent": tax_percent,
         "tax_cents": tax_cents,
         "total_with_tax_cents": charges_total + tax_cents,

@@ -69,9 +69,10 @@ from kitward.cash_conversion_data import monthly_flows as _monthly_flows
 from kitward.cash_conversion_data import percent as _percent
 from kitward.cash_conversion_data import supplier_figures as _supplier_figures
 from kitward.cash_conversion_data import two_decimals as _two_decimals
-from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.errors import ValidationError
+from kitward.reports_support import checked_window_pair
+from kitward.store import Store, coded_id
+from kitward.timeparse import format_instant
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
 from kitward.trend_support import TrendCall, report_rows, trend_report
 from kitward.validation import require_code
@@ -93,9 +94,7 @@ def cash_conversion_report(call: TrendCall) -> dict[str, Any]:
     and leg covers the whole ledger.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    start = _moment(starts_at, field="starts_at")
-    end = _moment(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _moment)
     window_days = Fraction(int((end - start).total_seconds()), _DAY_SECONDS)
     if window_days > _MAX_WINDOW_DAYS:
         raise ValidationError(f"window spans more than {_MAX_WINDOW_DAYS} days", code="bad_window")
@@ -245,9 +244,7 @@ def customer_cash_conversion(
     quiet customer answers a zero row with ``rank`` ``None``.
     """
     code = require_code(customer_code, field="customer_code")
-    row = store.fetch_one("SELECT id FROM customers WHERE code = ?", (code,))
-    if row is None:
-        raise NotFoundError(f"customer {code} not found", code="customer_not_found")
+    coded_id(store, "customers", code, message="customer {code} not found")
     report = cash_conversion_report(store, starts_at, ends_at)
     entries: list[dict[str, Any]] = report["customers"]
     for entry in entries:

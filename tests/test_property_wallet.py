@@ -1,10 +1,11 @@
 """Property customer wallet: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction; import pytest
-from conftest import OffsetlessTz, audit_count, insert_customer, raises_code, run_cli_json, seed_cli, UTC, stamp, round_half_away as rc, ymd_h as D, unchanged
+from conftest import insert_customer, raises_code, run_cli_json, stamp, round_half_away as rc, ymd_h as D
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_fulfilled_rental, sweep_cases, assert_bad_instants_refused, seeded_unchanged, seed_cli_customer
 from kitward import customer_wallet as cw
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 # code, registered, credit limit, blocked
@@ -36,16 +37,10 @@ def seed(store):
             (stamp(reg), f"{code.lower()}@example.test", cid))
     rentals = []
     for cust, at, charges in RENTALS:
-        cur = store.connection.execute("INSERT INTO reservations(customer_id, starts_at, ends_at, "
-            "status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, 0, ?)",
-            (ids[cust], stamp(at), stamp(at + timedelta(days=2)), stamp(at)))
-        cur = store.connection.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, "
-            "returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-            (cur.lastrowid, stamp(at), stamp(at + timedelta(days=2)), stamp(at + timedelta(days=2)), stamp(at)))
-        rentals.append(int(cur.lastrowid))
-        for amount, when in charges:
-            store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, note, "
-                "created_at) VALUES (?, 'rental', ?, '', ?)", (rentals[-1], amount, stamp(when)))
+        _, rental = seed_fulfilled_rental(store, ids[cust], at,
+            at + timedelta(days=2), at + timedelta(days=2),
+            [("rental", amount, when) for amount, when in charges])
+        rentals.append(rental)
     for cust, rental, kind, amount, at, note in PAYMENTS:
         store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "
             "method, note, created_at) VALUES (?, ?, ?, ?, 'card', ?, ?)",
@@ -123,15 +118,13 @@ def model(as_of, window_days=90, limit=None):
     return {"as_of": stamp(as_of), "window_days": window_days, "window_starts_at": stamp(start),
         "customers": rows[:limit] if limit is not None else rows, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         seen = dict.fromkeys((*BANDS, "watch", "truncated", "excluded", "over", "idle", "covered_reason"), 0)
         fixed = [D(2025, 1, 1), D(2025, 6, 4), D(2026, 1, 1), D(2026, 6, 1), D(2027, 3, 1)]
-        cases = [(at, w, lim) for at in fixed for w, lim in ((90, None), (1, 1), (3650, 1000))]
-        for _ in range(160):
-            at = D(2025, 1, 1) + timedelta(days=rng.randrange(0, 900), hours=rng.randrange(0, 24))
-            cases.append((at, rng.choice((1, 30, 90, 365, 3650)), rng.choice((None, 1, 3, 1000))))
+        cases, _ = sweep_cases([(at, w, lim) for at in fixed for w, lim in ((90, None), (1, 1), (3650, 1000))],
+            lambda rng: (D(2025, 1, 1) + timedelta(days=rng.randrange(0, 900),
+                hours=rng.randrange(0, 24)), rng.choice((1, 30, 90, 365, 3650)),
+                rng.choice((None, 1, 3, 1000))), seed=20261227)
         for at, window, limit in cases:
             got = cw.wallet_report(store, as_of=stamp(at), window_days=window, limit=limit)
             assert got == model(at, window, limit)
@@ -159,8 +152,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         **{f"window_{k}": v for k, v in r["window"].items()}, "reasons": ",".join(r["reasons"])}
         for r in model(at)["customers"]]
     assert rows == expected
-    for foreign in ({}, {"customers": []}, [], {"totals": {}}):
-        with raises_code(ValidationError, "bad_report"): cw.wallet_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(cw.wallet_rows, {}, {"customers": []}, [], {"totals": {}})
     with raises_code(NotFoundError, "customer_not_found"): cw.customer_wallet(store, "NOPE", as_of=stamp(at))
     with raises_code(ValidationError, "bad_time"): cw.customer_wallet(store, "FOXTROT-1", as_of=stamp(at))
     # precedence: as_of, then window, then limit
@@ -175,17 +167,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         with raises_code(ValidationError, "bad_int"): cw.wallet_report(store, as_of=stamp(at), limit=bad)  # type: ignore[arg-type]
     assert cw.wallet_report(store, as_of=stamp(at), window_days=1, limit=1) == model(at, 1, 1)
     assert cw.wallet_report(store, as_of=stamp(at), window_days=3650, limit=1000) == model(at, 3650, 1000)
-    for bad in ("2026-01-01T00:00:00.500Z", "2026-01-01T00:00:00", "2026-01-01", "", "x" * 5000, 20260101, None,
-            datetime(2026, 1, 1), datetime(2026, 1, 1, tzinfo=OffsetlessTz()),
-            datetime(2026, 1, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        if bad is None: continue  # as_of=None defaults to now, checked below
-        with raises_code(ValidationError, "bad_time", short=True): cw.wallet_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: cw.wallet_report(store, as_of=bad), bad_instants(at))
     now_report = cw.wallet_report(store)
     assert now_report["window_days"] == 90 and now_report["totals"]["customer_count"] >= 7
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys)
-    store = Store.open(db)
-    cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
+    store, cid = seed_cli_customer(db, capsys)
     store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "
         "method, note, created_at) VALUES (?, NULL, 'deposit', 9000, 'card', '', '2026-06-01T09:00:00Z')", (cid,))
     store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, "
@@ -198,8 +184,6 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "customer-wallet-rows", "--at",
         "2027-07-01T02:00:00+02:00", "--limit", "1")
     assert code == 0 and len(rows) == 1 and rows[0]["window_deposits_cents"] == 0
-    code, doc = run_cli_json(db, capsys, "report", "customer-wallet", "--limit", "0")
-    assert code == 2 and doc["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "customer-wallet", "--at", "junk")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "customer-wallet"),
+        bad_int=(("--limit", "0"),),
+        junk=(("report", "customer-wallet", "--at", "junk"),))

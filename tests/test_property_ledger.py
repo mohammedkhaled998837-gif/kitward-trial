@@ -38,6 +38,7 @@ from conftest import (
     insert_customer,
     insert_depot,
     insert_returned_rental,
+    payment_row,
     raises_code,
     stamp,
     unchanged,
@@ -542,17 +543,11 @@ def test_marker_classification_is_exact_prefix_only(store: Store) -> None:
     # Rows already in the tables (written before the guard, or by
     # hand) classify by the same prefix rule when read back: a marker
     # refund is custody out, an ordinary refund is settlement back.
-    with store.transaction() as conn:
-        conn.execute(
-            "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, "
-            "note, created_at) VALUES (?, 1, 'refund', 6666, '', 'DePoSiT ReFuNd: old', ?)",
-            (customer_ids["CUST-1"], stamp(at())),
+    with store.transaction():
+        payment_row(
+            store, customer_ids["CUST-1"], 1, "refund", 6666, stamp(at()), "DePoSiT ReFuNd: old"
         )
-        conn.execute(
-            "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, "
-            "note, created_at) VALUES (?, 1, 'refund', 1111, '', 'goodwill', ?)",
-            (customer_ids["CUST-1"], stamp(at())),
-        )
+        payment_row(store, customer_ids["CUST-1"], 1, "refund", 1111, stamp(at()), "goodwill")
     statement = ledger.rental_statement(store, 1)
     assert statement["deposit_refunded_cents"] == 6_666
     assert statement["payments_cents"] == statement_before["payments_cents"] - 1_111

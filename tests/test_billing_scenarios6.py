@@ -57,7 +57,9 @@ def test_revenue_growth_and_customer_category_trends(db: str, capsys: Capsys) ->
     # core is rental, friction is damage plus cleaning, and the
     # goodwill credit sits in other. Concentration is on gross, so
     # the credit cannot flatter CUST-1's share.
-    trend = report_cli(db, capsys, "customer-revenue-trend", *WIDE_REPORT_WINDOW)
+    trend = report_cli(
+        db, capsys, "trend", "--metric", "revenue", "--scope", "customer", *WIDE_REPORT_WINDOW
+    )
     totals = trend["totals"]
     assert totals["customer_count"] == 2
     assert totals["active_customer_count"] == 2
@@ -85,7 +87,9 @@ def test_revenue_growth_and_customer_category_trends(db: str, capsys: Capsys) ->
 
     # Both assets sit in TOOLS, so the category trend carries the
     # identical cents, split over two assets.
-    category = report_cli(db, capsys, "category-revenue-trend", *WIDE_REPORT_WINDOW)
+    category = report_cli(
+        db, capsys, "trend", "--metric", "revenue", "--scope", "category", *WIDE_REPORT_WINDOW
+    )
     totals = category["totals"]
     assert totals["category_count"] == 1
     assert totals["active_category_count"] == 1
@@ -115,7 +119,9 @@ def test_asset_and_kit_revenue_trends_split_the_charges(db: str, capsys: Capsys)
     # unattributed, and the asset rows sum to the window; the
     # charge count counts attributed shares, four charges on two
     # lines plus one on one line.
-    trend = report_cli(db, capsys, "asset-revenue-trend", *WIDE_REPORT_WINDOW)
+    trend = report_cli(
+        db, capsys, "trend", "--metric", "revenue", "--scope", "asset", *WIDE_REPORT_WINDOW
+    )
     totals = trend["totals"]
     assert totals["asset_count"] == 2
     assert totals["active_asset_count"] == 2
@@ -140,7 +146,9 @@ def test_asset_and_kit_revenue_trends_split_the_charges(db: str, capsys: Capsys)
     # component, so 300.00 is whole-kit revenue; CUST-2 hired the
     # drill alone, so that 40.00 is partial. With one kit the
     # attributed total is the window total, reported beside it.
-    kit = report_cli(db, capsys, "kit-revenue-trend", *WIDE_REPORT_WINDOW)
+    kit = report_cli(
+        db, capsys, "trend", "--metric", "revenue", "--scope", "kit", *WIDE_REPORT_WINDOW
+    )
     totals = kit["totals"]
     assert totals["kit_count"] == 1
     assert totals["empty_kit_count"] == 0

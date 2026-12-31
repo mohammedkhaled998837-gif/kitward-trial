@@ -11,10 +11,12 @@ in ``maintenance_roi_scoring``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
-from kitward.asset_report_support import scoped_assets as _scoped_assets
+from kitward.asset_report_support import in_service_figures as _in_service_figures
+from kitward.asset_report_support import service_plan_names as _service_plan_names
+from kitward.asset_report_support import window_month_labels as _window_month_labels
 from kitward.maintenance_roi_scoring import blank
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
@@ -38,31 +40,18 @@ def load(
 ) -> CohortData:
     start_text, end_text = format_instant(start), format_instant(end)
 
-    assets = _scoped_assets(
+    figures, asset_rows, excluded = _in_service_figures(
         store,
         "a.id, a.code, a.name, a.status, "
         "a.daily_rate_cents, a.created_at, d.code AS depot_code, "
         "c.code AS category_code",
+        start,
+        end,
         depot_filter,
         category_filter,
+        blank,
     )
-    figures: dict[int, dict[str, Any]] = {}
-    asset_rows: dict[int, dict[str, Any]] = {}
-    excluded = 0
-    for asset in assets:
-        registered = parse_instant(str(asset["created_at"]), field="created_at")
-        if registered >= end:
-            excluded += 1
-            continue
-        asset_id = int(asset["id"])
-        bucket = blank()
-        bucket["exposure_seconds"] = int((end - max(registered, start)).total_seconds())
-        figures[asset_id] = bucket
-        asset_rows[asset_id] = asset
-
-    plan_names: dict[int, set[str]] = {}
-    for plan in store.fetch_all("SELECT asset_id, name FROM service_plans"):
-        plan_names.setdefault(int(plan["asset_id"]), set()).add(str(plan["name"]).casefold())
+    plan_names = _service_plan_names(store)
 
     kind_buckets: dict[str, dict[str, Any]] = {}
     month_buckets: dict[str, dict[str, int]] = {}
@@ -72,10 +61,10 @@ def load(
             moment.strftime("%Y-%m"), {"maintenance_cost_cents": 0, "revenue_cents": 0, "orders": 0}
         )
 
-    cursor = start.replace(day=1, hour=0, minute=0, second=0)
-    while cursor < end:
-        month_bucket(cursor)
-        cursor = (cursor + timedelta(days=32)).replace(day=1)
+    for label in _window_month_labels(start, end):
+        month_buckets.setdefault(
+            label, {"maintenance_cost_cents": 0, "revenue_cents": 0, "orders": 0}
+        )
 
     for order in store.fetch_all(
         "SELECT asset_id, kind, starts_at, ends_at, status, cost_cents "

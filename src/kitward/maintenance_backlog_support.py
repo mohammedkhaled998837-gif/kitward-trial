@@ -7,9 +7,12 @@ presentation helpers the backlog report is assembled from.
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 from kitward.asset_report_support import age_bucket
 from kitward.asset_report_support import evaluation_instant as evaluation_instant
 from kitward.timeparse import Instant as Instant
+from kitward.trend_support import threshold_band
 from kitward.validation import bounded_whole as bounded_int  # noqa: F401  (re-exported)
 
 bucket = age_bucket
@@ -26,10 +29,5 @@ STATE_POINTS = {
 
 
 def band(score: int) -> str:
-    if score >= 80:
-        return "critical"
-    if score >= 50:
-        return "high"
-    if score >= 25:
-        return "normal"
-    return "low"
+    floors = ((80, "critical"), (50, "high"), (25, "normal"))
+    return threshold_band(Fraction(score), floors, "low")

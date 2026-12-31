@@ -9,7 +9,6 @@ does not own. No business rules live here.
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from kitward import (
     asset_downtime,
@@ -35,20 +34,16 @@ from kitward import (
     seasonality,
     tax_reports,
 )
-from kitward.cli_dispatch_ops import _json_mapping_file
 from kitward.cli_dispatch_report_support import Now as Now
-from kitward.cli_dispatch_report_support import Pair, Result, action_of, dispatch_pairs, same_rows
+from kitward.cli_dispatch_report_support import Pair, Result, dispatch_pairs, same_rows
 from kitward.store import Store
-
-
-def _capacity(store: Store, args: argparse.Namespace) -> Any:
-    return depot_capacity.capacity_report(store, _json_mapping_file(args.limits_file))
-
 
 _PAIRS: dict[tuple[str, ...], Pair] = {
     ("utilization",): (reports.utilization, same_rows, "W"),
     ("revenue",): (reports.revenue, same_rows, "W"),
     ("balances",): (reports.customer_balances, same_rows, "only_outstanding=outstanding"),
+    ("overdue",): (reports.overdue_rentals, same_rows, "~as_of"),
+    ("aging",): (ledger_reports.receivables_aging, same_rows, "~as_of"),
     ("depot-profit",): (reports.depot_profit, same_rows, "W"),
     ("statement",): (ledger_reports.customer_statement, same_rows, "@customer starts_at ends_at"),
     ("asset-roi",): (asset_reports.asset_roi, same_rows, "@asset"),
@@ -86,7 +81,7 @@ _PAIRS: dict[tuple[str, ...], Pair] = {
     ("capacity", "capacity-rows"): (
         depot_capacity.capacity_report,
         depot_capacity.capacity_rows,
-        _capacity,
+        "+limits_file",
         lambda result: result["over_capacity"] or result["projected_over_capacity"],
     ),
     ("cash-flow", "cash-flow-rows"): (
@@ -159,9 +154,4 @@ _PAIRS: dict[tuple[str, ...], Pair] = {
 
 
 def dispatch_report_core(store: Store, args: argparse.Namespace, *, now: Now) -> Result | None:
-    action = action_of(args)
-    if action == "overdue":
-        return reports.overdue_rentals(store, args.as_of or now()), 0
-    if action == "aging":
-        return ledger_reports.receivables_aging(store, args.as_of or now()), 0
-    return dispatch_pairs(store, args, _PAIRS)
+    return dispatch_pairs(store, args, _PAIRS, now=now)

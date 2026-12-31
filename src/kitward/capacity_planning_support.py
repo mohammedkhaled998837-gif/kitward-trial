@@ -45,10 +45,6 @@ def moment(value: Instant, *, field: str) -> datetime:
 checked = bounded_check("{field} must be a whole number from {low} to {high}")
 
 
-def percent(part: Fraction, whole: Fraction) -> float | None:
-    return None if whole <= 0 else rounded(part * 100 / whole)
-
-
 def overlap(start: datetime, end: datetime, low: datetime, high: datetime) -> int:
     return max(0, int((min(end, high) - max(start, low)).total_seconds()))
 

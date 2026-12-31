@@ -18,59 +18,17 @@ Hand figures, worked before running. Drill 25.00 a day, deposit
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from kitward import deposit_instalments, ledger
+from kitward import ledger
 from kitward.store import Store
-from test_webui import (
-    GOOD_CUSTOMER,
-    Screen,
-    add_registry,
-    assert_ok,
-    assert_refused,
-    import_customers,
-    make_screen,
-    rows,
-)
+from money_screen_helpers import assert_currency_locked, deposit_plan_paid
+from money_screen_helpers import book_reservation as _book
+from money_screen_helpers import post_setup as _setup
+from test_webui import Screen, assert_ok, rows
 
 
-def _shop(tmp_path: Path) -> Screen:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(screen, GOOD_CUSTOMER)
-    return screen
-
-
-def _setup(screen: Screen, **values: str) -> object:
-    fields = {
-        "name": "Harbor Hire",
-        "timezone": "Africa/Cairo",
-        "currency": "EGP",
-        "tax_percent": "0",
-        "terms_days": "14",
-    }
-    fields.update(values)
-    return screen.post("/setup", fields)
-
-
-def _book(screen: Screen) -> int:
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": "2026-03-10",
-                "ends_on": "2026-03-13",
-            },
-        )
-    )
-    return int(rows(screen.db_path, "SELECT MAX(id) FROM reservations")[0][0])
-
-
-def test_currency_change_before_any_booking_saves(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_currency_change_before_any_booking_saves(screen: Screen) -> None:
     assert_ok(_setup(screen, currency="USD"))
     assert rows(screen.db_path, "SELECT currency FROM shop_settings") == [("USD",)]
     assert_ok(_setup(screen, name="Harbor Hire Ltd", currency="USD"))
@@ -79,45 +37,29 @@ def test_currency_change_before_any_booking_saves(tmp_path: Path) -> None:
     ]
 
 
-def test_currency_change_after_cancelled_only_booking_saves(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
-    reservation_id = _book(screen)
+def test_currency_change_after_cancelled_only_booking_saves(screen: Screen) -> None:
+    base = _book(screen, "2026-03-10", "2026-03-13")
     assert rows(screen.db_path, "SELECT quoted_cents FROM reservations") == [(7500,)]
-    assert_ok(screen.post(f"/reservations/{reservation_id}/cancel", {}))
+    assert_ok(screen.post(f"{base}/cancel", {}))
     assert_ok(_setup(screen, currency="USD"))
     assert rows(screen.db_path, "SELECT currency FROM shop_settings") == [("USD",)]
 
 
-def test_currency_locked_by_plan_money_on_cancelled_booking(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
-    reservation_id = _book(screen)
-    with Store.open(screen.db_path) as store:
-        deposit_instalments.create_plan(
-            store,
-            "operator",
-            reservation_id,
-            1,
-            datetime(2026, 3, 1, 9, 0, tzinfo=ZoneInfo("Africa/Cairo")),
-            total_cents=8000,
-        )
-        deposit_instalments.record_payment(store, "operator", reservation_id, 8000, method="cash")
+def test_currency_locked_by_plan_money_on_cancelled_booking(screen: Screen) -> None:
+    reservation_id = int(_book(screen, "2026-03-10", "2026-03-13").rsplit("/", 1)[1])
+    deposit_plan_paid(
+        screen,
+        reservation_id,
+        datetime(2026, 3, 1, 9, 0, tzinfo=ZoneInfo("Africa/Cairo")),
+        8000,
+        8000,
+    )
     assert_ok(screen.post(f"/reservations/{reservation_id}/cancel", {}))
-    reply = assert_refused(_setup(screen, currency="USD"))
-    assert "currency cannot change from EGP to USD" in reply.text
-    assert rows(screen.db_path, "SELECT currency FROM shop_settings") == [("EGP",)]
     # Name-only correction still saves, money stays EGP.
-    assert_ok(_setup(screen, name="Harbor Hire Ltd"))
-    assert rows(screen.db_path, "SELECT name, currency FROM shop_settings") == [
-        ("Harbor Hire Ltd", "EGP")
-    ]
+    assert_currency_locked(screen, rename_saves=True)
 
 
-def test_currency_locked_by_payment_on_account_without_booking(
-    tmp_path: Path,
-) -> None:
-    screen = _shop(tmp_path)
+def test_currency_locked_by_payment_on_account_without_booking(screen: Screen) -> None:
     with Store.open(screen.db_path) as store:
         ledger.record_payment(store, "operator", "CUST-1", 6000, method="cash")
-    reply = assert_refused(_setup(screen, currency="USD"))
-    assert "currency cannot change from EGP to USD" in reply.text
-    assert rows(screen.db_path, "SELECT currency FROM shop_settings") == [("EGP",)]
+    assert_currency_locked(screen)

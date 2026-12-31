@@ -13,10 +13,11 @@ never guessed.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from kitward.asset_report_support import RENTABLE as RENTABLE
+from kitward.asset_report_support import window_month_labels as _window_month_labels
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 
@@ -106,10 +107,8 @@ def load(store: Store, prior_start: datetime, start: datetime, end: datetime) ->
         for lines in lines_by_rental.values():
             lines.sort()
     by_month: dict[str, list[int]] = {}
-    month = prior_start.replace(day=1, hour=0, minute=0, second=0)
-    while month < end:
-        by_month[month.strftime("%Y-%m")] = [0, 0, 0]  # gross, credits, charges
-        month = (month + timedelta(days=32)).replace(day=1)
+    for label in _window_month_labels(prior_start, end):
+        by_month[label] = [0, 0, 0]  # gross, credits, charges
     for row in charges:
         created = parse_instant(str(row["created_at"]))
         period = 0 if created < start else 1

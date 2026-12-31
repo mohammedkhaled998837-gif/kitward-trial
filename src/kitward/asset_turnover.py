@@ -30,6 +30,8 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.asset_report_support import checked_moment as _moment
 from kitward.asset_report_support import merged_seconds as _merged_seconds
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
@@ -160,8 +162,7 @@ def asset_turnover_report(call: TrendCall) -> dict[str, Any]:
             e["asset_code"],
         )
     )
-    for rank, entry in enumerate(entries, start=1):
-        entry["rank"] = rank
+    _assign_ranks(entries)
 
     totals = _rollup(entries, window)
     rated = sorted(e["_annualised_exact"] for e in entries if e["_annualised_exact"] is not None)
@@ -187,7 +188,7 @@ def asset_turnover_report(call: TrendCall) -> dict[str, Any]:
             "out_of_scope_revenue_cents": out_of_scope,
             "unattributed_revenue_cents": unattributed,
             "median_annualised_turnover_percent": median,
-            "band_counts": {band: sum(1 for e in entries if e["band"] == band) for band in _BANDS},
+            "band_counts": _band_counts(entries, _BANDS),
             "idle_rentable_assets": [
                 e["asset_code"]
                 for e in entries

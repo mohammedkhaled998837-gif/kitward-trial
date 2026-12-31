@@ -1,15 +1,16 @@
 """Property late returns: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702, SIM905 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702, SIM905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
+from conftest import (insert_asset,
     insert_category, insert_charge, insert_customer, insert_depot, raises_code,
-    run_cli_json, seed_cli,
+    run_cli_json,
     UTC, fraction_2dp as rnd, stamp,
-    unchanged, md_h as M, percent_2dp as pct,
+    md_h as M, percent_2dp as pct,
 )
+from cli_law_helpers import assert_bad_limits_refused, assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, sweep_cases, assert_bad_instants_refused, seeded_unchanged, insert_reservation_lines, seed_cli_customer
 from kitward import late_return_analytics as late; from kitward.store import Store
 from kitward.errors import NotFoundError, ValidationError
 BASE = datetime(2026, 1, 1, tzinfo=UTC); GRACE = 7200
@@ -43,8 +44,8 @@ def rental(store, rid, cust, lines, due, returned):
         conn.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, "
             "status, created_at) VALUES (?, ?, ?, ?, 'fulfilled', ?)",
             (rid, cust, out, stamp(due), stamp(due)))
-        conn.executemany("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, ?, 50000)", [(rid, asset, rate) for asset, rate in lines])
+        insert_reservation_lines(conn.execute, rid,
+            [(asset, rate, 50000) for asset, rate in lines])
         conn.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, "
             "returned_at, status, deposit_held_cents, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, 50000, ?)", (rid, rid, out, stamp(due),
@@ -144,15 +145,13 @@ def model(start, end, customer=None, depot=None, category=None, limit=None):
             "total_overdue_seconds": sum(r["overdue_seconds"] for r in overdue),
             "max_overdue_seconds": max((r["overdue_seconds"] for r in overdue), default=None)}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260214)
-        windows = [(M(1, 1, 0), M(3, 1, 0)), (M(2, 1, 0), M(3, 1, 0)), (BASE, M(5, 1, 0)),
-                   (M(4, 1, 0), M(4, 3, 0)), (M(3, 20, 0), M(3, 21, 0)), (M(4, 1, 0), M(4, 2, 10)),
-                   (M(2, 24, 0), M(2, 25, 10)), (M(3, 4, 0), M(3, 5, 10))]
-        for _ in range(160):
-            start = BASE + timedelta(days=rng.randrange(110), hours=rng.choice((0, 9)))
-            windows.append((start, start + timedelta(days=rng.randrange(1, 61))))
+    with seeded_unchanged(store, world):
+        windows, rng = sweep_cases([(M(1, 1, 0), M(3, 1, 0)), (M(2, 1, 0), M(3, 1, 0)),
+                (BASE, M(5, 1, 0)), (M(4, 1, 0), M(4, 3, 0)), (M(3, 20, 0), M(3, 21, 0)),
+                (M(4, 1, 0), M(4, 2, 10)), (M(2, 24, 0), M(2, 25, 10)), (M(3, 4, 0), M(3, 5, 10))],
+            lambda rng: ((start := BASE + timedelta(days=rng.randrange(110),
+                hours=rng.choice((0, 9)))), start + timedelta(days=rng.randrange(1, 61))),
+            seed=20260214)
         seen: dict[str, Any] = {key: 0 for key in ("truncated", "unattributed", "repeat",
             "billable", "grace_out", "early", "within_grace", "waived", "extra", "empty")}; seen["buckets"] = set()
         for index, (start, end) in enumerate(windows):
@@ -190,8 +189,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     keys = ("customer_code returned_count late_count late_rate_percent total_late_days "
             "max_late_seconds late_charged_cents late_expected_cents late_variance_cents").split()
     assert late.late_return_rows(report) == [{k: r[k] for k in keys} for r in report["by_customer"]]
-    for foreign in ({}, [], None, {"by_customer": "x"}, {"by_customer": [{"nope": 1}]}):
-        with raises_code(ValidationError, "bad_report"): late.late_return_rows(foreign)  # type: ignore
+    assert_foreign_rows_refused(late.late_return_rows, {}, [], None, {"by_customer": "x"}, {"by_customer": [{"nope": 1}]})
     single = late.customer_late_returns(store, " CUST-1 ", start, end)
     assert single == {"starts_at": stamp(start), "ends_at": stamp(end),
         **model(start, end, customer="CUST-1")["by_customer"][0]}
@@ -210,19 +208,11 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             ((start, end), {"category_code": "NOPE"}, NotFoundError, "category_not_found"),
             ((start, end), {"customer_code": "not a code!"}, ValidationError, "bad_code")):
         with raises_code(error, code): late.late_return_report(store, *args, **kwargs)  # type: ignore
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"):
-            late.late_return_report(store, start, end, limit=bad_limit)  # type: ignore
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000,
-                20260201, datetime(2026, 2, 1), datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC),
-                *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz))):
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True):
-                late.late_return_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: late.late_return_report(store, start, end, limit=bad))
+    assert_bad_instants_refused(lambda s, e: late.late_return_report(store, s, e), bad_instants(M(2, 1), *broken_tz_instants(M(2, 1))), (start, end))
     with raises_code(NotFoundError, "customer_not_found"): late.customer_late_returns(store, "NOPE", start, end)
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); opened = Store.open(db)
-    cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
+    opened, cust = seed_cli_customer(db, capsys)
     asset = int(opened.fetch_one("SELECT id FROM assets", ())["id"])  # type: ignore
     rental(opened, 900, cust, [(asset, 10000)], M(2, 9), M(2, 12, 12))
     insert_charge(opened, 900, "late", 25000, stamp(M(2, 12, 12)))
@@ -234,12 +224,9 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert code == 0 and payload == expected
     code, rows = run_cli_json(db, capsys, "report", "late-return-rows", *window, "--customer", "CUST-1", "--limit", "1")
     assert code == 0 and rows == late.late_return_rows(expected)
-    for extra, error, status in ((("--limit", "0"), "bad_int", 2), (("--depot", "NOPE"), "depot_not_found", 1),
-            (("--customer", "NOPE"), "customer_not_found", 1)):
-        code, payload = run_cli_json(db, capsys, "report", "late-returns", *window, *extra)
-        assert code == status and payload["error"] == error
-    code, payload = run_cli_json(db, capsys, "report", "late-returns", "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and payload["error"] == "bad_window"  # reversed window
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "late-returns", "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "late-returns", *window),
+        not_found=((("--depot", "NOPE"), "depot_not_found"),
+                   (("--customer", "NOPE"), "customer_not_found")),
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "late-returns"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

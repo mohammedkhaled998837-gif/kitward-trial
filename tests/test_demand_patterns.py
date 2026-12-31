@@ -5,17 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from analytics_seeders import seed_pair_registry, seed_reservations
 from conftest import (
     UTC,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depot,
-    insert_depots,
-    insert_reservation,
     raises_code,
     unchanged,
 )
@@ -30,78 +28,52 @@ END = "2026-02-01T00:00:00Z"
 
 def seed_world(store: Store) -> None:
     """Four January starts; draft/cancelled/outside starts excluded."""
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
-    insert_category(store, "EMPTY")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", empty=True)
     cust1 = insert_customer(store, "CUST-1")
     cust2 = insert_customer(store, "CUST-2")
     gen1 = insert_asset(store, "GEN-1", north, power)
     gen2 = insert_asset(store, "GEN-2", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
-    # Mon 5 Jan 09:00, two days, one asset.
-    insert_reservation(
+    seed_reservations(
         store,
-        cust1,
-        [(gen1, 10000)],
-        starts_at="2026-01-05T09:00:00Z",
-        ends_at="2026-01-07T09:00:00Z",
-        quoted_cents=20001,
-    )
-    # Mon 5 Jan 09:00, one day, two assets across depots/categories.
-    insert_reservation(
-        store,
-        cust2,
-        [(gen2, 10000), (saw, 5000)],
-        starts_at="2026-01-05T09:00:00Z",
-        ends_at="2026-01-06T09:00:00Z",
-        quoted_cents=10001,
-    )
-    # Sat 10 Jan 18:00, fourteen days exactly.
-    insert_reservation(
-        store,
-        cust1,
-        [(gen1, 10000)],
-        starts_at="2026-01-10T18:00:00Z",
-        ends_at="2026-01-24T18:00:00Z",
-        quoted_cents=140000,
-        status="fulfilled",
-    )
-    # Sun 11 Jan 08:00, twelve hours.
-    insert_reservation(
-        store,
-        cust2,
-        [(saw, 5000)],
-        starts_at="2026-01-11T08:00:00Z",
-        ends_at="2026-01-11T20:00:00Z",
-        quoted_cents=5000,
-    )
-    # Never demand: draft and cancelled starts inside the window.
-    for status in ("draft", "cancelled", "expired"):
-        insert_reservation(
-            store,
-            cust1,
-            [(gen1, 10000)],
-            starts_at="2026-01-05T09:00:00Z",
-            ends_at="2026-01-20T09:00:00Z",
-            quoted_cents=999999,
-            status=status,
-        )
-    # Starts outside the half-open window belong to other cohorts.
-    insert_reservation(
-        store,
-        cust1,
-        [(gen1, 10000)],
-        starts_at="2025-12-31T09:00:00Z",
-        ends_at="2026-01-20T09:00:00Z",
-        quoted_cents=999999,
-    )
-    insert_reservation(
-        store,
-        cust1,
-        [(gen1, 10000)],
-        starts_at=END,
-        ends_at="2026-02-20T09:00:00Z",
-        quoted_cents=999999,
+        [
+            # Mon 5 Jan 09:00, two days, one asset.
+            (cust1, [(gen1, 10000)], "2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", 20001),
+            # Mon 5 Jan 09:00, one day, two assets across depots/categories.
+            (
+                cust2,
+                [(gen2, 10000), (saw, 5000)],
+                "2026-01-05T09:00:00Z",
+                "2026-01-06T09:00:00Z",
+                10001,
+            ),
+            # Sat 10 Jan 18:00, fourteen days exactly.
+            (
+                cust1,
+                [(gen1, 10000)],
+                "2026-01-10T18:00:00Z",
+                "2026-01-24T18:00:00Z",
+                140000,
+                "fulfilled",
+            ),
+            # Sun 11 Jan 08:00, twelve hours.
+            (cust2, [(saw, 5000)], "2026-01-11T08:00:00Z", "2026-01-11T20:00:00Z", 5000),
+            # Never demand: draft and cancelled starts inside the window.
+            *[
+                (
+                    cust1,
+                    [(gen1, 10000)],
+                    "2026-01-05T09:00:00Z",
+                    "2026-01-20T09:00:00Z",
+                    999999,
+                    status,
+                )
+                for status in ("draft", "cancelled", "expired")
+            ],
+            # Starts outside the half-open window belong to other cohorts.
+            (cust1, [(gen1, 10000)], "2025-12-31T09:00:00Z", "2026-01-20T09:00:00Z", 999999),
+            (cust1, [(gen1, 10000)], END, "2026-02-20T09:00:00Z", 999999),
+        ],
     )
 
 

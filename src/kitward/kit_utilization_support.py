@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_window_pair
 from kitward.timeparse import Instant as Instant
 from kitward.trend_support import aware_moment, merged_intervals, peak_concurrent
 from kitward.trend_support import checked_limit as checked_limit
@@ -35,10 +36,9 @@ def instant(value: Instant, *, field: str) -> datetime:
 
 
 def window(starts_at: Instant, ends_at: Instant) -> tuple[datetime, datetime]:
-    start = instant(starts_at, field="starts_at")
-    end = instant(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("window must end after it starts", code="bad_window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, instant, refusal="window must end after it starts"
+    )
     if end - start > MAX_WINDOW:
         raise ValidationError("window is longer than 3660 days", code="bad_window")
     return start, end

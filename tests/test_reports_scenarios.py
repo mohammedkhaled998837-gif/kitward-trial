@@ -20,7 +20,7 @@ from conftest import (
     Capsys,
     confirm_reservation_cli,
     create_reservation_cli,
-    hire_cli,
+    hire_february_cli,
     refund_deposit_cli,
     return_rental_cli,
     run_cli_json,
@@ -41,15 +41,7 @@ def test_money_reports_agree_to_the_cent(db: str, capsys: Capsys) -> None:
 
     # CUST-1: two days at 100.00, one late day, cleaning and damage.
     # Charges 325.00, pays 125.00, 300.00 of the deposit still held.
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
+    _, rental_one = hire_february_cli(db, capsys, "GEN-1", "500.00")
     returned = return_rental_cli(
         db, capsys, str(rental_one), at="2026-02-05T10:00:00Z", damage="20.00", cleaning="5.00"
     )
@@ -74,14 +66,8 @@ def test_money_reports_agree_to_the_cent(db: str, capsys: Capsys) -> None:
 
     # CUST-2: one day at 40.00 plus a 10.00 non-taxable charge, paid in
     # full, deposit refunded in full.
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-02-02T09:00:00Z",
-        "2026-02-03T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
+    _, rental_two = hire_february_cli(
+        db, capsys, "DRILL-1", "200.00", customer_code="CUST-2", ends_at="2026-02-03T09:00:00Z"
     )
     return_rental_cli(db, capsys, str(rental_two), at="2026-02-03T09:00:00Z")
     ok(
@@ -92,6 +78,8 @@ def test_money_reports_agree_to_the_cent(db: str, capsys: Capsys) -> None:
         str(rental_two),
         "--kind",
         "other",
+        "--taxed",
+        "no",
         "--amount",
         "10.00",
         "--at",
@@ -288,7 +276,18 @@ def test_booked_week_reads_as_trend_and_forecasts(db: str, capsys: Capsys) -> No
     # Utilization trend over two complete weeks: nothing, then the
     # whole fleet for the whole week — 100%, nothing idle.
     trend = ok(
-        db, capsys, "report", "utilization-trend", "--at", "2026-03-02T00:00:00Z", "--weeks", "2"
+        db,
+        capsys,
+        "report",
+        "trend",
+        "--metric",
+        "utilization-weekly",
+        "--scope",
+        "category",
+        "--at",
+        "2026-03-02T00:00:00Z",
+        "--weeks",
+        "2",
     )
     assert trend["totals"]["booked_seconds"] == 1_209_600
     assert trend["totals"]["capacity_seconds"] == 2_419_200

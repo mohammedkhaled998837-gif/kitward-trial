@@ -5,15 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     UTC,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_charge,
     insert_customer,
-    insert_depots,
     insert_returned_rental,
     raises_code,
     unchanged,
@@ -27,8 +26,7 @@ END = "2026-04-01T00:00:00Z"
 
 
 def seed_world(store: Store) -> dict[str, int]:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT")
     ids = {
         "GEN-1": insert_asset(store, "GEN-1", north, power),
         "GEN-2": insert_asset(store, "GEN-2", south, power),

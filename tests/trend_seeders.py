@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from cli_drivers import cli_ok
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
 from seeders import (
@@ -23,6 +22,53 @@ from seeders import (
     insert_returned_rental,
     stamp,
 )
+
+__all__ = [
+    "TREND_APR_END_TEXT",
+    "TREND_JUL_END",
+    "TREND_JUL_END_TEXT",
+    "TREND_MAY_END",
+    "TREND_START",
+    "TREND_START_TEXT",
+    "assert_count_values",
+    "assert_counts",
+    "assert_customer_rate_filter_limit_single_rows",
+    "assert_customer_rate_partial",
+    "assert_direction_counts",
+    "assert_empty_trend",
+    "assert_entry_month_sums",
+    "assert_fields",
+    "assert_offset_same_totals",
+    "assert_partial_offset_totals",
+    "assert_profit_partial_offset",
+    "assert_rows_sum",
+    "assert_scoped_rate_filter_limit_single_rows",
+    "assert_trend_limited",
+    "assert_trend_offset_exact",
+    "assert_trend_rows_refuse_foreign",
+    "assert_trend_single",
+    "assert_trend_unknown",
+    "assert_unknown_trend_filters",
+    "book_asset_span",
+    "customer_trend_rental",
+    "direction_counts",
+    "entry_codes",
+    "hire_span",
+    "insert_kit",
+    "kit_trend_hire",
+    "maintenance_span",
+    "month_field",
+    "offset_trend_report",
+    "partial_trend_report",
+    "read_only",
+    "scoped",
+    "seed_asset_trend_registry",
+    "seed_customer_money_world",
+    "seed_customer_rate_registry",
+    "seed_discount_registry",
+    "seed_trend_registry",
+    "trend_scopes",
+]
 
 TREND_START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 TREND_MAY_END = datetime(2026, 5, 1, tzinfo=timezone.utc)
@@ -99,54 +145,6 @@ def seed_asset_trend_registry(store: Store, *, replacement: bool = False) -> tup
                        status="retired")
     idle = insert_asset(store, "IDLE-1", south, tool, replacement_cents=values[4])
     return customer, gen1, gen2, saw, old, idle
-def seed_kit_trend_registry(store: Store, *, loose_code: str = "LOOSE-1",
-    drill_category: str = "TOOL", saw_depot: str = "NORTH", loose_depot: str = "NORTH",
-    depots: Sequence[str] = ("NORTH",)) -> tuple[int, ...]:
-    """CUST-1, GEN-1/DRILL-1/SAW-1 and the loose asset, with the four kits.
-
-    POWER-KIT over GEN-1+DRILL-1, GEN-KIT, SAW-KIT and EMPTY-KIT, in
-    register order; returns power, customer, gen, drill, saw, loose.
-    The keyword arguments name each suite's own registry differences.
-    """
-    ids = seed_trend_registry(store, depots, ("POWER", "TOOL"), ("CUST-1",), (("GEN-1", "NORTH",
-        "POWER"), ("DRILL-1", "NORTH", drill_category), ("SAW-1", saw_depot, "TOOL", "retired"),
-        (loose_code, loose_depot, "TOOL")), (("POWER-KIT", ("GEN-1", "DRILL-1")), ("GEN-KIT",
-        ("GEN-1",)), ("SAW-KIT", ("SAW-1",)), ("EMPTY-KIT", ())))
-    return (ids["POWER"], ids["CUST-1"], ids["GEN-1"], ids["DRILL-1"],
-            ids["SAW-1"], ids[loose_code])
-def seed_scoped_trend_registry(store: Store, scope: dict[str, Any], *,
-        west_always: bool = False, lift: bool = False, customer: bool = True,
-        idle: str = "after_saw") -> dict[str, int]:
-    """NORTH/SOUTH, POWER/TOOL, GEN-1/SAW-1/IDLE-1 for one scoped suite.
-
-    Depot scope also registers inactive EAST and WEST and category
-    scope an EMPTY category, in register order; ``west_always`` and
-    ``lift`` name the maintenance suite's differences and ``idle``
-    where IDLE-1 registers. Ids are keyed by role.
-    """
-    depot_scope = scope["name"] == "depot"
-    ids = {"north": insert_depot(store, "NORTH"), "south": insert_depot(store, "SOUTH")}
-    if depot_scope:
-        insert_depot(store, "EAST", active=0)
-        if not west_always:
-            ids["west"] = insert_depot(store, "WEST")
-    if west_always:
-        ids["west"] = insert_depot(store, "WEST")
-    ids["power"] = insert_category(store, "POWER")
-    ids["tool"] = insert_category(store, "TOOL")
-    if not depot_scope:
-        insert_category(store, "EMPTY")
-        if lift:
-            ids["lift"] = insert_category(store, "LIFT")
-    if customer:
-        ids["customer"] = insert_customer(store, "CUST-1")
-    ids["gen"] = insert_asset(store, "GEN-1", ids["north"], ids["power"])
-    if idle == "depot_before_saw" and depot_scope:
-        insert_asset(store, "IDLE-1", ids["north"], ids["power"])
-    ids["saw"] = insert_asset(store, "SAW-1", ids["south"], ids["tool"])
-    if idle == "after_saw":
-        insert_asset(store, "IDLE-1", ids["north"], ids["power"])
-    return ids
 def seed_customer_rate_registry(store: Store) -> tuple[int, int, int, int, int]:
     """GEN-1/SAW-1 and ALPHA/BETA/blocked GAMMA/EMPTY, in register order."""
     north, south = insert_depot(store, "NORTH"), insert_depot(store, "SOUTH")
@@ -176,164 +174,12 @@ def seed_customer_money_world(store: Store, *, alpha: Sequence[int],
         customer_trend_rental(store, customer, monthly_rental_charges(list(amounts)))
     insert_customer(store, "EPSILON")
     return store
-def seed_demand_reservations(store: Store, first_customer: int, first_asset: int,
-        second_customer: int, second_asset: int) -> None:
-    """Jan-Jun demand: first stream 2..12 days a month, second 12..2.
-
-    A March draft and a May cancellation beside them never count.
-    """
-    for month, first_days in enumerate((2, 4, 6, 8, 10, 12), start=1):
-        second_days = 14 - first_days
-        insert_reservation(store, first_customer, [(first_asset, 10000)],
-            starts_at=f"2026-{month:02d}-01T00:00:00Z",
-            ends_at=f"2026-{month:02d}-{1 + first_days:02d}T00:00:00Z",
-            quoted_cents=first_days * 10000)
-        insert_reservation(store, second_customer, [(second_asset, 2500)],
-            starts_at=f"2026-{month:02d}-01T00:00:00Z",
-            ends_at=f"2026-{month:02d}-{1 + second_days:02d}T00:00:00Z",
-            quoted_cents=second_days * 2500)
-    insert_reservation(store, first_customer, [(first_asset, 10000)],
-        starts_at="2026-03-01T00:00:00Z", ends_at="2026-03-31T00:00:00Z",
-        status="draft", quoted_cents=300000)
-    insert_reservation(store, second_customer, [(second_asset, 2500)],
-        starts_at="2026-05-01T00:00:00Z", ends_at="2026-05-31T00:00:00Z",
-        status="cancelled", quoted_cents=75000)
 def assert_fields(entry: dict[str, Any], **expected: Any) -> None:
     """Exact field values for one report entry or totals mapping."""
     for field, value in expected.items():
         assert entry[field] == value, field
-def seed_warranty_trend_world(store: Store, *, east: bool = False,
-        empty_category: bool = False, kits: bool = False) -> Store:
-    """Warranty world: GEN-1 growing, SAW-1 declining; ``kits`` adds LONE-1."""
-    from kitward import asset_documents, warranty_claims
-    north, south, power, tool = seed_discount_registry(store)
-    if east:
-        insert_depot(store, "EAST", active=0)
-    if empty_category:
-        insert_category(store, "EMPTYCAT")
-    ids = {}
-    for code, depot, category, status in (("GEN-1", north, power, "available"),
-            ("GEN-2", north, power, "available"), ("SAW-1", south, tool, "available"),
-            ("OLD-1", north, power, "retired"), ("EMPTY-1", south, tool, "available")):
-        ids[code] = insert_asset(store, code, depot, category, status=status)
-    if kits:
-        ids["LONE-1"] = insert_asset(store, "LONE-1", south, tool)
-        for code, members in (("POWER-KIT", ("GEN-1", "GEN-2")), ("GEN-KIT", ("GEN-1", "OLD-1")),
-                ("SAW-KIT", ("SAW-1",)), ("EMPTY-KIT", ())):
-            insert_kit(store, code, [ids[member] for member in members])
-    for code in ("GEN-1", "GEN-2", "SAW-1", "OLD-1") + (("LONE-1",) if kits else ()):
-        asset_documents.register_document(store, "tester", code, "warranty",
-            "Manufacturer warranty", f"WAR-{code}", expires_at="2027-01-01T00:00:00Z",
-            as_of="2025-12-01T09:00:00Z")
-    def claim(asset: str, month: int, claimed: int, approved: int | None = None,
-              rejected: bool = False, resolved: str | None = None) -> None:
-        opened = warranty_claims.open_claim(store, "tester", asset, f"{asset} failure {month}",
-            claimed, at=f"2026-{month:02d}-05T09:00:00Z")
-        if approved is not None or rejected:
-            warranty_claims.resolve_claim(store, "adjuster", int(opened["id"]), approved,
-                                          rejected=rejected, at=resolved)
-    for args in (("GEN-1", 1, 10000, 10000, False, "2026-01-15T09:00:00Z"),
-            ("GEN-1", 2, 20000, 15000, False, "2026-02-25T09:00:00Z"),
-            ("GEN-1", 3, 30000, None, True, "2026-03-10T09:00:00Z"), ("GEN-1", 4, 40000),
-            ("SAW-1", 1, 40000, 0, False, "2026-02-04T09:00:00Z"),
-            ("SAW-1", 2, 30000, 30000, False, "2026-02-15T09:00:00Z"),
-            ("SAW-1", 3, 20000, 20000, False, "2026-03-15T09:00:00Z"),
-            ("SAW-1", 4, 10000, 10000, False, "2026-04-15T09:00:00Z"), ("GEN-2", 1, 5000),
-            ("OLD-1", 2, 7000, 7000, False, "2026-02-12T09:00:00Z")):
-        claim(*args[:3], approved=args[3] if len(args) > 3 else None,
-              rejected=args[4] if len(args) > 4 else False,
-              resolved=args[5] if len(args) > 5 else None)
-    if kits:
-        claim("LONE-1", 1, 3000, approved=3000, resolved="2026-01-15T09:00:00Z")
-    for asset, note, amount, opened in (("GEN-2", "Earlier failure", 9999, "2025-12-20T09:00:00Z"),
-            ("GEN-1", "Later failure", 8888, "2026-05-01T00:00:00Z")):
-        warranty_claims.open_claim(store, "tester", asset, note, amount, at=opened)
-    return store
 
-def assert_warranty_fleet_totals(report: dict[str, Any]) -> None:
-    """Fleet months and totals shared by the warranty trend suites."""
-    fleet = report["fleet_months"]
-    for field, values in (("claimed_cents", [55000, 57000, 50000, 50000]),
-            ("claim_count", [3, 3, 2, 2]), ("approved_cents", [10000, 52000, 20000, 10000]),
-            ("open_claimed_cents", [5000, 0, 0, 40000])):
-        assert month_field(fleet, field) == values
-    assert_fields(report["totals"], claim_count=10, claimed_cents=212000, open_count=2,
-        open_claimed_cents=45000, approved_count=7, rejected_count=1, resolved_claimed_cents=167000,
-        approved_cents=92000, shortfall_cents=75000, window_claimed_cents=212000,
-        window_approved_cents=92000, unreadable_records=1, recovery_percent=55.09)
-    totals = report["totals"]
-    for key in ("claim_count", "claimed_cents", "approved_cents", "shortfall_cents"):
-        assert totals[key] + totals[f"out_of_scope_{key}"] == totals[f"window_{key}"]
-def _corrupt_marker(store: Store, action: str) -> None:
-    row = store.fetch_one("SELECT id FROM assets WHERE code = 'GEN-1'")
-    assert row is not None
-    with store.transaction() as conn:
-        conn.execute("INSERT INTO audit_log(actor, action, entity, entity_id, detail, created_at) "
-            "VALUES ('tester', ?, 'asset', ?, 'not json', '2026-02-01T09:00:00Z')",
-            (action, int(row["id"])))
-def corrupt_warranty_marker(store: Store) -> None:
-    """One unreadable warranty marker on GEN-1, counted beside totals."""
-    from kitward import warranty_claims
-    _corrupt_marker(store, warranty_claims.OPENED_ACTION)
-def seed_insurance_trend_world(store: Store, *, east: bool = False, kits: bool = False) -> Store:
-    """Insurance world: GEN-1 grows, SAW-1 declines, GEN-2 gap; kits share GEN-1."""
-    from kitward import insurance
-    north, south, power, tool = seed_discount_registry(store)
-    if east:
-        insert_depot(store, "EAST", active=0)
-    ids = {}
-    for code, depot, category, status in (
-            ("GEN-1", north, power, "available"), ("GEN-2", north, power, "available"),
-            ("SAW-1", south, tool, "available"), ("OLD-1", north, power, "retired"),
-            ("EMPTY-1", south, tool, "available")):
-        ids[code] = insert_asset(store, code, depot, category, status=status)
-    if kits:  # GEN-1 shared between two kits; EMPTY-1 in no kit
-        for code, members in (("POWER-KIT", ("GEN-1", "GEN-2")),
-                ("GEN-KIT", ("GEN-1", "OLD-1")), ("SAW-KIT", ("SAW-1",)), ("EMPTY-KIT", ())):
-            insert_kit(store, code, [ids[member] for member in members])
-    def policy(asset: str, starts: str, ends: str, premium: int, excess: int = 5000,
-               insurer: str = "Acme Mutual") -> None:
-        insurance.record_policy(store, "tester", asset, insurer,
-            f"POL-{asset}-{starts[:7]}", premium, starts, ends, excess)
-    for asset, premiums, excess, insurer in (
-            ("GEN-1", (10000, 20000, 30000, 40000), 5000, "Acme Mutual"),
-            ("SAW-1", (40000, 30000, 20000, 10000), 0, "Harbor Insurance")):
-        for month, premium in enumerate(premiums, start=1):
-            policy(asset, f"2026-{month:02d}-01T00:00:00Z",
-                   f"2026-{month + 1:02d}-01T00:00:00Z", premium, excess, insurer)
-    policy("GEN-2", "2025-12-01T00:00:00Z", "2026-02-15T00:00:00Z", 9999)
-    policy("GEN-2", "2026-03-15T00:00:00Z", "2026-05-15T00:00:00Z", 7000)
-    policy("OLD-1", "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z", 7000)
-    if kits:
-        policy("EMPTY-1", "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z", 3000)
-    return store
-def corrupt_insurance_marker(store: Store) -> None:
-    """One unreadable insurance marker on GEN-1, counted beside totals."""
-    from kitward import insurance
-    _corrupt_marker(store, insurance.POLICY_ACTION)
-def assert_insurance_fleet_totals(store: Store, report_fn: Callable[..., dict[str, Any]],
-        start: datetime, end: datetime) -> dict[str, Any]:
-    """Corrupt marker beside fleet months/totals shared by insurance suites."""
-    corrupt_insurance_marker(store)
-    report = report_fn(store, start, end)
-    for field, values in (("premium_cents", [50000, 57000, 57000, 50000]),
-            ("policy_count", [2, 3, 3, 2]), ("covered_asset_count", [3, 4, 3, 3])):
-        assert month_field(report["fleet_months"], field) == values
-    assert_fields(report["totals"], policy_count=10, premium_cents=214000, excess_cents=30000,
-        expiring_count=10, covered_seconds=360 * 86400, gap_seconds=240 * 86400,
-        coverage_percent=60.0, window_premium_cents=214000, unreadable_records=1)
-    totals = report["totals"]
-    for key in ("policy_count", "premium_cents", "covered_seconds", "expiring_count"):
-        assert totals[key] + totals[f"out_of_scope_{key}"] == totals[f"window_{key}"]
-    return report
 
-def trend_bad_windows(start: Any, end: Any, offsetless: Any) -> list[tuple[Any, Any, str]]:
-    """The six refused maintenance windows: fractional, naive and
-    offset-less starts, then reversed, empty and over-long windows."""
-    return [("2026-01-01T00:00:00.5Z", end, "bad_time"), (datetime(2026, 1, 1), end, "bad_time"),
-        (datetime(2026, 1, 1, tzinfo=offsetless), end, "bad_time"), (end, start, "bad_window"),
-        (start, start, "bad_window"), ("2020-01-01T00:00:00Z", "2031-01-01T00:00:00Z",
-        "bad_window")]
 def direction_counts(**counts: int) -> dict[str, int]:
     """Exact direction-count mapping; every key named by the caller."""
     return counts
@@ -354,14 +200,6 @@ def assert_unknown_trend_filters(report: Callable[..., dict[str, Any]], store: S
         with pytest.raises(NotFoundError) as caught:
             report(store, start, end, **{f"{entity}_code": "NOPE"})
         assert caught.value.code == f"{entity}_not_found"
-def assert_trend_filter_limit_refusals(report: Callable[..., dict[str, Any]], store: Store,
-        start: Any, end: Any, *entities: str) -> None:
-    """Unknown filter codes and bad limits (0, -1, True, huge) refused."""
-    assert_unknown_trend_filters(report, store, start, end, *entities)
-    for limit in (0, -1, True, 10**5000):
-        with pytest.raises(ValidationError) as caught:
-            report(store, start, end, limit=limit)
-        assert caught.value.code == "bad_int"
 def partial_trend_report(report: Callable[..., dict[str, Any]], store: Store,
         **kwargs: Any) -> dict[str, Any]:
     """15 Jan to 15 Feb 2026: both edge months partial; returns it."""
@@ -464,18 +302,12 @@ def maintenance_span(store: Store, asset: int, starts_at: str, ends_at: str,
     """One maintenance order over an explicit span."""
     insert_maintenance_order(store, asset, starts_at, status, cost_cents, ends_at=ends_at)
 
-def trend_world(seed: Callable[[Store], Any]) -> Callable[[Store], Store]:
-    """A ``world`` fixture seeding the store with ``seed``."""
-    @pytest.fixture()
-    def world(store: Store) -> Store:
-        seed(store)
-        return store
-    return world
 
 def kit_trend_hire(store: Store, reservation_id: int, asset_ids: list[int],
         charges: list[tuple[str, int, datetime]]) -> None:
     """One fulfilled reservation, its rental, and charges as given."""
-    jan = lambda day: stamp(datetime(2026, 1, day, 9, tzinfo=timezone.utc))  # noqa: E731
+    def jan(day: int) -> str:
+        return stamp(datetime(2026, 1, day, 9, tzinfo=timezone.utc))
     with store.transaction() as conn:
         conn.execute(
             "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) "
@@ -519,42 +351,7 @@ def book_asset_span(store: Store, customer: int, asset: int, starts_at: str,
     """One reservation of one asset over an explicit span."""
     insert_reservation(store, customer, [(asset, 10_000)], starts_at=starts_at,
         ends_at=ends_at, status=status, quoted_cents=10_000)
-def balance_trend_hire(store: Store, rental_id: int, customer: int,
-        assets: list[int], month: int) -> None:
-    """One returned hire checked out on the 2nd of a 2026 month (0 = Dec 2025)."""
-    year, mon = (2025, 12) if month == 0 else (2026, month)
-    hire_span(store, rental_id, customer, assets,
-        f"{year}-{mon:02d}-02T09:00:00Z", f"{year}-{mon:02d}-09T09:00:00Z")
 
-def assert_demand_partial_insufficient(report: Callable[..., dict[str, Any]], store: Store,
-        customer: int, asset: int, collection: str) -> dict[str, Any]:
-    """One hire crossing the month boundary inside a partial window: exact
-    exposure, demand and rates, direction insufficient_data; returns entry."""
-    day = 86400
-    insert_reservation(store, customer, [(asset, 10000)],
-        starts_at="2026-01-30T00:00:00Z", ends_at="2026-02-02T00:00:00Z", quoted_cents=30000)
-    partial = report(store, "2026-01-15T00:00:00Z", "2026-02-15T00:00:00Z")
-    assert month_field(partial["months"], "exposure_seconds") == [17 * day, 14 * day]
-    assert month_field(partial["months"], "complete") == [False, False]
-    assert_fields(partial["totals"], complete_months=0, demand_seconds=3 * day)
-    entry = partial[collection][0]
-    assert month_field(entry["months"], "demand_seconds") == [2 * day, day]
-    assert [month["rate"] for month in entry["months"]] == [0.1176, 0.0714]  # 2/17, 1/14
-    assert_fields(entry, direction="insufficient_data", recent_momentum_percent=None,
-        first_half_share_percent=100.0, second_half_share_percent=100.0,
-        share_shift_points=0.0, peak_month="2026-01", trough_month="2026-02")
-    return entry
-def assert_balance_partial_offset(report: Callable[..., dict[str, Any]], store: Store,
-        start: Any, end: Any, *, opening: int, closing: int) -> None:
-    """15 Jan partial window: pre-window money folds into the opening
-    balance (unattributed opening 7,777); +05:30 spelling totals plain."""
-    partial = report(store, "2026-01-15T00:00:00Z", end)
-    assert partial["fleet_months"][0]["complete"] is False
-    assert_fields(partial["totals"], opening_balance_cents=opening,
-        closing_balance_cents=closing, unattributed_opening_balance_cents=7777)
-    offset, plain = assert_offset_same_totals(report, store, start, end,
-        "2026-01-01T05:30:00+05:30", "2026-05-01T05:30:00+05:30")
-    assert offset["starts_at"] == plain["starts_at"]
 def assert_profit_partial_offset(report: Callable[..., dict[str, Any]], store: Store,
         start: Any, end: Any, fleet_field: str, *, totals_field: str | None = None,
         totals_value: int | None = None, **kwargs: Any) -> None:
@@ -571,26 +368,6 @@ def assert_profit_partial_offset(report: Callable[..., dict[str, Any]], store: S
     shifted = report(store, start.astimezone(offset), end.astimezone(offset), **kwargs)
     assert shifted["totals"] == report(store, start, end, **kwargs)["totals"]
     assert shifted["starts_at"] == "2026-01-01T00:00:00Z"
-def assert_payment_partial_offset_empty(tmp_path: Any, world: Store,
-        report: Callable[..., dict[str, Any]], start: Any, end: Any, collection: str, *,
-        partial_payments: int, partial_net: int, offset_net: int) -> dict[str, Any]:
-    """Partial-window payment totals, offset window net, and an empty store
-    with zero fleet net cash; returns the empty report."""
-    partial = partial_trend_report(report, world)
-    assert month_field(partial["months"], "month") == ["2026-01", "2026-02"]
-    assert_fields(partial["totals"], window_payments_cents=partial_payments,
-        window_net_cash_cents=partial_net)
-    offset = offset_trend_report(report, world)
-    assert offset["totals"]["window_net_cash_cents"] == offset_net
-    fresh = Store.open(tmp_path / "empty.db")
-    try:
-        empty = report(fresh, start, end)
-    finally:
-        fresh.close()
-    assert empty[collection] == []
-    assert_fields(empty["totals"], net_cash_cents=0, window_net_cash_cents=0)
-    assert month_field(empty["fleet_months"], "net_cash_cents") == [0, 0, 0, 0]
-    return empty
 def assert_customer_rate_filter_limit_single_rows(report: Callable[..., dict[str, Any]],
     single: Callable[..., dict[str, Any]], rows_fn: Callable[..., list[dict[str, Any]]],
     store: Store, start: Any, end: Any, *, count_field: str, bad_field: str, no_direction: str,
@@ -672,12 +449,6 @@ def assert_trend_limited(report: Callable[..., dict[str, Any]], store: Store,
     if totals:
         assert_fields(limited["totals"], **totals)
     return limited
-def assert_trend_limit_bounds(report: Callable[..., dict[str, Any]], store: Store, start: Any,
-    end: Any, collection: str, limit: int, count: int, **totals: Any) -> None:
-    """Limit caps the entry list at ``count``; fleet totals exact."""
-    limited = report(store, start, end, limit=limit)
-    assert len(limited[collection]) == count
-    assert_fields(limited["totals"], **totals)
 def assert_entry_month_sums(entries: dict[str, Any], field: str, each: Any,
         months: int = 6) -> None:
     """Entry months reconcile: every month sums to ``each``."""
@@ -694,17 +465,7 @@ def assert_trend_single(single: Callable[..., dict[str, Any]], store: Store,
     if totals:
         assert_fields(found["totals"], **totals)
     return found
-def assert_trend_rows_exact(rows_fn: Callable[..., list[dict[str, Any]]],
-        report: dict[str, Any], collection: str, key: str, top_code: Any,
-        top_rank: int, count: int, *, sums: dict[str, Any]) -> list[dict[str, Any]]:
-    """Entity-month rows: exact count, field sums, first row, bad_report."""
-    rows = rows_fn(report)
-    assert len(rows) == count
-    for field, total in sums.items():
-        assert sum(row[field] for row in rows) == total, field
-    assert rows[0][key] == top_code and rows[0]["rank"] == top_rank
-    assert_trend_rows_refuse_foreign(rows_fn, collection, key)
-    return rows
+
 
 def assert_trend_unknown(store: Store, start: Any, end: Any, code: str, *, single: Callable[...,
     Any] | None = None, entity: str | None = None, report: Callable[..., Any] | None = None,
@@ -718,6 +479,8 @@ def assert_trend_unknown(store: Store, start: Any, end: Any, code: str, *, singl
         with pytest.raises(NotFoundError) as caught:
             report(store, start, end, **{f"{name}_code": code}, **kwargs)  # type: ignore[misc]
         assert caught.value.code == f"{name}_not_found"
+
+
 def assert_trend_partial(report: Callable[..., dict[str, Any]], store: Store,
         fleet_field: str | None = None, fleet_values: list[Any] | None = None,
         labels: bool = True, **kwargs: Any) -> dict[str, Any]:
@@ -743,29 +506,5 @@ def assert_customer_rate_partial(report: Callable[..., dict[str, Any]], store: S
     partial = assert_trend_partial(report, store, labels=False)
     assert month_field(partial["months"], "returns") == [0, 20, 20]
     assert partial["months"][0][rate_field] is None
-def assert_trend_empty_fresh(report: Callable[..., dict[str, Any]], tmp_path: Any,
-        start: Any, end: Any, collection: str, count_field: str, *,
-        totals: dict[str, Any], fleet_field: str | None = None,
-        fleet_values: list[Any] | None = None, **kwargs: Any) -> dict[str, Any]:
-    """Fresh empty store: no entries, exact totals and fleet field values."""
-    fresh = Store.open(tmp_path / "fresh.db")
-    empty = report(fresh, start, end, **kwargs)
-    fresh.close()
-    assert empty[collection] == [] and empty[count_field] == 0
-    assert_fields(empty["totals"], **totals)
-    if fleet_field is not None:
-        assert month_field(empty["fleet_months"], fleet_field) == fleet_values
-    return empty
 
-def cli_trend_report(db: str, capsys: Any, name: str, *extra: str,
-        start: str = "2026-01-01T00:00:00Z",
-        end: str = "2026-05-01T00:00:00Z") -> dict[str, Any]:
-    """One trend report document through the CLI over the given window."""
-    document = cli_ok(db, capsys, "report", name, "--from", start, "--to", end, *extra)
-    assert isinstance(document, dict)
-    return document
-def cli_partial_trend_report(db: str, capsys: Any, name: str) -> dict[str, Any]:
-    """One trend report over 15 February to 15 March, partial at both edges."""
-    return cli_trend_report(db, capsys, name,
-        start="2026-02-15T00:00:00Z", end="2026-03-15T00:00:00Z")
 # fmt: on

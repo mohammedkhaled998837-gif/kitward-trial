@@ -24,52 +24,31 @@ from pathlib import Path
 
 import pytest
 
-from kitward.cli import main as cli_main
-from test_webui import (
-    add_registry,
-    assert_ok,
-    assert_refused,
-    form_fields,
-    import_customers,
-    make_screen,
-    rows,
+from money_screen_helpers import (
+    book_reservation,
+    checkout,
+    cli_pay_main,
+    money_shop,
+    pay,
+    payment_count,
+    refund,
+    return_asset,
+    two_customers,
 )
+from test_webui import assert_ok, assert_refused, form_fields, rows
 
 
 def test_deposit_cap_review_correction_refund_and_other_customer(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(
-        screen,
-        b"code,name,contact,credit_limit\n"
-        b"CUST-1,Harbor Build Ltd,ops@harborbuild.example,500.00\n"
-        b"CUST-2,Delta Fitout,crew@deltafitout.example,500.00\n",
-    )
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-22",
-            },
-        )
-    )
-    first = rows(screen.db_path, "SELECT id FROM reservations ORDER BY id")[0][0]
-    base = f"/reservations/{first}"
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-20T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-22T09:00", "damage": "30.00", "cleaning": "0.00"}
-        )
-    )
+    screen = money_shop(tmp_path, two_customers())
+    base = book_reservation(screen, "2026-12-20", "2026-12-22")
+    checkout(screen, base, "2026-12-20T09:00")
+    return_asset(screen, base, "2026-12-22T09:00", "30.00", cleaning="0.00")
     assert rows(screen.db_path, "SELECT SUM(amount_cents) FROM charges") == [(8000,)]
 
     # Partial settlement from custody, method spelled with case/spaces.
-    assert_ok(screen.post(f"{base}/pay", {"amount": "50.00", "method": " Deposit "}))
+    pay(screen, base, "50.00", " Deposit ")
     home = screen.get()
     assert "balance due including tax 30.00 EGP" in home.text
     assert (
@@ -82,7 +61,7 @@ def test_deposit_cap_review_correction_refund_and_other_customer(
         screen.post(f"{base}/refund-deposit", {"amount": "51.00", "method": "cash"})
     )
     assert "50.00" in refused.text
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "50.00", "method": "cash"}))
+    refund(screen, base, "50.00")
     home = screen.get()
     assert "refunded 50.00 EGP" in home.text
     assert "remaining 0.00 EGP" in home.text
@@ -98,7 +77,7 @@ def test_deposit_cap_review_correction_refund_and_other_customer(
     refused = assert_refused(screen.post(f"{base}/pay", {"amount": "51.00", "method": "deposit"}))
     assert "51.00" in refused.text
     assert "50.00" in refused.text
-    assert_ok(screen.post(f"{base}/pay", {"amount": "50.00", "method": "deposit"}))
+    pay(screen, base, "50.00", "deposit")
     home = screen.get()
     assert "balance due including tax 30.00 EGP" in home.text
     assert "applied to balance 50.00 EGP, remaining 0.00 EGP" in home.text
@@ -112,47 +91,9 @@ def test_deposit_cap_review_correction_refund_and_other_customer(
 
     # CLI: no rental named, and another customer's rental, both refused
     # with zero payment rows added.
-    before = rows(screen.db_path, "SELECT COUNT(*) FROM payments")[0][0]
+    before = payment_count(screen)
     db = str(screen.db_path)
-    assert (
-        cli_main(
-            [
-                "--db",
-                db,
-                "--actor",
-                "reviewer",
-                "rental",
-                "pay",
-                "--customer",
-                "CUST-1",
-                "--amount",
-                "1.00",
-                "--method",
-                "deposit",
-            ]
-        )
-        != 0
-    )
+    assert cli_pay_main(db, "CUST-1", "1.00", "deposit") != 0
     assert "deposit" in capsys.readouterr().err
-    assert (
-        cli_main(
-            [
-                "--db",
-                db,
-                "--actor",
-                "reviewer",
-                "rental",
-                "pay",
-                "--customer",
-                "CUST-2",
-                "--rental",
-                "1",
-                "--amount",
-                "1.00",
-                "--method",
-                "deposit",
-            ]
-        )
-        != 0
-    )
-    assert rows(screen.db_path, "SELECT COUNT(*) FROM payments")[0][0] == before
+    assert cli_pay_main(db, "CUST-2", "1.00", "deposit", rental_id="1") != 0
+    assert payment_count(screen) == before

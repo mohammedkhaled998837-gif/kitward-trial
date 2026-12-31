@@ -20,7 +20,6 @@ renders ``75`` as ``75.00``.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, StateError
@@ -33,7 +32,7 @@ from kitward.ledger_rows import (
 )
 from kitward.money import format_money
 from kitward.registry_places import check_duplicate
-from kitward.store import Store, utc_now
+from kitward.store import Store, read_fetchers, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import (
     bounded_whole,
@@ -48,25 +47,14 @@ SETTLEMENTS = ("cash", "account")
 _MAX_QTY = 1_000_000
 
 
-def _read_failed(exc: sqlite3.Error) -> EnvironmentError_:
+def _read_failed(exc: Exception) -> EnvironmentError_:
     return EnvironmentError_(
         f"consumables could not be read: {exc}; this is not an empty shelf",
         code="consumable_read_failed",
     )
 
 
-def _fetch_all(store: Store, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    try:
-        return store.fetch_all(sql, params)
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
-
-
-def _fetch_one(store: Store, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
-    try:
-        return store.fetch_one(sql, params)
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+_fetch_all, _fetch_one = read_fetchers(_read_failed)
 
 
 def _checked_row(row: dict[str, Any]) -> dict[str, Any]:

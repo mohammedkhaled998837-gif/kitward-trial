@@ -6,20 +6,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import (
     UTC,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
-    insert_depots,
-    insert_maintenance_order,
-    insert_returned_rental,
     raises_code,
+    seed_maintenance_orders,
     unchanged,
 )
 from kitward import asset_lifecycle_cost
@@ -47,10 +43,7 @@ def _asset(
 
 
 def _world(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST")
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", east=1, empty=True)
     customer = insert_customer(store, "ACME")
     # Five 365-day years from 2021-01-01 ends 2025-12-31: past life.
     old = _asset(store, "OLD-1", north, power, created="2021-01-01T00:00:00Z", replacement=1000000)
@@ -68,46 +61,26 @@ def _world(store: Store) -> None:
     )
     _asset(store, "FUT-1", south, tool, created="2027-01-01T00:00:00Z", replacement=700000)
 
-    insert_maintenance_order(
-        store, old, "2025-06-01T00:00:00Z", "done", 50000, ends_at="2025-06-02T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, old, "2026-02-01T00:00:00Z", "scheduled", 7000, ends_at="2026-02-02T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen, "2025-06-01T00:00:00Z", "done", 10000, ends_at="2025-06-02T00:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (old, "2025-06-01T00:00:00Z", "done", 50000, "2025-06-02T00:00:00Z"),
+            (old, "2026-02-01T00:00:00Z", "scheduled", 7000, "2026-02-02T00:00:00Z"),
+            (gen, "2025-06-01T00:00:00Z", "done", 10000, "2025-06-02T00:00:00Z"),
+        ],
     )
     # Cross-depot hire: 30,001 split NORTH first, remainder to OLD-1.
-    insert_returned_rental(
+    # Rental 3 is line-less: its charge is unattributed, never guessed.
+    seed_returned_rentals(
         store,
-        1,
-        customer,
-        [old, saw],
-        checked_out_at="2025-03-01T00:00:00Z",
-        due_at="2025-03-03T00:00:00Z",
-        deposit_held_cents=50000,
+        [
+            (1, customer, [old, saw], "2025-03-01T00:00:00Z", "2025-03-03T00:00:00Z", 50000),
+            (2, customer, [gen], "2025-04-01T00:00:00Z", "2025-04-11T00:00:00Z", 50000),
+            (3, customer, [], "2025-05-01T00:00:00Z", "2025-05-02T00:00:00Z", 0),
+        ],
     )
     insert_charge(store, 1, "rental", 30001, "2025-03-03T00:00:00Z")
-    insert_returned_rental(
-        store,
-        2,
-        customer,
-        [gen],
-        checked_out_at="2025-04-01T00:00:00Z",
-        due_at="2025-04-11T00:00:00Z",
-        deposit_held_cents=50000,
-    )
     insert_charge(store, 2, "rental", 120000, "2025-04-11T00:00:00Z")
-    # Line-less rental: its charge is unattributed, never guessed.
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [],
-        checked_out_at="2025-05-01T00:00:00Z",
-        due_at="2025-05-02T00:00:00Z",
-        deposit_held_cents=0,
-    )
     insert_charge(store, 3, "other", 777, "2025-05-02T00:00:00Z")
 
 

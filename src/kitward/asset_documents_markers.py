@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from kitward.errors import ValidationError
-from kitward.markers import asset_marker_rows, stored_moment
+from kitward.markers import marker_register_entries, stored_moment
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 
@@ -79,29 +79,16 @@ def documents(store: Store, *, asset_id: int | None = None) -> list[dict[str, An
     One set-based query for the whole register; ``current`` is resolved
     here (latest marker per asset and kind) so every reader agrees.
     """
-    rows = asset_marker_rows(store, (REGISTERED_ACTION,), asset_id)
-    found: list[dict[str, Any]] = []
-    for row in rows:
-        parsed = parse_marker(row)
-        document: dict[str, Any] = {
-            "id": int(row["id"]),
-            "asset_code": row["asset_code"],
-            "asset_name": row["asset_name"],
-            "asset_status": row["asset_status"],
-            "category_code": row["category_code"],
-            "depot_code": row["depot_code"],
-            "kind": parsed["kind"] if parsed else None,
-            "title": parsed["title"] if parsed else None,
-            "reference": parsed["reference"] if parsed else None,
-            "expires_at": parsed["expires_at"] if parsed else None,
-            "registered_by": row["actor"],
-            "registered_at": row["created_at"],
-            "readable": parsed is not None,
-            "current": False,
-        }
-        found.append(document)
+    found = marker_register_entries(
+        store,
+        REGISTERED_ACTION,
+        asset_id,
+        parse_marker,
+        ("kind", "title", "reference", "expires_at"),
+    )
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for document in found:
+        document["current"] = False
         if document["readable"]:
             latest[(document["asset_code"], document["kind"])] = document
     for document in latest.values():

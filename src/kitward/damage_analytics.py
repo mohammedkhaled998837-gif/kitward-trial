@@ -36,8 +36,9 @@ from kitward.damage_analytics_support import months as _months
 from kitward.damage_analytics_support import percent as _percent
 from kitward.damage_data import _scope
 from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.reports_support import checked_window_pair
+from kitward.store import Store, coded_id
+from kitward.timeparse import format_instant
 from kitward.trend_support import TrendCall, trend_report
 from kitward.trend_support import report_entry as _report_entry
 from kitward.trend_support import report_rows as _report_rows
@@ -50,9 +51,7 @@ __all__ = ["SEVERITY_BANDS", "Instant", "asset_damage", "damage_report", "damage
 def damage_report(call: TrendCall) -> dict[str, Any]:
     """Damage by asset, category, depot, customer and month, exact."""
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _instant)
     if call.limit is not None and (
         isinstance(call.limit, bool)
         or not isinstance(call.limit, int)
@@ -150,8 +149,7 @@ def asset_damage(
 ) -> dict[str, Any]:
     """One asset's damage entry with its fleet rank; unknown refused."""
     code = require_code(asset_code, field="asset_code")
-    if store.fetch_one("SELECT id FROM assets WHERE code = ?", (code,)) is None:
-        raise NotFoundError(f"asset {code!r} does not exist", code="asset_not_found")
+    coded_id(store, "assets", code, message="asset {code!r} does not exist")
     report = damage_report(store, starts_at, ends_at)
     return _report_entry(
         report,

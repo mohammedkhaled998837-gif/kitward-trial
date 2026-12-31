@@ -39,6 +39,7 @@ from kitward.asset_report_support import checked_int as _checked_int
 from kitward.asset_report_support import require_registered as _require_registered
 from kitward.asset_report_support import scoped_assets as _scoped_assets
 from kitward.errors import NotFoundError, ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.service_compliance_judging import DAY_SECONDS as _DAY_SECONDS
 from kitward.service_compliance_judging import STATE_RANK as _STATE_RANK
 from kitward.service_compliance_judging import plan_entry as _plan_entry
@@ -190,15 +191,12 @@ def asset_service_compliance(
 
 def compliance_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten to one scalar row per plan; foreign mappings refused."""
-    plans = report.get("plans") if isinstance(report, Mapping) else None
-    if not isinstance(plans, list) or any(
-        not isinstance(entry, Mapping)
-        or "plan_id" not in entry
-        or "state" not in entry
-        or "history" not in entry
-        for entry in plans
-    ):
-        raise ValidationError("report is not a service compliance report", code="bad_report")
+    plans = _checked_report_entries(
+        report,
+        "plans",
+        "report is not a service compliance report",
+        ("plan_id", "state", "history"),
+    )
     return [
         {
             "plan_id": entry["plan_id"],

@@ -24,6 +24,7 @@ from conftest import (
     seed_fleet,
     unchanged,
 )
+from conftest import cleaned_label as cleaned
 from conftest import money_text as money
 from kitward import labels
 from kitward.errors import NotFoundError, ValidationError
@@ -47,11 +48,6 @@ OUT, DUE = "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z"
 
 def bad(value: object) -> Any:
     return value
-
-
-def cleaned(text: str) -> str:
-    """The flattening model: non-printables to spaces, runs collapsed."""
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
 
 
 def snapshot(store: Store) -> tuple[tuple[str, list[dict[str, Any]]], ...]:

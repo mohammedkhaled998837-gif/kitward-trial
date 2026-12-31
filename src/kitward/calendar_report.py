@@ -27,15 +27,17 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 from typing import Any
 
+from kitward.asset_report_support import window_fields
 from kitward.blocks import asset_by_code, depot_by_code
 from kitward.calendar_report_holds import busy_rows as _busy_rows
 from kitward.calendar_report_holds import fleet_assets as _fleet_assets
 from kitward.calendar_report_holds import free_gaps as _free_gaps
 from kitward.calendar_report_holds import merge as _merge
 from kitward.calendar_report_holds import merged_by_asset as _merged_by_asset
+from kitward.reports_support import checked_window_pair
 from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store
-from kitward.timeparse import aware_instant, format_instant, parse_instant, require_window
+from kitward.timeparse import aware_instant, format_instant, parse_instant
 from kitward.trend_support import Instant as Instant
 from kitward.trend_support import percent as _percent
 
@@ -48,9 +50,7 @@ _EXCLUDED_STATUSES = ("retired", "lost")
 
 
 def _window(starts_at: Instant, ends_at: Instant) -> tuple[datetime, datetime, str, str]:
-    start = _instant(starts_at, field="starts_at")
-    end = _instant(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _instant)
     return start, end, format_instant(start), format_instant(end)
 
 
@@ -83,9 +83,7 @@ def asset_calendar(
         "name": asset["name"],
         "depot_code": depot["code"] if depot else None,
         "status": asset["status"],
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "busy": busy,
         "free": free,
         "busy_seconds": busy_seconds,
@@ -232,9 +230,7 @@ def fleet_calendar(store: Store, starts_at: Instant, ends_at: Instant) -> dict[s
         )
 
     return {
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "excluded_assets": excluded,
         **_summary(assets, merged, window_seconds),
         "depots": depots,

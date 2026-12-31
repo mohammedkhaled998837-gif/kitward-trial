@@ -27,6 +27,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
+from kitward.asset_report_support import window_fields
 from kitward.depot_efficiency_support import depot_report_rows as _depot_report_rows
 from kitward.depot_throughput_counts import BACKLOG_KEYS as _BACKLOG_KEYS
 from kitward.depot_throughput_counts import COUNT_KEYS as _COUNT_KEYS
@@ -160,9 +161,7 @@ def throughput_report(
     totals.pop("reasons")
     totals.update(_distinct_counts(store, start_text, end_text))
     return {
-        "starts_at": start_text,
-        "ends_at": end_text,
-        "window_seconds": window_seconds,
+        **window_fields(start_text, end_text, window_seconds),
         "window_days": _two_decimals(Fraction(window_seconds, SECONDS_PER_DAY)),
         "depots": ranked,
         "depot_count": len(depots),

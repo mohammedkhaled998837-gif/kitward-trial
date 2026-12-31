@@ -6,14 +6,12 @@ from datetime import datetime, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     assert_refusals,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
-    insert_depot,
-    insert_depots,
     raises_code,
     unchanged,
 )
@@ -50,9 +48,7 @@ def _asset(
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST", active=0)
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", east=0)
     _asset(
         store,
         "OLD-1",

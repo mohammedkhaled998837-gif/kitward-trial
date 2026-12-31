@@ -12,6 +12,7 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import window_fields
 from kitward.store import Store
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant, parse_instant
@@ -167,9 +168,7 @@ def side(
         c for created, kind, c in events if kind == "rental" and start <= created < end
     )
     return {
-        "starts_at": format_instant(start),
-        "ends_at": format_instant(end),
-        "window_seconds": window_seconds,
+        **window_fields(format_instant(start), format_instant(end), window_seconds),
         "complete": complete,
         "booked_seconds": booked_seconds,
         "utilization_percent": percent(Fraction(booked_seconds), Fraction(window_seconds)),

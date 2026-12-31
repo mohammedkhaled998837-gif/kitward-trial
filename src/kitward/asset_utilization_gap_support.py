@@ -19,6 +19,7 @@ from kitward.asset_report_support import RENTABLE as RENTABLE
 from kitward.scoped_trend_support import merged_intervals as merged
 from kitward.trend_support import Instant as Instant
 from kitward.trend_support import ceil_fraction as ceil  # noqa: F401  (re-exported)
+from kitward.trend_support import fraction_percent as percent
 from kitward.trend_support import interval_seconds, subtract_intervals
 from kitward.trend_support import rounded as rounded
 
@@ -28,10 +29,6 @@ seconds = interval_seconds
 
 DAY_SECONDS, MAX_LIMIT, MIN_EXPOSURE_DAYS = 86_400, 1000, 7
 BANDS = ("exceeding", "near", "below", "idle", "insufficient_data")
-
-
-def percent(part: Fraction, whole: Fraction) -> float | None:
-    return None if whole <= 0 else rounded(part * 100 / whole)
 
 
 def subtract(intervals: list[Interval], blockers: list[Interval]) -> list[Interval]:

@@ -28,6 +28,7 @@ from test_webui import (
     assert_ok,
     form_fields,
     import_customers,
+    post_setup,
     rows,
 )
 
@@ -106,18 +107,7 @@ def test_scan_checkout_takes_pickup_name(store: Store, actor: str) -> None:
 
 def test_screen_checkout_form_takes_pickup_name(tmp_path: Path) -> None:
     screen = Screen(tmp_path / "kitward.db")
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "10",
-                "terms_days": "14",
-            },
-        )
-    )
+    assert_ok(post_setup(screen, "10"))
     add_registry(screen)
     import_customers(screen, GOOD_CUSTOMER)
     with Store.open(screen.db_path) as store:

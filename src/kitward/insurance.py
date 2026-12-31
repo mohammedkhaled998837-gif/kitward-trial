@@ -42,8 +42,9 @@ from kitward.insurance_records import policies as _policies
 from kitward.insurance_records import public as _public
 from kitward.insurance_records import refuse_unreadable as _refuse_unreadable
 from kitward.markers import Instant, checked_cents, write_marker
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant, overlaps, require_window
+from kitward.timeparse import format_instant, overlaps
 from kitward.validation import require_actor, require_int, require_text
 
 __all__ = [
@@ -79,9 +80,7 @@ def record_policy(
     policy_number = require_text(policy_number, field="policy_number", max_length=100)
     premium = checked_cents(premium_cents, field="premium_cents")
     excess = checked_cents(excess_cents, field="excess_cents")
-    starts = _moment(starts_at, field="starts_at")
-    ends = _moment(ends_at, field="ends_at")
-    require_window(starts, ends, field="policy window")
+    starts, ends = checked_window_pair(starts_at, ends_at, _moment, window_field="policy window")
     detail = policy_fields(insurer, policy_number, premium, excess, starts, ends)
     with store.transaction():
         asset = _asset_row(store, asset_code)

@@ -18,8 +18,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from fractions import Fraction
 
+from kitward.asset_report_support import score_band
 from kitward.scoped_trend_support import scoped_moment
 from kitward.timeparse import Instant as Instant
+from kitward.timeparse import month_labels
 from kitward.trend_support import checked_limit as checked_limit
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded as rounded
@@ -38,24 +40,10 @@ def band(score: Fraction | None, gross: int, net: int) -> str:
         return "no_revenue"
     if net <= 0 or score is None:
         return "negative_net"
-    if score >= 85:
-        return "excellent"
-    if score >= 70:
-        return "good"
-    if score >= 50:
-        return "fair"
-    return "poor"
+    return score_band(score, ("excellent", "good", "fair", "poor"))
 
 
 def months(start: datetime, end: datetime) -> list[str]:
     """Zero-filled UTC month labels intersecting the half-open window."""
-    labels = []
-    cursor = start.replace(day=1, hour=0, minute=0, second=0)
-    last = (end - timedelta(seconds=1)).replace(day=1, hour=0, minute=0, second=0)
-    while cursor <= last:
-        labels.append(cursor.strftime("%Y-%m"))
-        if cursor.month == 12:
-            cursor = cursor.replace(year=cursor.year + 1, month=1)
-        else:
-            cursor = cursor.replace(month=cursor.month + 1)
-    return labels
+    include_end_month = (end - timedelta(seconds=1)).month == end.month
+    return month_labels(start, end, include_end_month=include_end_month)

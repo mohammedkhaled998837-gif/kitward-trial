@@ -35,6 +35,8 @@ from fractions import Fraction
 from statistics import median
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.customer_lifetime_data import _customer_rows as _customer_rows
 from kitward.customer_lifetime_entry import average_cents as _average_cents
 from kitward.customer_lifetime_entry import build_customer as _build_customer
@@ -130,8 +132,7 @@ def lifetime_report(
             str(row["customer_code"]),
         ),
     )
-    for position, row in enumerate(ranked, start=1):
-        row["rank"] = position
+    _assign_ranks(ranked)
 
     _require_known_code(
         ranked,
@@ -148,9 +149,7 @@ def lifetime_report(
         "SELECT COUNT(*) AS excluded FROM customers WHERE created_at > ?", (as_of_text,)
     )
     bands = "champion core regular occasional zero_value negative_value unranked_value never_rented"
-    band_counts = {
-        band: sum(1 for row in customers if row["value_band"] == band) for band in bands.split()
-    }
+    band_counts = _band_counts(customers, bands.split(), key="value_band")
     median_value = (
         _rounded_cents(Fraction(median([int(row["historical_value_cents"]) for row in rented])))
         if rented

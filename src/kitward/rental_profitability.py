@@ -46,7 +46,7 @@ from kitward.rental_profitability_cohort import line_rows as _line_rows
 from kitward.rental_profitability_entry import percent as _percent
 from kitward.rental_profitability_entry import rental_entry as _rental_entry
 from kitward.rental_profitability_entry import two_decimals as _two_decimals
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import Instant as Instant
 from kitward.timeparse import format_instant
 from kitward.trend_support import capped as _capped
@@ -173,18 +173,10 @@ def rental_profitability_report(
         None if customer_code is None else require_code(customer_code, field="customer_code")
     )
     wanted_depot = None if depot_code is None else require_code(depot_code, field="depot_code")
-    if (
-        wanted_customer is not None
-        and store.fetch_one("SELECT id FROM customers WHERE code = ?", (wanted_customer,)) is None
-    ):
-        raise NotFoundError(
-            f"customer {wanted_customer!r} does not exist", code="customer_not_found"
-        )
-    if (
-        wanted_depot is not None
-        and store.fetch_one("SELECT id FROM depots WHERE code = ?", (wanted_depot,)) is None
-    ):
-        raise NotFoundError(f"depot {wanted_depot!r} does not exist", code="depot_not_found")
+    if wanted_customer is not None:
+        coded_id(store, "customers", wanted_customer, message="customer {code!r} does not exist")
+    if wanted_depot is not None:
+        coded_id(store, "depots", wanted_depot, message="depot {code!r} does not exist")
 
     start_text, end_text = format_instant(start), format_instant(end)
     lines = _line_rows(store, start_text, end_text)

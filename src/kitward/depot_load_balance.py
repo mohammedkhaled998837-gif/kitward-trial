@@ -31,9 +31,10 @@ from kitward.depot_load_balance_scoring import band as _band
 from kitward.depot_load_balance_scoring import days as _days
 from kitward.depot_load_balance_scoring import moment as _moment
 from kitward.depot_load_balance_scoring import percent as _percent
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.scoped_trend_support import ordered_window as _ordered_window
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import format_instant
 from kitward.trend_support import depot_single_fn
 from kitward.trend_support import fraction_percent as _fraction_percent
@@ -70,9 +71,7 @@ def load_balance_report(
     category_filter: str | None = None
     if category_code is not None:
         category_filter = require_code(category_code, field="category_code")
-        found = store.fetch_one("SELECT id FROM categories WHERE code = ?", (category_filter,))
-        if found is None:
-            raise NotFoundError(f"no category {category_filter!r}", code="category_not_found")
+        coded_id(store, "categories", category_filter, message="no category {code!r}")
 
     cohort = _load(store, start, end, start_text, end_text, category_filter)
     depots = cohort.depots
@@ -235,12 +234,9 @@ def load_balance_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Foreign mappings are refused rather than guessed at.
     """
-    depots = report.get("depots") if isinstance(report, Mapping) else None
-    if not isinstance(depots, list) or not all(
-        isinstance(entry, Mapping) and "depot_code" in entry and "load_index" in entry
-        for entry in depots
-    ):
-        raise ValidationError("report is not a load balance report", code="bad_report")
+    depots = _checked_report_entries(
+        report, "depots", "report is not a load balance report", ("depot_code", "load_index")
+    )
     rows: list[dict[str, Any]] = []
     for entry in depots:
         row = {key: value for key, value in entry.items() if key != "reasons"}

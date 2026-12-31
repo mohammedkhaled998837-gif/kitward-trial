@@ -1,14 +1,15 @@
 """Property kit profitability: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction; import pytest
-from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_kit, raises_code, run_cli_json, seed_cli,
-    UTC, stamp,
+from conftest import (insert_asset, insert_category, insert_customer, insert_depot, insert_kit, raises_code, run_cli_json,
+    stamp,
     ymd_h as D,
-    unchanged, round_half_away as rnd, percent_2dp as pct, fraction_2dp as two,
+    round_half_away as rnd, percent_2dp as pct, fraction_2dp as two,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_cli_rental, seed_fulfilled_rental, assert_bad_instants_refused, seeded_unchanged, sweep_cases, insert_reservation_lines
 from kitward import kit_profitability as kp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
@@ -35,11 +36,10 @@ def seed(store):
     for code, depot, cat, status, rate, repl in ASSETS: ids[code] = insert_asset(store, code, depots[depot], cats[cat], status=status, daily_rate_cents=rate, replacement_cents=repl)
     for code, members in KITS: insert_kit(store, code, [ids[m] for m in members])
     for rid, (lines, charges, writeoffs) in enumerate(RENTALS, 1):
-        at = stamp(D(2026, 1, 2))
-        store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (?, ?, ?, ?, 'fulfilled', ?)", (rid, cust, at, stamp(D(2026, 1, 4)), at))
-        for code in lines: store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 50000)", (rid, ids[code]))
-        store.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, created_at) VALUES (?, ?, ?, ?, ?, 'returned', ?)", (rid, rid, at, stamp(D(2026, 1, 4)), stamp(D(2026, 1, 4)), at))
-        for kind, amount, when in charges: store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)", (rid, kind, amount, stamp(when)))
+        reservation, rental = seed_fulfilled_rental(store, cust, D(2026, 1, 2),
+            D(2026, 1, 4), D(2026, 1, 4), charges)
+        assert (reservation, rental) == (rid, rid)
+        insert_reservation_lines(store.connection.execute, rid, [(ids[code], 10000, 50000) for code in lines])
         for amount, when in writeoffs: store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at) VALUES (?, ?, 'writeoff', ?, ?)", (cust, rid, amount, stamp(when)))
     store.connection.execute("INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at) VALUES (?, NULL, 'writeoff', 500, ?)", (cust, stamp(D(2026, 2, 12))))
     for code, status, cost, when in ORDERS: store.connection.execute("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (?, 'service', ?, ?, ?, ?, ?)", (ids[code], stamp(when), stamp(when + timedelta(days=1)), status, cost, stamp(D(2026, 1, 2))))
@@ -103,15 +103,11 @@ def model(start, end, life=10, kit_code=None, limit=None):
         "window_gross_cents": win_gross, "window_credits_cents": win_credits, "window_net_revenue_cents": win_gross - win_credits, "window_writeoff_cents": win_writeoff, "unattributed_net_cents": unattributed})
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": seconds, "life_years": life, "kits": ordered[:limit] if limit is not None else ordered, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         seen = dict.fromkeys(("profitable", "loss_making", "break_even", "empty", "truncated", "filtered", "unattributed", "writeoff", "never_whole", "unrentable", "no_revenue", "payback", "no_payback"), 0)
         fixed = [(D(2026, 2, 1, 0), D(2026, 4, 1, 0)), (D(2026, 1, 1, 0), D(2026, 2, 1, 0)), (D(2025, 12, 1, 0), D(2026, 5, 1, 0)), (D(2026, 3, 1, 0), D(2026, 3, 2, 0)), (D(2024, 1, 1, 0), D(2024, 4, 1, 0))]
-        cases = [(s, e, life, kit, lim) for s, e in fixed for life, kit, lim in ((10, None, None), (1, "KIT-A", 1), (100, "KIT-EMPTY", 1000))]
-        for _ in range(160):
-            start = D(2025, 10, 1, 0) + timedelta(days=rng.randrange(0, 240), hours=rng.randrange(0, 24))
-            cases.append((start, start + timedelta(days=rng.choice((1, 7, 28, 90, 365))), rng.choice((1, 5, 10, 100)), rng.choice((None, None, "KIT-C", "KIT-Z")), rng.choice((None, 1, 2, 1000))))
+        cases, _ = sweep_cases([(s, e, life, kit, lim) for s, e in fixed for life, kit, lim in ((10, None, None), (1, "KIT-A", 1), (100, "KIT-EMPTY", 1000))],
+            lambda rng: ((start := D(2025, 10, 1, 0) + timedelta(days=rng.randrange(0, 240), hours=rng.randrange(0, 24))), start + timedelta(days=rng.choice((1, 7, 28, 90, 365))), rng.choice((1, 5, 10, 100)), rng.choice((None, None, "KIT-C", "KIT-Z")), rng.choice((None, 1, 2, 1000))), seed=20261227)
         for start, end, life, kit, limit in cases:
             got = kp.kit_profitability_report(store, stamp(start), stamp(end), life_years=life, kit_code=kit, limit=limit)
             assert got == model(start, end, life, kit, limit); full = model(start, end, life, kit)
@@ -132,8 +128,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     rows = kp.kit_profitability_rows(kp.kit_profitability_report(store, stamp(start), stamp(end), limit=2))
     assert [r["kit_code"] for r in rows] == [e["kit_code"] for e in full["kits"][:2]] and rows[0]["flags"] == ",".join(full["kits"][0]["flags"]) and "components" not in rows[0]
     assert all(rows[i][k] == full["kits"][i][k] for i in range(2) for k in rows[i] if k != "flags")
-    for foreign in ({}, {"kits": "x"}, {"kits": [{"kit_code": "KIT-A"}]}, []):
-        with raises_code(ValidationError, "bad_report"): kp.kit_profitability_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(kp.kit_profitability_rows, {}, {"kits": "x"}, {"kits": [{"kit_code": "KIT-A"}]}, [])
     for code in ("KIT-NOPE", "kit-a"):
         with raises_code(NotFoundError, "kit_not_found"): kp.kit_profitability(store, code, stamp(start), stamp(end))
         with raises_code(NotFoundError, "kit_not_found"): kp.kit_profitability_report(store, stamp(start), stamp(end), kit_code=code)
@@ -150,29 +145,22 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     assert kp.kit_profitability_report(store, stamp(start), stamp(end), life_years=1, limit=1000) == model(start, end, 1, None, 1000)
     assert kp.kit_profitability_report(store, stamp(start), stamp(start + timedelta(days=3660)), life_years=100) == model(start, start + timedelta(days=3660), 100)
     with raises_code(ValidationError, "bad_window"): kp.kit_profitability_report(store, stamp(start), stamp(start + timedelta(days=3660, seconds=1)))
-    for bad in ("2026-02-01T00:00:00.500Z", "2026-02-01T00:00:00", "2026-02-01", "", "x" * 5000, 20260201, datetime(2026, 2, 1), datetime(2026, 2, 1, tzinfo=OffsetlessTz()), datetime(2026, 2, 1, 0, 0, 0, 500000, tzinfo=UTC)):
-        for args in ((bad, stamp(end)), (stamp(start), bad)):
-            with raises_code(ValidationError, "bad_time", short=True): kp.kit_profitability_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: kp.kit_profitability_report(store, s, e), bad_instants(start), (stamp(start), stamp(end)))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); store = Store.open(db)
-    asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]; cust = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
-    kit = store.connection.execute("INSERT INTO kits(code, name, created_at) VALUES ('KIT-CLI', 'Kit KIT-CLI', '2026-01-01T00:00:00Z')").lastrowid
-    store.connection.execute("INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit, asset))
-    store.connection.execute("INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, created_at) VALUES (1, ?, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', 'fulfilled', '2026-02-01T09:00:00Z')", (cust,))
-    store.connection.execute("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (1, ?, 2500, 10000)", (asset,))
-    store.connection.execute("INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, returned_at, status, created_at) VALUES (1, 1, '2026-02-10T09:00:00Z', '2026-02-12T09:00:00Z', '2026-02-12T09:00:00Z', 'returned', '2026-02-01T09:00:00Z')")
-    store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (1, 'rental', 30001, '2026-02-10T09:00:00Z')")
+    def add_kit(store, asset, cust):
+        kit = store.connection.execute("INSERT INTO kits(code, name, created_at) VALUES ('KIT-CLI', 'Kit KIT-CLI', '2026-01-01T00:00:00Z')").lastrowid
+        store.connection.execute("INSERT INTO kit_items(kit_id, asset_id) VALUES (?, ?)", (kit, asset))
+    store, asset, _cust = seed_cli_rental(db, capsys, before=add_kit)
     store.connection.execute("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (?, 'service', '2026-02-11T09:00:00Z', '2026-02-12T09:00:00Z', 'done', 1000, '2026-02-01T09:00:00Z')", (asset,))
     store.connection.commit(); expected = kp.kit_profitability_report(store, "2026-02-01T00:00:00Z", "2026-04-01T00:00:00Z", life_years=5, kit_code="KIT-CLI"); store.close()
     code, doc = run_cli_json(db, capsys, "report", "kit-profitability", "--from", "2026-02-01T00:00:00Z", "--to", "2026-04-01T00:00:00Z", "--life-years", "5", "--kit", "KIT-CLI")
     assert code == 0 and doc == expected and doc["kits"][0]["net_revenue_cents"] == 30001
     code, rows = run_cli_json(db, capsys, "report", "kit-profitability-rows", "--from", "2026-02-01T02:00:00+02:00", "--to", "2026-04-01T00:00:00Z", "--limit", "1")
     assert code == 0 and len(rows) == 1 and rows[0]["kit_code"] == "KIT-CLI"
-    code, doc = run_cli_json(db, capsys, "report", "kit-profitability", "--from", "2026-02-01T00:00:00Z", "--to", "2026-04-01T00:00:00Z", "--kit", "NOPE")
-    assert code == 1 and doc["error"] == "kit_not_found"
-    for extra in (("--limit", "0"), ("--life-years", "0")):
-        code, doc = run_cli_json(db, capsys, "report", "kit-profitability", "--from", "2026-02-01T00:00:00Z", "--to", "2026-04-01T00:00:00Z", *extra); assert code == 2 and doc["error"] == "bad_int"
-    code, doc = run_cli_json(db, capsys, "report", "kit-profitability", "--from", "2026-04-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and doc["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "kit-profitability", "--from", "junk", "--to", "2026-04-01T00:00:00Z")
-    assert caught.value.code == 2
+    window = ("report", "kit-profitability", "--from", "2026-02-01T00:00:00Z",
+              "--to", "2026-04-01T00:00:00Z")
+    assert_cli_law_tail(db, capsys, window,
+        not_found=((("--kit", "NOPE"), "kit_not_found"),),
+        bad_int=(("--limit", "0"), ("--life-years", "0")),
+        window_refusals=(("report", "kit-profitability"),
+                         "2026-02-01T00:00:00Z", "2026-04-01T00:00:00Z"))

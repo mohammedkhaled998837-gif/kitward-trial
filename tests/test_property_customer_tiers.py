@@ -17,7 +17,10 @@ from conftest import (
     WideTz,
     assert_validation_refusals,
     audit_count,
+    charge_row,
+    fulfilled_rental_row,
     insert_customer,
+    payment_row,
     raises_code,
     run_cli_json,
     unchanged,
@@ -48,26 +51,17 @@ def new_customer(store: Store, world: list[dict[str, Any]], code: str,
 def add_rental(store: Store, entry: dict[str, Any], out: datetime,
                returned: datetime | None, charges: list[tuple[str, int, datetime]],
                deposit: int = 0, payments: list[tuple[str, int, datetime]] = ()) -> None:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents,"
-        " created_at) VALUES (?, ?, ?, 'fulfilled', 0, ?)",
-        (entry["id"], stamp(out), stamp(out + timedelta(days=30)), CREATED))
-    reservation = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status,"
-        " deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (reservation, stamp(out), stamp(out + timedelta(days=7)),
-         stamp(returned) if returned else None,
-         "returned" if returned else "out", deposit, CREATED))
-    rental = int(cursor.lastrowid or 0)
+    _, rental = fulfilled_rental_row(
+        store, entry["id"], starts_at=stamp(out),
+        ends_at=stamp(out + timedelta(days=30)), reservation_created_at=CREATED,
+        checked_out_at=stamp(out), due_at=stamp(out + timedelta(days=7)),
+        returned_at=stamp(returned) if returned else None,
+        status="returned" if returned else "out", deposit_held_cents=deposit,
+        rental_created_at=CREATED)
     for kind, amount, created in charges:
-        store.connection.execute(
-            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, ?, ?, ?)",
-            (rental, kind, amount, stamp(created)))
+        charge_row(store, rental, kind, amount, stamp(created))
     for kind, amount, created in payments:
-        store.connection.execute(
-            "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, created_at)"
-            " VALUES (?, ?, ?, ?, ?)", (entry["id"], rental, kind, amount, stamp(created)))
+        payment_row(store, entry["id"], rental, kind, amount, stamp(created))
     entry["rentals"].append({"out": out, "returned": returned, "charges": charges})
 
 def percent(part: int, total: int) -> float:

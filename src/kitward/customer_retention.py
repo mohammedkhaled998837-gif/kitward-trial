@@ -44,6 +44,7 @@ from kitward.customer_retention_curves import cohort_rows as _cohort_rows
 from kitward.customer_retention_curves import percent as _percent
 from kitward.customer_segments_support import evaluation_instant as _evaluation_instant
 from kitward.errors import NotFoundError, ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import Instant as Instant
@@ -134,12 +135,13 @@ def retention_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     Refuses mappings that did not come from :func:`retention_report`,
     so a hand-built dict cannot be rendered as if it were measured.
     """
-    cohorts = report.get("cohorts") if isinstance(report, Mapping) else None
-    if not isinstance(cohorts, list) or not all(
-        isinstance(row, Mapping) and "cohort" in row and isinstance(row.get("cells"), list)
-        for row in cohorts
-    ):
-        raise ValidationError("report did not come from retention_report", code="bad_report")
+    cohorts = _checked_report_entries(
+        report,
+        "cohorts",
+        "report did not come from retention_report",
+        ("cohort",),
+        list_keys=("cells",),
+    )
     return [
         {
             "cohort": row["cohort"],

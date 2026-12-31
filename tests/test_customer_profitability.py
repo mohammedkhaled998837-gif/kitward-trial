@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
 
 import pytest
 
@@ -13,6 +12,7 @@ from conftest import (
     fulfilled_rental_row,
     insert_customer,
     raises_code,
+    report_by_code,
 )
 from kitward import customer_profitability, reports
 from kitward.errors import NotFoundError
@@ -144,10 +144,6 @@ def world(store: Store) -> Store:
     return store
 
 
-def _by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {row["customer_code"]: row for row in report["customers"]}
-
-
 def test_ranking_and_components_exact(world: Store) -> None:
     report = customer_profitability.customer_profitability(world, START, END)
     assert report["starts_at"] == "2026-02-01T00:00:00Z"
@@ -161,7 +157,7 @@ def test_ranking_and_components_exact(world: Store) -> None:
         (4, "BETA"),
         (5, "GAMMA"),
     ]
-    rows = _by_code(report)
+    rows = report_by_code(report, "customers", "customer_code")
     alpha = rows["ALPHA"]
     assert alpha["rental_count"] == 1
     assert alpha["charge_count"] == 8

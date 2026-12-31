@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 from conftest import (CLI_ACTOR, BrokenTz, OffsetlessTz, WideTz, audit_count,
-                      raises_code, run_cli_json,
+                      charge_row, fulfilled_rental_row, payment_row, raises_code,
+                      run_cli_json,
     UTC,
     stamp_utc as stamp,
     unchanged,
@@ -44,32 +45,26 @@ def new_customer(store: Store, world: list[dict[str, Any]], code: str, *,
 
 def add_rental(store: Store, customer: dict[str, Any], due: datetime, charge: int,
                deposit: int = 0) -> dict[str, Any]:
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents,"
-        " created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?)",
-        (customer["id"], stamp(due - timedelta(days=30)), stamp(due), charge, CREATED))
-    reservation_id = int(cursor.lastrowid or 0)
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status,"
-        " deposit_held_cents, created_at) VALUES (?, ?, ?, 'returned', ?, ?)",
-        (reservation_id, stamp(due - timedelta(days=30)), stamp(due), deposit, CREATED))
-    rental = {"id": int(cursor.lastrowid or 0), "due": due, "charge": charge,
+    _, rental_id = fulfilled_rental_row(
+        store, customer["id"], starts_at=stamp(due - timedelta(days=30)),
+        ends_at=stamp(due), quoted_cents=charge, reservation_created_at=CREATED,
+        checked_out_at=stamp(due - timedelta(days=30)), due_at=stamp(due),
+        returned_at=None, status="returned", deposit_held_cents=deposit,
+        rental_created_at=CREATED)
+    rental = {"id": rental_id, "due": due, "charge": charge,
               "tied": 0, "deposit": deposit}
-    store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at)"
-        # Charge recorded when it happened, never after the due date:
-        # aging counts from the later of due and charge date, so a
-        # CREATED stamp would shrink an old debt's age.
-        " VALUES (?, 'rental', ?, ?)",
-        (rental["id"], charge, min(CREATED, stamp(due - timedelta(days=30)))))
+    # Charge recorded when it happened, never after the due date: aging
+    # counts from the later of due and charge date, so a CREATED stamp
+    # would shrink an old debt's age.
+    charge_row(store, rental["id"], "rental", charge,
+               min(CREATED, stamp(due - timedelta(days=30))))
     customer["rentals"].append(rental)
     return rental
 
 def add_payment(store: Store, customer: dict[str, Any], amount: int, kind: str = "payment",
                 rental: dict[str, Any] | None = None, note: str = "") -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (customer["id"], rental["id"] if rental else None, kind, amount, note, CREATED))
+    payment_row(store, customer["id"], rental["id"] if rental else None, kind, amount,
+                CREATED, note)
     if kind == "refund" and note.lower().startswith("deposit refund"):
         customer["deposit_refunds"] += amount
         return

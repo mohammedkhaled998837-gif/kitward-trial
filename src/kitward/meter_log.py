@@ -42,6 +42,7 @@ from kitward.meter_log_checks import latest_reading as _latest_reading
 from kitward.meter_log_checks import reading_row as _reading_row
 from kitward.meter_log_usage import anomalies as _anomalies
 from kitward.meter_log_usage import attribute_to_rentals as _attribute_to_rentals
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant, require_window
 from kitward.validation import optional_text, require_actor, require_choice, require_int
@@ -205,9 +206,9 @@ def usage_report(
     ``fuel_millilitres_per_hour`` is ``None`` when no hours were used.
     """
     threshold = require_int(anomaly_threshold_hours, field="anomaly_threshold_hours", minimum=0)
-    start = _checked_instant(starts_at, field="starts_at")
-    end = _checked_instant(ends_at, field="ends_at")
-    require_window(start, end, field="usage window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, _checked_instant, window_field="usage window"
+    )
     asset = asset_by_code(store, asset_code)
     asset_id = int(asset["id"])
     baseline = store.fetch_one(

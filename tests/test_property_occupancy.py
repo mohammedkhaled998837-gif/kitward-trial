@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from cli_law_helpers import assert_cli_law_tail, insert_reservation_lines
 from conftest import (
     UTC,
     BrokenTz,
@@ -194,9 +195,8 @@ def seed_line(store: Store, customer: int, asset_id: int, lo: datetime, hi: date
     cursor = store.connection.execute(
         "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
         "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z')", (customer, stamp(lo), stamp(hi), state))
-    store.connection.execute(
-        "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-        "deposit_cents) VALUES (?, ?, 10000, 50000)", (int(cursor.lastrowid or 0), asset_id))
+    insert_reservation_lines(store.connection.execute, int(cursor.lastrowid or 0),
+        [(asset_id, 10000, 50000)])
 def seed_order(store: Store, asset_id: int, lo: datetime, hi: datetime, state: str) -> None:
     store.connection.execute(
         "INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, "
@@ -251,11 +251,8 @@ def build_world(store: Store) -> World:
             "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
             "VALUES (?, ?, ?, 'fulfilled', '2026-01-01T00:00:00Z')",
             (customer, stamp(grouped[0][1]), stamp(grouped[0][2])))
-        for code, _lo, _hi, _state in grouped:
-            store.connection.execute(
-                "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-                "deposit_cents) VALUES (?, ?, 10000, 50000)",
-                (int(cursor.lastrowid or 0), asset_ids[code]))
+        insert_reservation_lines(store.connection.execute, int(cursor.lastrowid or 0),
+            [(asset_ids[code], 10000, 50000) for code, _lo, _hi, _state in grouped])
         for code, lo, hi, state in world["lines"][:-2]:
             seed_line(store, customer, asset_ids[code], lo, hi, state)
         for code, lo, hi, state in world["orders"]:
@@ -469,17 +466,14 @@ def test_cli_law(store: Store, db: str, capsys: pytest.CaptureFixture[str]) -> N
     code, report = run_cli_json(db, capsys, "report", "occupancy-forecast",
                                 "--at", stamp(BASE), "--category", "LIFT")
     assert code == 0 and report == model_report(world, BASE, 4, None, "LIFT")
-    for args, exit_code, error in [
-            (("report", "occupancy-forecast", "--at", stamp(BASE), "--depot", "NOPE"),
-             1, "depot_not_found"),
-            (("report", "occupancy-forecast", "--at", stamp(BASE), "--category", "NOPE"),
-             1, "category_not_found"),
-            (("report", "occupancy-forecast", "--horizon-weeks", "0"), 2, "bad_int"),
-            (("report", "occupancy-forecast", "--horizon-weeks", "27"), 2, "bad_int")]:
-        code, doc = run_cli_json(db, capsys, *args)
-        assert code == exit_code and doc["error"] == error, (args, doc)
-    for args in (("report", "occupancy-forecast", "--horizon-weeks", "two"),
-                 ("report", "occupancy-forecast", "--at", "garbage")):
-        with pytest.raises(SystemExit) as caught:
-            run_cli_json(db, capsys, *args)
-        assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys,
+        ("report", "occupancy-forecast", "--at", stamp(BASE)),
+        not_found=((("--depot", "NOPE"), "depot_not_found"),
+                   (("--category", "NOPE"), "category_not_found")),
+        refusals=[
+            (("report", "occupancy-forecast", "--horizon-weeks", "0"),
+             2, "bad_int"),
+            (("report", "occupancy-forecast", "--horizon-weeks", "27"),
+             2, "bad_int")],
+        junk=(("report", "occupancy-forecast", "--horizon-weeks", "two"),
+              ("report", "occupancy-forecast", "--at", "garbage")))

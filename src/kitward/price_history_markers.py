@@ -28,14 +28,12 @@ DETAIL_KEYS = frozenset(
 
 def instant(value: datetime | str, *, field: str) -> datetime:
     """An aware instant at second precision, from a datetime or ISO text."""
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         none_message=f"{field} must be an aware datetime or ISO-8601 text",
         long_text_message=f"{field} is not an ISO-8601 instant",
     )
-    assert result is not None  # a missing instant is a refusal, never today
-    return result
 
 
 def parse_marker(row: dict[str, Any], asset_code: str) -> dict[str, Any]:

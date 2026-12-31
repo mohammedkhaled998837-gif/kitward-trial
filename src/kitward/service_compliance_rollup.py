@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.asset_report_support import RENTABLE as WORKING
+from kitward.asset_report_support import asset_head, depot_category_rollups, grouped_by_key
 from kitward.service_compliance_judging import STATE_RANK, STATES, percent, plan_summary
 from kitward.store import Store
 
@@ -28,9 +29,7 @@ def rollup(
     category: str | None,
 ) -> dict[str, Any]:
     """Asset cards, totals, and groupings over judged plan entries."""
-    plans_by_asset: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        plans_by_asset.setdefault(str(entry["asset_code"]), []).append(entry)
+    plans_by_asset = grouped_by_key(entries, "asset_code")
     asset_entries: list[dict[str, Any]] = []
     for asset in in_service:
         own = plans_by_asset.get(str(asset["code"]), [])
@@ -46,11 +45,7 @@ def rollup(
         meter_due = bool(working and interval is not None and since >= int(interval))
         asset_entries.append(
             {
-                "asset_code": asset["code"],
-                "name": asset["name"],
-                "depot_code": asset["depot_code"],
-                "category_code": asset["category_code"],
-                "status": asset["status"],
+                **asset_head(asset),
                 "active_plan_count": len(own),
                 "worst_state": worst,
                 "meter_hours": int(asset["meter_hours"]),
@@ -96,19 +91,9 @@ def rollup(
         }
     )
 
-    by_depot = []
-    for row in store.fetch_all("SELECT code, active FROM depots ORDER BY code"):
-        if depot is not None and row["code"] != depot:
-            continue
-        group = [entry for entry in entries if entry["depot_code"] == row["code"]]
-        summary = {"depot_code": row["code"], "active": bool(row["active"]), **plan_summary(group)}
-        by_depot.append(summary)
-    by_category = []
-    for row in store.fetch_all("SELECT code FROM categories ORDER BY code"):
-        if category is not None and row["code"] != category:
-            continue
-        group = [entry for entry in entries if entry["category_code"] == row["code"]]
-        by_category.append({"category_code": row["code"], **plan_summary(group)})
+    by_depot, by_category = depot_category_rollups(
+        store, entries, depot=depot, category=category, summary=plan_summary
+    )
     by_state = [
         {
             "state": state,

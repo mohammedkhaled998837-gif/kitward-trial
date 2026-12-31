@@ -68,6 +68,7 @@ from kitward.maintenance_forecast_support import Instant
 from kitward.maintenance_forecast_support import checked_instant as _checked_instant
 from kitward.maintenance_forecast_support import estimate as _estimate
 from kitward.maintenance_forecast_support import trend as _trend
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_int
@@ -290,9 +291,7 @@ def maintenance_forecast(
 
 def forecast_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a forecast to one row per entry for CSV/table output."""
-    entries = report.get("entries")
-    if not isinstance(entries, list) or not all(isinstance(row, Mapping) for row in entries):
-        raise ValidationError("report is not a maintenance forecast", code="bad_report")
+    entries = _checked_report_entries(report, "entries", "report is not a maintenance forecast")
     return [
         {
             "forecast_due_at": row["forecast_due_at"],

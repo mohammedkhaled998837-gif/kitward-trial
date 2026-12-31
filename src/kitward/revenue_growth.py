@@ -26,6 +26,8 @@ from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import window_month_labels as _window_month_labels
 from kitward.errors import ValidationError
 from kitward.ledger import CHARGE_KINDS
 from kitward.timeparse import Instant as Instant
@@ -77,10 +79,8 @@ def revenue_growth_report(call: TrendCall) -> dict[str, Any]:
     rentals_billed: dict[str, set[int]] = {"current": set(), "prior": set()}
     customers_billed: dict[str, set[int]] = {"current": set(), "prior": set()}
     months: dict[str, dict[str, int]] = {}
-    cursor = prior_start.replace(day=1, hour=0, minute=0, second=0)
-    while cursor < end:
-        months[cursor.strftime("%Y-%m")] = {"gross": 0, "credits": 0, "charges": 0}
-        cursor = (cursor + timedelta(days=32)).replace(day=1)
+    for label in _window_month_labels(prior_start, end):
+        months[label] = {"gross": 0, "credits": 0, "charges": 0}
 
     for row in store.fetch_all(
         "SELECT ch.kind AS kind, ch.amount_cents AS amount, ch.created_at AS created, "
@@ -149,8 +149,7 @@ def revenue_growth_report(call: TrendCall) -> dict[str, Any]:
             }
         )
     kinds.sort(key=lambda e: (-e["change_cents"], -e["current_cents"], e["kind"]))
-    for rank, entry in enumerate(kinds, start=1):
-        entry["rank"] = rank
+    _assign_ranks(kinds)
 
     month_rows: list[dict[str, Any]] = []
     previous_net: int | None = None

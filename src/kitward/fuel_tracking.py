@@ -40,8 +40,9 @@ from kitward.fuel_tracking_report import litres as _litres
 from kitward.fuel_tracking_report import per_hour as _per_hour
 from kitward.fuel_tracking_report import report_row as _report_row
 from kitward.fuel_tracking_report import totals as _totals
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_actor, require_int
 
 # One purchase is one delivery or one fill: a hundred thousand litres
@@ -63,9 +64,9 @@ __all__ = [
 
 
 def _window(starts_at: markers.Instant, ends_at: markers.Instant) -> tuple[datetime, datetime]:
-    start = markers.stored_moment(starts_at, field="starts_at")
-    end = markers.stored_moment(ends_at, field="ends_at")
-    require_window(start, end, field="fuel window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, markers.stored_moment, window_field="fuel window"
+    )
     return start, end
 
 

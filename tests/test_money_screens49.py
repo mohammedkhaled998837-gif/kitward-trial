@@ -29,192 +29,101 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from test_webui import (
-    Screen,
-    add_registry,
-    assert_ok,
-    assert_refused,
-    form_fields,
-    import_customers,
-    make_screen,
-    rows,
+from money_screen_helpers import (
+    add_asset,
+    assert_charges,
+    assert_invoice,
+    assert_payments,
+    book_reservation,
+    hire_and_return,
+    invoice_text,
+    money_shop,
+    move_booking,
+    pay,
+    pay_and_refund,
+    post_booking,
+    quoted_of,
+    refund,
+    setup_counter_shop,
+    two_customers,
 )
+from test_webui import assert_ok, assert_refused, form_fields, import_customers, rows
 
-CUSTOMERS = (
-    b"code,name,contact,credit_limit\n"
-    b"CUST-1,Harbor Build Ltd,ops@harborbuild.example,500.00\n"
-    b"CUST-2,Delta Fitout,crew@deltafitout.example,500.00\n"
-)
+CUSTOMERS = two_customers()
 
 
 def test_case4_odd_cent_tax_settles_in_parts_and_refunds_the_rest(
     tmp_path: Path,
 ) -> None:
-    screen = Screen(tmp_path / "kitward.db")
-    assert_ok(
-        screen.post(
-            "/setup",
-            {
-                "name": "Harbor Hire",
-                "timezone": "Africa/Cairo",
-                "currency": "EGP",
-                "tax_percent": "14",
-                "terms_days": "14",
-            },
-        )
-    )
-    add_registry(screen)
-    assert_ok(
-        screen.post(
-            "/asset",
-            {
-                "code": "ODD-1",
-                "name": "Odd-priced cutter",
-                "category_code": "TOOLS",
-                "depot_code": "MAIN",
-                "daily_rate": "33.33",
-                "deposit": "100.00",
-                "replacement": "300.00",
-            },
-        )
-    )
+    screen = setup_counter_shop(tmp_path, tax_percent="14")
+    add_asset(screen, "ODD-1", "Odd-priced cutter", "33.33", "100.00")
     import_customers(screen, CUSTOMERS)
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "ODD-1",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-21",
-            },
-        )
-    )
-    base = "/reservations/1"
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-20T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-21T09:00", "damage": "11.11", "cleaning": "5.55"}
-        )
-    )
-    assert rows(screen.db_path, "SELECT kind, amount_cents FROM charges ORDER BY id") == [
-        ("rental", 3333),
-        ("damage", 1111),
-        ("cleaning", 555),
-    ]
-    invoice = screen.get(f"{base}/invoice")
-    assert "Tax 14%: 7.00 EGP" in invoice.text
-    assert "Total 56.99 EGP" in invoice.text
-    assert "Balance due 56.99 EGP" in invoice.text
+    base = book_reservation(screen, "2026-12-20", "2026-12-21", asset_codes="ODD-1")
+    hire_and_return(screen, base, "2026-12-20T09:00", "2026-12-21T09:00", "11.11", cleaning="5.55")
+    assert_charges(screen, ("rental", 3333), ("damage", 1111), ("cleaning", 555))
+    assert_invoice(screen, base, "Tax 14%: 7.00 EGP", "Total 56.99 EGP", "Balance due 56.99 EGP")
 
-    assert_ok(screen.post(f"{base}/pay", {"amount": "20.00", "method": "cash"}))
+    pay(screen, base, "20.00", "cash")
     home = screen.get()
     assert "balance due including tax 36.99 EGP" in home.text
-    assert_ok(screen.post(f"{base}/pay", {"amount": "36.99", "method": "deposit"}))
-    invoice = screen.get(f"{base}/invoice")
-    assert "Paid 56.99 EGP" in invoice.text
-    assert "Balance due 0.00 EGP" in invoice.text
+    pay(screen, base, "36.99", "deposit")
+    assert_invoice(screen, base, "Paid 56.99 EGP", "Balance due 0.00 EGP")
     home = screen.get()
     assert "applied to balance 36.99 EGP, remaining 63.01 EGP" in home.text
 
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "63.01", "method": "cash"}))
+    refund(screen, base, "63.01")
     token = form_fields(screen.get().text, "/backup")["token"]
     assert_refused(
         screen.submit(
             f"{base}/refund-deposit", {"token": token, "amount": "0.01", "method": "cash"}
         )
     )
-    assert rows(
-        screen.db_path,
-        "SELECT kind, method, amount_cents FROM payments ORDER BY id",
-    ) == [
+    assert_payments(
+        screen,
         ("deposit", "", 10000),
         ("payment", "cash", 2000),
         ("payment", "deposit", 3699),
         ("refund", "cash", 6301),
-    ]
+    )
 
 
 def test_case6_case_variant_codes_record_nothing_spaces_attach_to_stored(
     tmp_path: Path,
 ) -> None:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(screen, CUSTOMERS)
+    screen = money_shop(tmp_path, CUSTOMERS)
     for customer_code, asset_codes in [("cust-1", "DRILL-1"), ("CUST-1", "drill-1")]:
-        assert_refused(
-            screen.post(
-                "/booking",
-                {
-                    "customer_code": customer_code,
-                    "asset_codes": asset_codes,
-                    "starts_on": "2026-12-20",
-                    "ends_on": "2026-12-22",
-                },
-            )
-        )
+        assert_refused(post_booking(screen, "2026-12-20", "2026-12-22", customer_code, asset_codes))
     assert rows(screen.db_path, "SELECT id FROM reservations") == []
     assert rows(screen.db_path, "SELECT code FROM customers ORDER BY code") == [
         ("CUST-1",),
         ("CUST-2",),
     ]
 
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": " CUST-1 ",
-                "asset_codes": " DRILL-1 ",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-22",
-            },
-        )
+    base = book_reservation(
+        screen, "2026-12-20", "2026-12-22", customer_code=" CUST-1 ", asset_codes=" DRILL-1 "
     )
     assert rows(
         screen.db_path,
         "SELECT c.code, r.quoted_cents, r.deposit_cents, r.status "
         "FROM reservations r JOIN customers c ON c.id = r.customer_id",
     ) == [("CUST-1", 5000, 10000, "confirmed")]
-    base = "/reservations/1"
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-20T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-22T09:00", "damage": "0.00", "cleaning": "0.00"}
-        )
-    )
-    assert_ok(screen.post(f"{base}/pay", {"amount": "50.00", "method": "cash"}))
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "100.00", "method": "cash"}))
-    invoice = screen.get(f"{base}/invoice")
-    assert "CUST-1" in invoice.text
-    assert "CUST-2" not in invoice.text
-    assert "Delta Fitout" not in invoice.text
-    assert "Total 50.00 EGP" in invoice.text
-    assert "Balance due 0.00 EGP" in invoice.text
+    hire_and_return(screen, base, "2026-12-20T09:00", "2026-12-22T09:00", "0.00")
+    pay_and_refund(screen, base, due=None)
+    invoice = invoice_text(screen, base)
+    assert "CUST-1" in invoice
+    assert "CUST-2" not in invoice
+    assert "Delta Fitout" not in invoice
+    assert "Total 50.00 EGP" in invoice
+    assert "Balance due 0.00 EGP" in invoice
 
 
 def test_case5_shortened_booking_quotes_once_cancelled_stays_dead(
     tmp_path: Path,
 ) -> None:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(screen, CUSTOMERS)
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": "2026-12-20",
-                "ends_on": "2026-12-24",
-            },
-        )
-    )
-    assert rows(screen.db_path, "SELECT quoted_cents, deposit_cents FROM reservations") == [
-        (10000, 10000)
-    ]
-    assert_ok(
-        screen.post("/reservations/1/modify", {"starts_on": "2026-12-20", "ends_on": "2026-12-21"})
-    )
+    screen = money_shop(tmp_path, CUSTOMERS)
+    book_reservation(screen, "2026-12-20", "2026-12-24")
+    assert quoted_of(screen) == [(10000, 10000)]
+    assert_ok(move_booking(screen, "/reservations/1", "2026-12-20", "2026-12-21"))
     assert rows(
         screen.db_path, "SELECT id, status, quoted_cents FROM reservations ORDER BY id"
     ) == [(1, "cancelled", 10000), (2, "confirmed", 2500)]
@@ -237,20 +146,10 @@ def test_case5_shortened_booking_quotes_once_cancelled_stays_dead(
     ) == [(1, "cancelled", 10000), (2, "confirmed", 2500)]
 
     base = "/reservations/2"
-    assert_ok(screen.post(f"{base}/checkout", {"deposit_held": "100.00", "at": "2026-12-20T09:00"}))
-    assert_ok(
-        screen.post(
-            f"{base}/return", {"at": "2026-12-21T09:00", "damage": "0.00", "cleaning": "0.00"}
-        )
+    hire_and_return(screen, base, "2026-12-20T09:00", "2026-12-21T09:00", "0.00")
+    assert_charges(screen, ("rental", 2500))
+    pay_and_refund(screen, base, pay_amount="25.00", due=None)
+    assert_invoice(screen, base, "Total 25.00 EGP", "Paid 25.00 EGP", "Balance due 0.00 EGP")
+    assert_payments(
+        screen, ("deposit", "", 10000), ("payment", "cash", 2500), ("refund", "cash", 10000)
     )
-    assert rows(screen.db_path, "SELECT kind, amount_cents FROM charges") == [("rental", 2500)]
-    assert_ok(screen.post(f"{base}/pay", {"amount": "25.00", "method": "cash"}))
-    assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "100.00", "method": "cash"}))
-    invoice = screen.get(f"{base}/invoice")
-    assert "Total 25.00 EGP" in invoice.text
-    assert "Paid 25.00 EGP" in invoice.text
-    assert "Balance due 0.00 EGP" in invoice.text
-    assert rows(
-        screen.db_path,
-        "SELECT kind, method, amount_cents FROM payments ORDER BY id",
-    ) == [("deposit", "", 10000), ("payment", "cash", 2500), ("refund", "cash", 10000)]

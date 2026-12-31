@@ -22,7 +22,7 @@ from conftest import (
     customer_balance_cli,
     extend_rental_cli,
     group_balances_cli,
-    hire_cli,
+    hire_february_cli,
     pay_rental_cli,
     refund_deposit_cli,
     report_cli,
@@ -172,15 +172,7 @@ def test_realization_margin_and_cost_structure_agree(db: str, capsys: Capsys) ->
 
 def test_extension_late_return_invoice_and_tax_agree(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys)
-    _, rental_id = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "DRILL-1",
-        deposit="100.00",
-    )
+    _, rental_id = hire_february_cli(db, capsys, "DRILL-1", "100.00")
 
     # Extending by one whole day posts one more 25.00 rental charge
     # and moves the due instant to 5 February 09:00.
@@ -268,26 +260,10 @@ def test_group_exposure_caps_members_together(db: str, capsys: Capsys) -> None:
     # CUST-1 hires the drill for two days and owes 50.00; CUST-2
     # hires the saw for two days and owes 30.00. Each is inside
     # their own 100.00 limit.
-    _, drill_rental = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "DRILL-1",
-        deposit="100.00",
-    )
+    _, drill_rental = hire_february_cli(db, capsys, "DRILL-1", "100.00")
     return_rental_cli(db, capsys, str(drill_rental), at="2026-02-04T09:00:00Z")
     refund_deposit_cli(db, capsys, str(drill_rental), "100.00")
-    _, saw_rental = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "SAW-1",
-        deposit="60.00",
-    )
+    _, saw_rental = hire_february_cli(db, capsys, "SAW-1", "60.00", customer_code="CUST-2")
     return_rental_cli(db, capsys, str(saw_rental), at="2026-02-04T09:00:00Z")
     refund_deposit_cli(db, capsys, str(saw_rental), "60.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 5_000

@@ -24,108 +24,51 @@ refused form is saved.
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from kitward import deposit_instalments
-from kitward.store import Store
-from test_webui import (
-    GOOD_CUSTOMER,
-    Screen,
-    add_registry,
-    assert_ok,
-    assert_refused,
-    import_customers,
-    make_screen,
-    rows,
-)
-
-SETTINGS = "SELECT name, timezone, currency, tax_percent, terms_days FROM shop_settings"
-
-
-def _shop(tmp_path: Path) -> Screen:
-    screen = make_screen(tmp_path)
-    add_registry(screen)
-    import_customers(screen, GOOD_CUSTOMER)
-    return screen
+from money_screen_helpers import assert_timezone_locked, deposit_plan_paid, post_setup, settings_of
+from money_screen_helpers import book_reservation as _book
+from test_webui import Screen, assert_ok, rows
 
 
 def _book_may(screen: Screen) -> None:
-    assert_ok(
-        screen.post(
-            "/booking",
-            {
-                "customer_code": "CUST-1",
-                "asset_codes": "DRILL-1",
-                "starts_on": "2026-05-10",
-                "ends_on": "2026-05-12",
-            },
-        )
-    )
+    _book(screen, "2026-05-10", "2026-05-12")
     assert rows(screen.db_path, "SELECT status, quoted_cents, deposit_cents FROM reservations") == [
         ("confirmed", 5000, 10000)
     ]
 
 
-def test_timezone_correctable_before_any_booking(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_timezone_correctable_before_any_booking(screen: Screen) -> None:
     assert_ok(
-        screen.post(
-            "/setup",
-            {"name": "Harbor Hire London", "timezone": "Europe/London", "currency": "USD"},
-        )
+        post_setup(screen, name="Harbor Hire London", timezone="Europe/London", currency="USD")
     )
-    assert rows(screen.db_path, SETTINGS) == [("Harbor Hire London", "Europe/London", "USD", 0, 14)]
-    assert_ok(
-        screen.post(
-            "/setup",
-            {"name": "Harbor Hire", "timezone": "Africa/Cairo", "currency": "EGP"},
-        )
-    )
-    assert rows(screen.db_path, SETTINGS) == [("Harbor Hire", "Africa/Cairo", "EGP", 0, 14)]
+    assert settings_of(screen) == [("Harbor Hire London", "Europe/London", "USD", 0, 14)]
+    assert_ok(post_setup(screen))
+    assert settings_of(screen) == [("Harbor Hire", "Africa/Cairo", "EGP", 0, 14)]
 
 
-def test_cancelled_booking_without_money_does_not_lock_timezone(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_cancelled_booking_without_money_does_not_lock_timezone(screen: Screen) -> None:
     _book_may(screen)
     assert_ok(screen.post("/reservations/1/cancel", {}))
     assert rows(screen.db_path, "SELECT status FROM reservations") == [("cancelled",)]
     assert rows(screen.db_path, "SELECT COUNT(*) FROM payments") == [(0,)]
 
-    assert_ok(screen.post("/setup", {"timezone": "UTC"}))
-    assert rows(screen.db_path, SETTINGS) == [("Harbor Hire", "UTC", "EGP", 0, 14)]
+    assert_ok(post_setup(screen, timezone="UTC"))
+    assert settings_of(screen) == [("Harbor Hire", "UTC", "EGP", 0, 14)]
 
 
-def test_cancelled_booking_with_on_account_money_stays_locked(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_cancelled_booking_with_on_account_money_stays_locked(screen: Screen) -> None:
     _book_may(screen)
-    with Store.open(screen.db_path) as store:
-        deposit_instalments.create_plan(
-            store,
-            "operator",
-            1,
-            1,
-            datetime(2026, 5, 1, 9, 0, tzinfo=ZoneInfo("Africa/Cairo")),
-            total_cents=8000,
-        )
-        deposit_instalments.record_payment(store, "operator", 1, 3500, method="cash")
+    deposit_plan_paid(
+        screen, 1, datetime(2026, 5, 1, 9, 0, tzinfo=ZoneInfo("Africa/Cairo")), 8000, 3500
+    )
     assert_ok(screen.post("/reservations/1/cancel", {}))
     assert rows(screen.db_path, "SELECT amount_cents FROM deposit_instalment_payments") == [(3500,)]
 
-    refused = assert_refused(screen.post("/setup", {"timezone": "UTC"}))
-    assert "timezone" in refused.text.lower()
-    assert rows(screen.db_path, SETTINGS) == [("Harbor Hire", "Africa/Cairo", "EGP", 0, 14)]
+    assert_timezone_locked(screen)
 
 
-def test_combined_setup_change_refuses_as_a_whole(tmp_path: Path) -> None:
-    screen = _shop(tmp_path)
+def test_combined_setup_change_refuses_as_a_whole(screen: Screen) -> None:
     _book_may(screen)
 
-    refused = assert_refused(
-        screen.post(
-            "/setup",
-            {"name": "Renamed Hire", "timezone": "UTC", "currency": "USD"},
-        )
-    )
-    assert "timezone" in refused.text.lower()
-    assert rows(screen.db_path, SETTINGS) == [("Harbor Hire", "Africa/Cairo", "EGP", 0, 14)]
+    assert_timezone_locked(screen, name="Renamed Hire", currency="USD")

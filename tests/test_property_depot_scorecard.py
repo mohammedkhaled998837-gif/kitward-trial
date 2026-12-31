@@ -1,16 +1,16 @@
 """Property depot scorecard: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset,
+from conftest import (insert_asset,
     insert_category, insert_customer, insert_depot, insert_reservation, raises_code,
-    run_cli_json, seed_cli,
+    run_cli_json,
     stamp,
     md_h as D,
-    unchanged,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, seed_fulfilled_rental, assert_bad_instants_refused, seeded_unchanged, sweep_cases, insert_reservation_lines, seed_cli_customer
 from kitward import customer_surveys; from kitward import depot_performance as dp
 from kitward.errors import ValidationError; from kitward.store import Store
 def pts(fr):  # exact fraction presented half-up at 2dp
@@ -52,8 +52,7 @@ def seed(store):
         cur = ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
             "quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
             (customer, stamp(starts), stamp(ends), status, stamp(starts))); res_id = cur.lastrowid
-        for code in lines: ex("INSERT INTO reservation_lines(reservation_id, asset_id, "
-            "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (res_id, asset_ids[code]))
+        insert_reservation_lines(ex, res_id, [(asset_ids[code], 10000, 0) for code in lines])
         if rental is None: continue
         due, returned, rental_status = rental
         cur = ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
@@ -131,14 +130,10 @@ def model(start, end, depots=DEPOTS, assets=ASSETS):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_seconds": window,
         "depots": rows, "totals": totals, "survey_unreadable_records": UNREADABLE}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20261227)
+    with seeded_unchanged(store, seed):
         windows = [(D(1, 1), D(4, 1)), (D(1, 6), D(1, 6, 21)), (D(1, 15), D(2, 1)), (D(2, 1), D(2, 2)),
             (D(3, 1), D(3, 20)), (D(12, 1, y=2025), D(1, 5)), (D(1, 25), D(1, 27)), (D(2, 10), D(2, 17))]
-        for _ in range(160):
-            start = D(12, 15, y=2025) + timedelta(hours=rng.randrange(0, 100 * 24))
-            windows.append((start, start + timedelta(hours=rng.randrange(1, 60 * 24))))
+        windows, _ = sweep_cases(windows, lambda rng: ((start := D(12, 15, y=2025) + timedelta(hours=rng.randrange(0, 100 * 24))), start + timedelta(hours=rng.randrange(1, 60 * 24))), seed=20261227)
         cnt = dict.fromkeys(("unattributed", "no_unattributed", "overdue_none", "over_100",
             "survey_cross", "no_survey", "negative_revenue", "east_revenue"), 0)
         for start, end in windows:
@@ -182,20 +177,12 @@ def test_boundaries_validation_rows_register(store: Store) -> None:
     assert result == model(D(1, 1), D(4, 1))
     flat = dp.scorecard_rows(result); assert flat == result["depots"]
     assert flat[0] is not result["depots"][0]
-    for foreign in ({}, {"depots": "x"}, {"depots": [{"nope": 1}]}, {"depots": [[]]},
-            {"depots": None}):
-        with raises_code(ValidationError, "bad_report"): dp.scorecard_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(dp.scorecard_rows, {}, {"depots": "x"}, {"depots": [{"nope": 1}]},
+        {"depots": [[]]}, {"depots": None})
     for args, code in (((D(2, 1), D(1, 1)), "bad_window"), ((D(1, 1), D(1, 1)), "bad_window"),
             (("junk", "junk"), "bad_time"), ((D(1, 1), "junk"), "bad_time")):
         with raises_code(ValidationError, code): dp.depot_scorecard(store, *args)
-    for bad in ("2026-01-01T09:00:00.500Z", "2026-01-01T09:00:00", "2026-01-01", "", "x" * 5000,
-            123, 1.5, b"2026-01-01T09:00:00Z", D(1, 1).replace(tzinfo=None),
-            D(1, 1).replace(microsecond=500000),
-            datetime(2026, 1, 1, 9, tzinfo=OffsetlessTz()),
-            datetime(2026, 1, 1, 9, tzinfo=BrokenTz()), datetime(2026, 1, 1, 9, tzinfo=WideTz())):
-        for args in ((bad, D(2, 1)), (D(1, 1), bad)):
-            with raises_code(ValidationError, "bad_time", short=True):
-                dp.depot_scorecard(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: dp.depot_scorecard(store, s, e), bad_instants(D(1, 1), 123, 1.5, b"2026-01-01T09:00:00Z", *broken_tz_instants(D(1, 1))), (D(1, 1), D(2, 1)))
     store.connection.execute("UPDATE depots SET name = 'North renamed', active = 0 "
         "WHERE code = 'NORTH'")
     south = store.fetch_one("SELECT id FROM depots WHERE code = 'SOUTH'")["id"]
@@ -206,20 +193,14 @@ def test_boundaries_validation_rows_register(store: Store) -> None:
     assets = [(code, "SOUTH" if code == "GEN-1" else depot) for code, depot in ASSETS]
     assert dp.depot_scorecard(store, D(1, 1), D(4, 1)) == model(D(1, 1), D(4, 1), depots, assets)
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
-    seed_cli(db, capsys); store = Store.open(db)
-    cid = store.fetch_one("SELECT id FROM customers WHERE code = 'CUST-1'")["id"]
+    store, cid = seed_cli_customer(db, capsys)
     asset = store.fetch_one("SELECT id FROM assets WHERE code = 'DRILL-1'")["id"]
     ex = store.connection.execute; rental_ids = []
     for lines in (True, False):
-        cur = ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-            "deposit_cents, created_at) VALUES (?, '2026-02-02T09:00:00Z', '2026-02-04T09:00:00Z', "
-            "'fulfilled', 12000, 0, '2026-02-02T09:00:00Z')", (cid,)); res_id = cur.lastrowid
-        if lines: ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 6000, 0)", (res_id, asset))
-        cur = ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-            "deposit_held_cents, created_at) VALUES (?, '2026-02-02T09:00:00Z', "
-            "'2026-02-04T09:00:00Z', '2026-02-05T09:00:00Z', 'returned', 0, "
-            "'2026-02-02T09:00:00Z')", (res_id,)); rental_ids.append(int(cur.lastrowid))
+        res_id, rental = seed_fulfilled_rental(store, cid, "2026-02-02T09:00:00Z",
+            "2026-02-04T09:00:00Z", "2026-02-05T09:00:00Z", quoted_cents=12000)
+        if lines: insert_reservation_lines(ex, res_id, [(asset, 6000, 0)])
+        rental_ids.append(rental)
     ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES "
         "(?, 'rental', 12001, '', '2026-02-02T10:00:00Z')", (rental_ids[0],))
     ex("INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) VALUES "
@@ -242,9 +223,6 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "depot-scorecard-rows",
         "--from", "2026-02-01T02:00:00+02:00", "--to", "2026-03-01T02:00:00+02:00")
     assert code == 0 and rows == expected["depots"]
-    code, doc = run_cli_json(db, capsys, "report", "depot-scorecard",
-        "--from", "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and doc["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report",
-        "depot-scorecard", "--from", "junk", "--to", "2026-03-01T00:00:00Z")
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, ("report", "depot-scorecard"),
+        window_refusals=(("report", "depot-scorecard"),
+                         "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))

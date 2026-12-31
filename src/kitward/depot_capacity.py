@@ -44,7 +44,7 @@ from typing import Any
 
 from kitward.asset_report_support import RENTABLE as COUNTED_STATUSES
 from kitward.depot_capacity_limits import validate_limits
-from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.trend_support import percent as _percent
 
@@ -243,13 +243,11 @@ def capacity_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     did not come from :func:`capacity_report` is refused rather than
     guessed at.
     """
-    depots = report.get("depots") if isinstance(report, Mapping) else None
-    if not isinstance(depots, list):
-        raise ValidationError("report must come from capacity_report", code="bad_report")
+    depots = _checked_report_entries(
+        report, "depots", "report must come from capacity_report", list_keys=("categories",)
+    )
     rows: list[dict[str, Any]] = []
     for depot in depots:
-        if not isinstance(depot, Mapping) or not isinstance(depot.get("categories"), list):
-            raise ValidationError("report must come from capacity_report", code="bad_report")
         for row in depot["categories"]:
             rows.append(
                 {

@@ -53,8 +53,9 @@ from fractions import Fraction
 from typing import Any
 
 from kitward import markers
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.ledger_rows import CHARGE_KINDS as _KINDS
+from kitward.reports_support import checked_window_pair
 from kitward.revenue_quality_cohort import load_cohort
 from kitward.revenue_quality_support import Instant
 from kitward.revenue_quality_support import band as _band
@@ -64,7 +65,7 @@ from kitward.revenue_quality_support import moment as _moment
 from kitward.revenue_quality_support import months as _months
 from kitward.revenue_quality_support import percent as _percent
 from kitward.revenue_quality_support import rounded as _rounded
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant
 from kitward.trend_support import report_rows, require_window_cap
@@ -90,10 +91,9 @@ def revenue_quality_report(
     naive or offset-less instants, reversed or empty windows and
     windows over ten years are refused.
     """
-    start = _moment(starts_at, field="starts_at")
-    end = _moment(ends_at, field="ends_at")
-    if end <= start:
-        raise ValidationError("window must end after it starts", code="bad_window")
+    start, end = checked_window_pair(
+        starts_at, ends_at, _moment, refusal="window must end after it starts"
+    )
     require_window_cap(start, end)
     moment = markers.evaluation_moment(
         _moment(as_of, field="as_of") if as_of is not None else None, field="as_of"
@@ -105,10 +105,7 @@ def revenue_quality_report(
     customer_id: int | None = None
     if customer_code is not None:
         code = require_code(customer_code, field="customer_code")
-        row = store.fetch_one("SELECT id FROM customers WHERE code = ?", (code,))
-        if row is None:
-            raise NotFoundError(f"no customer with code {code!r}", code="customer_not_found")
-        customer_id = int(row["id"])
+        customer_id = coded_id(store, "customers", code)
 
     start_text, end_text, moment_text = (
         format_instant(start),

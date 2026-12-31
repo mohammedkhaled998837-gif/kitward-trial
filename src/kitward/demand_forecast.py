@@ -59,6 +59,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.demand_forecast_entry import category_entry as _category_entry
 from kitward.demand_forecast_model import DAY as _DAY
 from kitward.demand_forecast_model import Instant
@@ -66,8 +67,9 @@ from kitward.demand_forecast_model import checked as _checked
 from kitward.demand_forecast_model import moment as _moment
 from kitward.demand_forecast_model import percent as _percent
 from kitward.demand_forecast_model import rounded as _rounded
-from kitward.errors import NotFoundError, ValidationError
-from kitward.store import Store, utc_now
+from kitward.errors import NotFoundError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.store import Store, coded_id, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_code
 
@@ -153,10 +155,7 @@ def demand_forecast_report(
     depot_id: int | None = None
     if depot_code is not None:
         wanted_depot = require_code(depot_code, field="depot_code")
-        depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (wanted_depot,))
-        if depot is None:
-            raise NotFoundError(f"no depot with code {wanted_depot!r}", code="depot_not_found")
-        depot_id = int(depot["id"])
+        depot_id = coded_id(store, "depots", wanted_depot)
 
     fleet: dict[int, dict[str, int]] = {}
     for row in store.fetch_all(
@@ -205,8 +204,7 @@ def demand_forecast_report(
         key=lambda index: (-exact[index]["peak"], entries[index]["category_code"]),
     )
     ranked = [entries[index] for index in order]
-    for rank, entry in enumerate(ranked, start=1):
-        entry["rank"] = rank
+    _assign_ranks(ranked)
     daily_forecast = [
         sum((item["forecast"][index] for item in exact), Fraction(0)) for index in range(horizon)
     ]
@@ -279,14 +277,13 @@ def demand_forecast_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     Refuses mappings that did not come from the report function, so a
     hand-built dict cannot be rendered as if it were measured.
     """
-    categories = report.get("categories") if isinstance(report, Mapping) else None
-    if not isinstance(categories, list) or not all(
-        isinstance(entry, Mapping)
-        and "category_code" in entry
-        and isinstance(entry.get("forecast"), list)
-        for entry in categories
-    ):
-        raise ValidationError("report is not a demand forecast report", code="bad_report")
+    categories = _checked_report_entries(
+        report,
+        "categories",
+        "report is not a demand forecast report",
+        ("category_code",),
+        list_keys=("forecast",),
+    )
     rows: list[dict[str, Any]] = []
     for entry in categories:
         for day in entry["forecast"]:

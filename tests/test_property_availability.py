@@ -15,6 +15,13 @@ from typing import Any
 
 import pytest
 
+from cli_law_helpers import (
+    assert_bad_instants_refused,
+    assert_cli_law_tail,
+    insert_asset_row,
+    insert_reservation_lines,
+    seeded_unchanged,
+)
 from conftest import (
     BrokenTz,
     OffsetlessTz,
@@ -25,7 +32,6 @@ from conftest import (
     insert_depot,
     raises_code,
     run_cli_json,
-    unchanged,
 )
 from conftest import stamp_utc as stamp
 from kitward import fleet_availability as fa
@@ -62,13 +68,11 @@ class World:
     def asset(self, code, depot, category, status="available", rate=10_000,
               replacement=900_000, created=None):
         born = created or at(days=-180)
-        cursor = self.store.connection.execute(
-            "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-            "deposit_cents, replacement_cents, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, 50000, ?, ?, ?)",
-            (code, f"Asset {code}", self.category_ids[category], self.depot_ids[depot],
-             rate, replacement, status, stamp(born)))
-        asset: dict[str, Any] = {"id": int(cursor.lastrowid), "code": code, "name": f"Asset {code}",
+        asset_id = insert_asset_row(
+            self.store, code, f"Asset {code}", self.category_ids[category],
+            self.depot_ids[depot], replacement, status, stamp(born),
+            daily_rate_cents=rate)
+        asset: dict[str, Any] = {"id": asset_id, "code": code, "name": f"Asset {code}",
                         "depot": depot, "category": category, "status": status,
                         "rate": rate, "replacement": replacement, "created": born, "blocks": []}
         self.assets.append(asset); return asset
@@ -79,9 +83,8 @@ class World:
                 "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
                 "VALUES (?, ?, ?, 'fulfilled', ?)",
                 (self.customer, stamp(checkout), stamp(due), old)).lastrowid)
-            conn.executemany("INSERT INTO reservation_lines(reservation_id, asset_id, "
-                             "daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)",
-                             [(rid, asset["id"]) for asset in assets])
+            insert_reservation_lines(conn.execute, rid,
+                [(asset["id"], 10000, 0) for asset in assets])
             conn.execute("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
                          "status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
                          (rid, stamp(checkout), stamp(due),
@@ -95,9 +98,8 @@ class World:
             "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
             "deposit_cents, created_at) VALUES (?, ?, ?, ?, 10000, 0, ?)",
             (self.customer, stamp(starts), stamp(ends), status, stamp(at(days=-200)))).lastrowid)
-        self.store.connection.executemany(
-            "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-            "deposit_cents) VALUES (?, ?, 10000, 0)", [(rid, a["id"]) for a in assets])
+        insert_reservation_lines(self.store.connection.execute, rid,
+            [(a["id"], 10000, 0) for a in assets])
         if status == "confirmed":
             for asset in assets:
                 asset["blocks"].append((starts, ends, "reservation", ends, False))
@@ -361,8 +363,7 @@ def test_boundaries_priority_and_rounding(store: Store) -> None:
             tie_entry["longest_free_days"]) == (6.01, 518_832, 6.0)
     assert by_code["EDGE-1"]["next_block_at"] is None  # horizon-end block ignored
 def test_validation_precedence_and_rows(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
+    with seeded_unchanged(store, seed):
         v_err, n_err = ValidationError, NotFoundError
         # (as_of, horizon, limit, depot, category, error, code): precedence order.
         stacked = [("junk", 0, 0, "NOPE", None, v_err, "bad_time"),
@@ -390,9 +391,8 @@ def test_validation_precedence_and_rows(store: Store) -> None:
                                    datetime(2026, 7, 1, 9, tzinfo=BrokenTz()),
                                    datetime(2026, 7, 1, 9, tzinfo=WideTz()),
                                    "2026-07-01T09:00:00,500Z"]
-        for bad in bad_instants:
-            with raises_code(ValidationError, "bad_time", short=True):
-                fa.fleet_availability_report(store, as_of=bad)
+        assert_bad_instants_refused(
+            lambda bad: fa.fleet_availability_report(store, as_of=bad), bad_instants)
         report_fn = fa.fleet_availability_report
         assert report_fn(store, as_of=BASE, horizon_days=1, limit=1000)["horizon_days"] == 1
         assert report_fn(store, as_of=BASE, horizon_days=90,
@@ -489,11 +489,8 @@ def test_cli_law(store: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str
                               "--at", stamp(BASE), "--depot", "NORTH", "--limit", "2")
     assert code == 0; assert rows == fa.availability_rows(
         model_report(world, BASE, 14, depot="NORTH", limit=2))
-    for flag, value, want_code, want_error in (("--depot", "NOWHERE", 1, "depot_not_found"),
-                                               ("--limit", "0", 2, "bad_int")):
-        code, document = run_cli_json(db, capsys, "report", "fleet-availability",
-                                      "--at", stamp(BASE), flag, value)
-        assert code == want_code and document["error"] == want_error
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "fleet-availability", "--at", "not-a-time")
-    assert caught.value.code == 2  # argparse refuses garbage instants
+    assert_cli_law_tail(db, capsys,
+        ("report", "fleet-availability", "--at", stamp(BASE)),
+        not_found=((("--depot", "NOWHERE"), "depot_not_found"),),
+        bad_int=(("--limit", "0"),),
+        junk=(("report", "fleet-availability", "--at", "not-a-time"),))

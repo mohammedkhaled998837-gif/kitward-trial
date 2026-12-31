@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_returned_rentals
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
@@ -21,6 +21,8 @@ from conftest import (
     insert_payment,
     insert_returned_rental,
     raises_code,
+    report_by_code,
+    seed_maintenance_orders,
     unchanged,
 )
 from kitward import depot_profitability as dp
@@ -44,69 +46,36 @@ def seed_world(store: Store) -> None:
     )
     saw = insert_asset(store, "SAW-1", south, power, replacement_cents=730_000)
     insert_asset(store, "OLD-1", south, power, replacement_cents=100_000, status="retired")
-    # Prior window (4 Jan - 1 Feb): one NORTH hire.
-    insert_returned_rental(
+    # Rental 1 is the prior window (4 Jan - 1 Feb) NORTH hire. Current
+    # window: NORTH hire with a credit, a cross-depot hire whose odd
+    # cent lands on NORTH (first line by depot code), and a SOUTH hire.
+    seed_returned_rentals(
         store,
-        1,
-        acme,
-        [gen1],
-        checked_out_at="2026-01-10T00:00:00Z",
-        due_at="2026-01-12T00:00:00Z",
-        deposit_held_cents=50_000,
+        [
+            (1, acme, [gen1], "2026-01-10T00:00:00Z", "2026-01-12T00:00:00Z", 50_000),
+            (2, acme, [gen1], "2026-02-02T00:00:00Z", "2026-02-04T00:00:00Z", 50_000),
+            (3, acme, [gen2, saw], "2026-02-10T00:00:00Z", "2026-02-12T00:00:00Z", 50_000),
+            (4, acme, [saw], "2026-02-20T00:00:00Z", "2026-02-21T00:00:00Z", 50_000),
+        ],
     )
     insert_charge(store, 1, "rental", 50_000, "2026-01-10T00:00:00Z")
     insert_maintenance_order(
         store, gen1, "2026-01-15T00:00:00Z", "done", 5_000, ends_at="2026-01-16T00:00:00Z"
     )
-    # Current window: NORTH hire with a credit, a cross-depot hire
-    # whose odd cent lands on NORTH (first line by depot code), and a
-    # SOUTH hire.
-    insert_returned_rental(
-        store,
-        2,
-        acme,
-        [gen1],
-        checked_out_at="2026-02-02T00:00:00Z",
-        due_at="2026-02-04T00:00:00Z",
-        deposit_held_cents=50_000,
-    )
     insert_charge(store, 2, "rental", 60_000, "2026-02-02T00:00:00Z")
     insert_charge(store, 2, "damage", 5_000, "2026-02-04T00:00:00Z")
     insert_charge(store, 2, "other", -5_000, "2026-02-05T00:00:00Z")
-    insert_returned_rental(
-        store,
-        3,
-        acme,
-        [gen2, saw],
-        checked_out_at="2026-02-10T00:00:00Z",
-        due_at="2026-02-12T00:00:00Z",
-        deposit_held_cents=50_000,
-    )
     insert_charge(store, 3, "rental", 30_001, "2026-02-10T00:00:00Z")
-    insert_returned_rental(
-        store,
-        4,
-        acme,
-        [saw],
-        checked_out_at="2026-02-20T00:00:00Z",
-        due_at="2026-02-21T00:00:00Z",
-        deposit_held_cents=50_000,
-    )
     insert_charge(store, 4, "rental", 10_000, "2026-02-20T00:00:00Z")
-    insert_maintenance_order(
-        store, gen1, "2026-02-05T00:00:00Z", "done", 10_000, ends_at="2026-02-06T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen2, "2026-02-06T00:00:00Z", "scheduled", 7_000, ends_at="2026-02-07T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-02-07T00:00:00Z", "done", 20_000, ends_at="2026-02-08T00:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen1, "2026-02-05T00:00:00Z", "done", 10_000, "2026-02-06T00:00:00Z"),
+            (gen2, "2026-02-06T00:00:00Z", "scheduled", 7_000, "2026-02-07T00:00:00Z"),
+            (saw, "2026-02-07T00:00:00Z", "done", 20_000, "2026-02-08T00:00:00Z"),
+        ],
     )
     insert_payment(store, acme, 2, "writeoff", 8_000, "2026-02-15T00:00:00Z")
-
-
-def by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {entry["depot_code"]: entry for entry in report["depots"]}
 
 
 def test_exact_walk_wear_and_capital_return(store: Store) -> None:
@@ -116,7 +85,7 @@ def test_exact_walk_wear_and_capital_return(store: Store) -> None:
     assert report["prior_starts_at"] == "2026-01-04T00:00:00Z"
     assert report["band"] == "healthy"
     assert report["flags"] == ["writeoffs_present"]
-    depots = by_code(report)
+    depots = report_by_code(report, "depots", "depot_code")
     assert [entry["depot_code"] for entry in report["depots"]] == [
         "NORTH",
         "EAST",
@@ -295,7 +264,7 @@ def test_registration_clips_exposure_wear_and_booked_time(store: Store) -> None:
         deposit_held_cents=0,
     )
     report = dp.depot_profitability_report(store, *FEB)
-    entry = by_code(report)["WEST"]
+    entry = report_by_code(report, "depots", "depot_code")["WEST"]
     assert entry["exposure_asset_days"] == 14.0
     assert entry["depreciation_cents"] == 14_000  # 14 days at 1,000/day
     assert entry["booked_asset_days"] == 10.0  # 15-25 Feb merged, not 5 + 7

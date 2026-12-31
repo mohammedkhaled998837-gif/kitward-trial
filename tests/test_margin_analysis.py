@@ -7,20 +7,20 @@ from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_maintenance_order,
     insert_payment,
     raises_code,
+    seed_maintenance_orders,
 )
 from conftest import margin_rental_row as _rental
 from kitward import margin_analysis, profit_waterfall
@@ -33,9 +33,7 @@ END = datetime(2026, 4, 1, tzinfo=timezone.utc)
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    insert_depot(store, "EAST", active=0)
-    power, lift = insert_categories(store, "POWER", "LIFT")
+    north, south, power, lift, _ = seed_pair_registry(store, "LIFT", east=0)
     gen = insert_asset(store, "GEN-1", north, power)
     saw = insert_asset(store, "SAW-1", south, lift)
     alpha = insert_customer(store, "ALPHA")
@@ -68,14 +66,13 @@ def world(store: Store) -> Store:
     # Outside both windows.
     insert_charge(store, 2, "rental", 888888, "2026-04-01T00:00:00Z")
 
-    insert_maintenance_order(
-        store, gen, "2026-02-10T09:00:00Z", "done", 12000, ends_at="2026-02-11T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-03-15T09:00:00Z", "done", 3000, ends_at="2026-03-16T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen, "2026-02-20T09:00:00Z", "scheduled", 9999, ends_at="2026-02-21T09:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen, "2026-02-10T09:00:00Z", "done", 12000, "2026-02-11T09:00:00Z"),
+            (saw, "2026-03-15T09:00:00Z", "done", 3000, "2026-03-16T09:00:00Z"),
+            (gen, "2026-02-20T09:00:00Z", "scheduled", 9999, "2026-02-21T09:00:00Z"),
+        ],
     )
     insert_payment(store, alpha, 1, "writeoff", 4000, "2026-02-20T09:00:00Z")
     insert_payment(store, beta, 2, "writeoff", 1000, "2026-03-25T09:00:00Z")

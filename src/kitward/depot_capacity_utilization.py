@@ -23,6 +23,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as _DAY
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.depot_capacity_utilization_pools import BANDS as _BANDS
 from kitward.depot_capacity_utilization_pools import RENTABLE as _RENTABLE
 from kitward.depot_capacity_utilization_pools import Instant
@@ -37,6 +38,7 @@ from kitward.depot_capacity_utilization_pools import rounded as _rounded
 from kitward.depot_capacity_utilization_pools import subtract as _subtract
 from kitward.depot_capacity_utilization_pools import sweep as _sweep
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.scoped_trend_support import interval_seconds as _seconds
 from kitward.scoped_trend_support import merged_intervals as _merged
 from kitward.store import Store
@@ -259,9 +261,7 @@ def capacity_utilization_report(
             "limited": fleet_limited,
             "total": fleet_total,
             "band": fleet_limited["band"],
-            "band_counts": {
-                band: sum(row["band"] == band for row in depot_rows) for band in _BANDS
-            },
+            "band_counts": _band_counts(depot_rows, _BANDS),
             "over_capacity_depots": [r["code"] for r in depot_rows if r["band"] == "over_capacity"],
             "out_on_hire_absent_seconds": hire_absent,
             "in_transit_absent_seconds": transit_absent,
@@ -292,12 +292,11 @@ def depot_capacity_utilization(
 
 def capacity_utilization_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flat depot-by-category rows for CSV/table rendering."""
-    if not isinstance(report, Mapping) or not isinstance(report.get("depots"), list):
-        raise ValidationError("not a capacity utilization report", code="bad_report")
+    depots = _checked_report_entries(
+        report, "depots", "not a capacity utilization report", list_keys=("categories",)
+    )
     rows: list[dict[str, Any]] = []
-    for depot in report["depots"]:
-        if not isinstance(depot, Mapping) or not isinstance(depot.get("categories"), list):
-            raise ValidationError("not a capacity utilization report", code="bad_report")
+    for depot in depots:
         for cell in depot["categories"]:
             rows.append({"depot_code": depot["code"], "depot_rank": depot["rank"], **cell})
     return rows

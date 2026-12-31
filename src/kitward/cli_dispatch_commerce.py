@@ -26,6 +26,23 @@ _VENDORS: dict[str, Command] = {
 }
 
 
+_CROSS_HIRES: dict[str, Command] = {
+    "create": (
+        cross_hire.create_cross_hire,
+        "* vendor_code=vendor reservation_id=reservation description "
+        "starts_at supplier_return_due_at=supplier_return_due "
+        "supplier_cost_cents=supplier_cost customer_charge_cents=customer_charge "
+        "supplier_ref note",
+    ),
+    "list": (cross_hire.list_cross_hires, "status overdue as_of"),
+    "show": (cross_hire.get_cross_hire, "@id as_of"),
+    "receive": (cross_hire.receive_cross_hire, "* @id at"),
+    "return": (cross_hire.return_cross_hire, "* @id at"),
+    "cancel": (cross_hire.cancel_cross_hire, "* @id reason"),
+    "*": (cross_hire.list_cross_hires, "status overdue as_of"),
+}
+
+
 def dispatch_invoice(store: Store, _actor: str, args: argparse.Namespace) -> Result:
     action: str = getattr(args, "action", "")
     invoice = invoices.build_invoice(
@@ -48,22 +65,7 @@ def dispatch_procurement(
     if args.command == "vendor":
         return dispatch_commands(store, actor, args, _VENDORS)
     if args.command == "cross-hire":
-        cross_hires: dict[str, Command] = {
-            "create": (
-                cross_hire.create_cross_hire,
-                "* vendor_code=vendor reservation_id=reservation description "
-                "starts_at supplier_return_due_at=supplier_return_due "
-                "supplier_cost_cents=supplier_cost customer_charge_cents=customer_charge "
-                "supplier_ref note",
-            ),
-            "list": (cross_hire.list_cross_hires, "status overdue as_of"),
-            "show": (cross_hire.get_cross_hire, "@id as_of"),
-            "receive": (cross_hire.receive_cross_hire, "* @id at"),
-            "return": (cross_hire.return_cross_hire, "* @id at"),
-            "cancel": (cross_hire.cancel_cross_hire, "* @id reason"),
-            "*": (cross_hire.list_cross_hires, "status overdue as_of"),
-        }
-        return dispatch_commands(store, actor, args, cross_hires)
+        return dispatch_commands(store, actor, args, _CROSS_HIRES)
     orders: dict[str, Command] = {
         "create": (
             procurement.create_purchase_order,

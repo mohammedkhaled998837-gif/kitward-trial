@@ -25,6 +25,7 @@ from conftest import (
     confirm_reservation_cli,
     create_reservation_cli,
     hire_cli,
+    hire_february_cli,
     pay_rental_cli,
     refund_deposit_cli,
     report_cli,
@@ -46,29 +47,15 @@ def test_margin_quality_and_rental_profitability_agree(db: str, capsys: Capsys) 
 
     # CUST-1: 225.00 charged, 125.00 paid, 300.00 deposit held.
     # CUST-2: 40.00 charged and settled, deposit back in full.
-    _, rental_one = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
+    _, rental_one = hire_february_cli(db, capsys, "GEN-1", "500.00")
     return_rental_cli(
         db, capsys, str(rental_one), at="2026-02-04T09:00:00Z", damage="20.00", cleaning="5.00"
     )
     pay_rental_cli(db, capsys, "CUST-1", str(rental_one), "125.00", "card")
     refund_deposit_cli(db, capsys, str(rental_one), "200.00")
 
-    _, rental_two = hire_cli(
-        db,
-        capsys,
-        "CUST-2",
-        "2026-02-02T09:00:00Z",
-        "2026-02-03T09:00:00Z",
-        "DRILL-1",
-        deposit="200.00",
+    _, rental_two = hire_february_cli(
+        db, capsys, "DRILL-1", "200.00", customer_code="CUST-2", ends_at="2026-02-03T09:00:00Z"
     )
     return_rental_cli(db, capsys, str(rental_two), at="2026-02-03T09:00:00Z")
     settle_rental_cli(db, capsys, "CUST-2", str(rental_two), "40.00", "card", "200.00")

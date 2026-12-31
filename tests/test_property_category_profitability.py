@@ -1,15 +1,16 @@
 """Property category profitability: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import timedelta
+from datetime import timedelta
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (OffsetlessTz, audit_count, insert_asset, insert_category, insert_charge, insert_customer, insert_depot,
+from conftest import (audit_count, insert_asset, insert_category, insert_charge, insert_customer, insert_depot,
     insert_maintenance_order, insert_payment, insert_reservation, insert_returned_rental, raises_code, run_cli_json, seed_cli,
     fraction_2dp_or_none as present, stamp,
     md_h as D, percent_2dp as pct,
     merged_seconds as merged,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, assert_bad_instants_refused, sweep_cases
 from kitward import category_profitability as cp; from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 KINDS = ("rental", "late", "damage", "cleaning", "delivery", "other")
 def rhu(fr): return (2 * fr.numerator + fr.denominator) // (2 * fr.denominator)  # non-negative here
@@ -117,11 +118,9 @@ def model(start, end, life=10, limit=None):
     shown = ranked if limit is None else ranked[:limit]
     return {"starts_at": stamp(start), "ends_at": stamp(end), "window_days": present(Fraction(window, 86400)), "life_years": life, "categories": shown, "category_count": len(shown), "truncated": len(shown) < len(ranked), "totals": totals}
 def test_seeded_sweep_exact_model(world: Store) -> None:
-    rng, seen = random.Random(20260201), {"bands": set()}
+    seen = {"bands": set()}
     cases = [(D(2, 1, 0), D(3, 1, 0), 10, None), (D(1, 1, 0), D(4, 1, 0), 5, 2), (D(12, 1, 0, y=2025), D(6, 1, 0), 1, None), (D(4, 1, 0), D(5, 1, 0), 50, 1), (D(2, 10, 0), D(2, 11, 0), 10, 1000), (D(3, 1, 0), D(4, 1, 0), 10, None)]
-    for _ in range(160):
-        start = D(12, 1, 0, y=2025) + timedelta(days=rng.randrange(0, 150), hours=rng.choice((0, 9)))
-        cases.append((start, start + timedelta(days=rng.randrange(1, 90)), rng.choice((1, 5, 10, 50)), rng.choice((None, 1, 2, 5, 1000))))
+    cases, _ = sweep_cases(cases, lambda rng: ((start := D(12, 1, 0, y=2025) + timedelta(days=rng.randrange(0, 150), hours=rng.choice((0, 9)))), start + timedelta(days=rng.randrange(1, 90)), rng.choice((1, 5, 10, 50)), rng.choice((None, 1, 2, 5, 1000))), seed=20260201)
     before = audit_count(world)
     for start, end, life, limit in cases:
         report, full = cp.category_profitability_report(world, start, end, life_years=life, limit=limit), model(start, end, life)
@@ -144,8 +143,7 @@ def test_boundaries_validation_rows_single(world: Store, tmp_path: Any) -> None:
         "fleet_margin_percent": report["totals"]["margin_percent"], **next(r for r in report["categories"] if r["category_code"] == "POWER")}
     assert cp.category_profitability(world, "unattributed", start, end)["writeoff_cents"] == 2000
     rows = cp.category_profitability_rows(report); assert rows == report["categories"] and rows[0] is not report["categories"][0]
-    for foreign in ({}, {"categories": "x"}, {"categories": [{"category_code": "POWER"}]}, {"categories": [[]]}, []):
-        with raises_code(ValidationError, "bad_report"): cp.category_profitability_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(cp.category_profitability_rows, {}, {"categories": "x"}, {"categories": [{"category_code": "POWER"}]}, {"categories": [[]]}, [])
     empty_store = Store.open(tmp_path / "empty.db"); empty = cp.category_profitability_report(empty_store, start, end)
     assert empty["categories"] == [] and empty["totals"]["category_count"] == 0 and empty["totals"]["margin_percent"] is None and cp.category_profitability_rows(empty) == []
     with raises_code(NotFoundError, "category_not_found"): cp.category_profitability(empty_store, "POWER", start, end)
@@ -164,9 +162,7 @@ def test_boundaries_validation_rows_single(world: Store, tmp_path: Any) -> None:
             {"limit": 0}, {"limit": 1001}, {"limit": False}, {"limit": 1.5}, {"limit": "2"}, {"limit": 10**5000}):
         with raises_code(ValidationError, "bad_int"): cp.category_profitability_report(world, start, end, **kwargs)  # type: ignore[arg-type]
     for life in (1, 50): assert cp.category_profitability_report(world, start, end, life_years=life) == model(start, end, life)
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, 7, b"2026-02-01T09:00:00Z", start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz())):
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True): cp.category_profitability_report(world, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: cp.category_profitability_report(world, s, e), bad_instants(D(2, 1), 7, b"2026-02-01T09:00:00Z"), (start, end))
     for code, error, err_code in (("NOPE", NotFoundError, "category_not_found"), ("power", NotFoundError, "category_not_found"), ("not a code", ValidationError, "bad_code"), ("", ValidationError, "blank")):
         with raises_code(error, err_code): cp.category_profitability(world, code, start, end)
     with raises_code(NotFoundError, "category_not_found"): cp.category_profitability(world, "unattributed", D(6, 1, 0), D(7, 1, 0))
@@ -181,9 +177,7 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, payload = run_cli_json(db, capsys, *args); assert (code, payload) == (0, expected) and payload["totals"]["writeoff_cents"] == 2000 and payload["category_count"] == 2
     code, payload = run_cli_json(db, capsys, "report", "category-profitability-rows", "--from", "2026-02-01T02:00:00+02:00", "--to", stamp(D(3, 1, 0)), "--limit", "1", "--life-years", "5")
     assert code == 0 and len(payload) == 1 and payload[0]["rank"] == 1
-    for extra in (("--limit", "0"), ("--life-years", "0"), ("--life-years", "51")):
-        code, payload = run_cli_json(db, capsys, *args, *extra); assert code == 2 and payload["error"] == "bad_int"
-    code, payload = run_cli_json(db, capsys, "report", "category-profitability", "--from", stamp(D(3, 1, 0)), "--to", stamp(D(2, 1, 0)))
-    assert code == 2 and payload["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "category-profitability", "--from", "junk", "--to", stamp(D(3, 1, 0)))
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, args,
+        bad_int=(("--limit", "0"), ("--life-years", "0"), ("--life-years", "51")),
+        window_refusals=(("report", "category-profitability"),
+                         stamp(D(2, 1, 0)), stamp(D(3, 1, 0))))

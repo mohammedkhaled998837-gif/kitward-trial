@@ -13,7 +13,7 @@ from conftest import (
     GENERATOR_CLI_ASSET,
     WIDE_REPORT_WINDOW,
     Capsys,
-    hire_cli,
+    hire_february_cli,
     report_cli,
     return_rental_cli,
     run_cli_json,
@@ -32,15 +32,7 @@ def late_damaged_hire(db: str, capsys: Capsys) -> None:
     50000 held and never refunded, nothing paid.
     """
     seed_cli(db, capsys, assets=FLEET)
-    _, rental = hire_cli(
-        db,
-        capsys,
-        "CUST-1",
-        "2026-02-02T09:00:00Z",
-        "2026-02-04T09:00:00Z",
-        "GEN-1",
-        deposit="500.00",
-    )
+    _, rental = hire_february_cli(db, capsys, "GEN-1", "500.00")
     returned = return_rental_cli(db, capsys, str(rental), at="2026-02-06T09:00:00Z", damage="50.00")
     assert returned["late_days"] == 2
 

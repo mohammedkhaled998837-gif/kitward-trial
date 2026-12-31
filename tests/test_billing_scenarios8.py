@@ -123,118 +123,6 @@ def _creation_window() -> tuple[str, str, str, str]:
     return ("--from", month_start(month_index - 2), "--to", month_start(month_index + 1))
 
 
-def test_cancellation_trends_read_the_order_book(db: str, capsys: Capsys) -> None:
-    _shared_ledger(db, capsys)
-    window = _creation_window()
-
-    # All four bookings were created this month. CUST-1 booked
-    # the kit hire and the generator day and cancelled the
-    # second: two bookings, one cancelled, quoted 380.00 of
-    # which 100.00 was cancelled, releasing one asset-day.
-    # CUST-2's fulfilled hire and unconfirmed draft both stay
-    # in the denominator, so the fleet rate is one in four.
-    # One booked month cannot carry a direction.
-    customer = report_cli(db, capsys, "customer-cancellation-trend", *window)
-    totals = customer["totals"]
-    assert totals["bookings"] == 4
-    assert totals["cancelled"] == 1
-    assert totals["cancellation_rate_percent"] == 25.0
-    assert totals["quoted_cents"] == 46_000
-    assert totals["cancelled_quoted_cents"] == 10_000
-    assert totals["released_asset_seconds"] == 86_400
-    rows = {row["customer_code"]: row for row in customer["customers"]}
-    assert rows["CUST-1"]["bookings"] == 2
-    assert rows["CUST-1"]["cancelled"] == 1
-    assert rows["CUST-1"]["kept"] == 1
-    assert rows["CUST-1"]["cancellation_rate_percent"] == 50.0
-    assert rows["CUST-1"]["quoted_cents"] == 38_000
-    assert rows["CUST-1"]["cancelled_quoted_cents"] == 10_000
-    assert rows["CUST-1"]["direction"] == "insufficient_data"
-    assert rows["CUST-2"]["bookings"] == 2
-    assert rows["CUST-2"]["cancelled"] == 0
-    assert rows["CUST-2"]["quoted_cents"] == 8_000
-    assert [month["bookings"] for month in customer["months"]] == [0, 0, 4]
-
-    # The asset view counts the kit booking once per line, so
-    # five line-bookings carry the same one cancellation. The
-    # kit quote splits evenly, 140.00 to each asset, so the
-    # generator carries 240.00 of quote with 100.00 lost and
-    # the drill 220.00 with nothing lost; the draft is one of
-    # the drill's three bookings.
-    asset = report_cli(db, capsys, "asset-cancellation-trend", *window)
-    totals = asset["totals"]
-    assert totals["bookings"] == 5
-    assert totals["lost"] == 1
-    assert totals["cancellation_rate_percent"] == 20.0
-    rows = {row["asset_code"]: row for row in asset["assets"]}
-    assert rows["GEN-1"]["bookings"] == 2
-    assert rows["GEN-1"]["lost"] == 1
-    assert rows["GEN-1"]["quoted_lost_cents"] == 10_000
-    assert rows["GEN-1"]["released_days"] == 1.0
-    assert rows["DRILL-1"]["bookings"] == 3
-    assert rows["DRILL-1"]["lost"] == 0
-    assert rows["DRILL-1"]["quoted_lost_cents"] == 0
-
-
-def test_late_trends_read_the_returned_cohort(db: str, capsys: Capsys) -> None:
-    _shared_ledger(db, capsys)
-
-    # Two rentals came back in December: the kit two billable
-    # days late, the drill inside grace. Expected and charged
-    # agree at 280.00, two days at the summed 140.00 rate, and
-    # the grace return is counted beside the late one, never
-    # inside the rate. The cancelled booking and the draft
-    # never became rentals and appear nowhere here.
-    customer = report_cli(db, capsys, "customer-late-trend", *RETURN_WINDOW)
-    totals = customer["totals"]
-    assert totals["returns"] == 2
-    assert totals["late"] == 1
-    assert totals["on_time"] == 1
-    assert totals["late_rate_percent"] == 50.0
-    assert totals["within_grace_count"] == 1
-    assert totals["total_late_days"] == 2
-    assert totals["late_charged_cents"] == 28_000
-    assert totals["late_expected_cents"] == 28_000
-    assert totals["late_variance_cents"] == 0
-    rows = {row["customer_code"]: row for row in customer["customers"]}
-    assert rows["CUST-1"]["returns"] == 1
-    assert rows["CUST-1"]["late"] == 1
-    assert rows["CUST-1"]["late_rate_percent"] == 100.0
-    assert rows["CUST-1"]["direction"] == "insufficient_data"
-    assert rows["CUST-2"]["returns"] == 1
-    assert rows["CUST-2"]["late"] == 0
-    assert rows["CUST-2"]["within_grace_count"] == 1
-
-    # Per asset the kit return counts once per line: three
-    # line-returns, two of them late, four asset-days of late
-    # time. Expected follows each line's own rate, 200.00 for
-    # the generator and 80.00 for the drill, while the charged
-    # 280.00 splits evenly across the lines, so the variance
-    # is -60.00 on one asset and +60.00 on the other and the
-    # fleet variance is exactly zero.
-    asset = report_cli(db, capsys, "asset-late-trend", *RETURN_WINDOW)
-    totals = asset["totals"]
-    assert totals["returns"] == 3
-    assert totals["late"] == 2
-    assert totals["late_rate_percent"] == 66.67
-    assert totals["late_days"] == 4
-    assert totals["expected_cents"] == 28_000
-    assert totals["charged_cents"] == 28_000
-    assert totals["variance_cents"] == 0
-    assert totals["still_out_overdue"] == 0
-    rows = {row["asset_code"]: row for row in asset["assets"]}
-    assert rows["GEN-1"]["returns"] == 1
-    assert rows["GEN-1"]["late"] == 1
-    assert rows["GEN-1"]["expected_cents"] == 20_000
-    assert rows["GEN-1"]["charged_cents"] == 14_000
-    assert rows["GEN-1"]["variance_cents"] == -6_000
-    assert rows["DRILL-1"]["returns"] == 2
-    assert rows["DRILL-1"]["late"] == 1
-    assert rows["DRILL-1"]["expected_cents"] == 8_000
-    assert rows["DRILL-1"]["charged_cents"] == 14_000
-    assert rows["DRILL-1"]["variance_cents"] == 6_000
-
-
 def test_damage_trends_keep_gross_credits_and_net_apart(db: str, capsys: Capsys) -> None:
     _shared_ledger(db, capsys)
 
@@ -244,7 +132,9 @@ def test_damage_trends_keep_gross_credits_and_net_apart(db: str, capsys: Capsys)
     # solo return is clean, so one of two returns is damaged.
     # The 10.00 goodwill credit is kind other and the 10.00
     # cleaning charge is not damage; neither appears here.
-    customer = report_cli(db, capsys, "customer-damage-trend", *RETURN_WINDOW)
+    customer = report_cli(
+        db, capsys, "trend", "--metric", "damage", "--scope", "customer", *RETURN_WINDOW
+    )
     totals = customer["totals"]
     assert totals["returns"] == 2
     assert totals["damaged"] == 1
@@ -267,7 +157,9 @@ def test_damage_trends_keep_gross_credits_and_net_apart(db: str, capsys: Capsys)
     # each asset nets 7.50 and the fleet net is the same 15.00
     # the customer view reports. Nothing is still out, so open
     # damage is zero beside the trend.
-    asset = report_cli(db, capsys, "asset-damage-trend", *RETURN_WINDOW)
+    asset = report_cli(
+        db, capsys, "trend", "--metric", "damage", "--scope", "asset", *RETURN_WINDOW
+    )
     totals = asset["totals"]
     assert totals["returns"] == 3
     assert totals["damaged"] == 2

@@ -6,11 +6,9 @@ are only counted, cancelled count nowhere, and retired/lost or unborn
 assets are excluded exactly. A rich seeded fleet is checked whole-report
 against a first-principles model across random windows and filters."""
 
-# ruff: noqa: S311 -- seeded generators produce test cases, not secrets
 # fmt: off
 from __future__ import annotations
 
-import random
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from pathlib import Path
@@ -19,6 +17,7 @@ from typing import Any
 import pytest
 
 import conftest
+from cli_law_helpers import assert_cli_law_tail, insert_asset_row, sweep_cases
 from conftest import (
     UTC,
     audit_count,
@@ -52,12 +51,9 @@ class World:
               status: str = "available", created: str = "2025-01-01T00:00:00Z") -> dict[str, Any]:
         entry = {"code": code, "depot": depot, "category": category, "status": status,
                  "created": moment(created)}
-        entry["id"] = int(self.run(
-            "INSERT INTO assets(code, name, category_id, depot_id, daily_rate_cents, "
-            "deposit_cents, replacement_cents, status, created_at) "
-            "VALUES (?, ?, ?, ?, 10000, 50000, 900000, ?, ?)",
-            (code, f"Asset {code}", self.categories[category], self.depots[depot], status,
-             created)).lastrowid or 0)
+        entry["id"] = insert_asset_row(
+            self.store, code, f"Asset {code}", self.categories[category],
+            self.depots[depot], 900000, status, created)
         self.assets.append(entry); return entry  # noqa: E702
     def by_code(self, c: str) -> dict[str, Any]: return next(a for a in self.assets if a["code"]==c)
     def order(self, code: str, starts: str, ends: str, kind: str = "repair",
@@ -227,7 +223,7 @@ def build_world(store: Store) -> World:
     order("A-2", day(3, 5), day(3, 6), "service", "scheduled"); return world  # noqa: E702
 
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world = build_world(store); rng = random.Random(20261227); before = audit_count(store)  # noqa: E702
+    world = build_world(store); before = audit_count(store)  # noqa: E702
     filters: list[dict[str, str]] = [{}, {"depot_code": "NORTH"}, {"depot_code": "SOUTH"},
         {"depot_code": "EAST"}, {"category_code": "POWER"}, {"category_code": "TOOL"},
         {"category_code": "LIFT"}, {"asset_code": "GEN-1"}, {"asset_code": "gen-1"},
@@ -237,11 +233,20 @@ def test_seeded_sweep_exact_model(store: Store) -> None:
              (BASE - timedelta(days=10), BASE + timedelta(days=10), {}),
              (BASE + timedelta(days=60), BASE + timedelta(days=80), {}),
              (BASE, BASE + timedelta(days=31), {"depot_code": "EAST"})]
-    for _ in range(160):
-        start = BASE + timedelta(seconds=rng.randrange(-20 * 86400, 80 * 86400))
-        end = start + timedelta(seconds=rng.choice(
-            [1, 59, 3600, 86400, 7 * 86400, 31 * 86400, rng.randrange(1, 90 * 86400)]))
-        cases.append((start, end, rng.choice(filters)))
+    cases, rng = sweep_cases(
+        cases,
+        lambda rng: (
+            (start := BASE + timedelta(seconds=rng.randrange(-20 * 86400, 80 * 86400))),
+            start
+            + timedelta(
+                seconds=rng.choice(
+                    [1, 59, 3600, 86400, 7 * 86400, 31 * 86400, rng.randrange(1, 90 * 86400)]
+                )
+            ),
+            rng.choice(filters),
+        ),
+        seed=20261227,
+    )
     counters = {name: 0 for name in ("overlap", "partial", "excluded", "unborn", "planned",
                                      "zero", "full", "kinds", "clipped")}
     for index, (start, end, scope) in enumerate(cases):
@@ -482,16 +487,13 @@ def test_cli_law(store: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str
         code, doc = run_cli_json(db, capsys, "report", "downtime", "--from", stamp(start),
                                  "--to", stamp(end), *args)
         assert code == 0 and doc == model(world, start, end, **scope)
-    for args, error in [(("--asset", "NOPE-1"), "asset_not_found"),
-                        (("--depot", "EAST-9"), "depot_not_found"),
-                        (("--category", "LIFT-9"), "category_not_found")]:
-        code, doc = run_cli_json(db, capsys, "report", "downtime", "--from", stamp(start),
-                                 "--to", stamp(end), *args)
-        assert code == 1 and doc["error"] == error, doc
-    code, doc = run_cli_json(db, capsys, "report", "downtime",
-                             "--from", stamp(end), "--to", stamp(start))
-    assert code == 2 and doc["error"] == "bad_window", doc
-    for starts in ("2026-01-01T00:00:00", "garbage"):
-        with pytest.raises(SystemExit) as caught:
-            run_cli_json(db, capsys, "report", "downtime", "--from", starts, "--to", stamp(end))
-        assert caught.value.code == 2
+    window = ("report", "downtime", "--from", stamp(start), "--to", stamp(end))
+    assert_cli_law_tail(db, capsys, window,
+        not_found=((("--asset", "NOPE-1"), "asset_not_found"),
+                   (("--depot", "EAST-9"), "depot_not_found"),
+                   (("--category", "LIFT-9"), "category_not_found")),
+        bad_window=("report", "downtime", "--from", stamp(end),
+                    "--to", stamp(start)),
+        junk=(("report", "downtime", "--from", "2026-01-01T00:00:00",
+               "--to", stamp(end)),
+              ("report", "downtime", "--from", "garbage", "--to", stamp(end))))

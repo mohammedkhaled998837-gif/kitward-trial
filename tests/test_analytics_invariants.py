@@ -30,17 +30,14 @@ from __future__ import annotations
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_reservations, seed_returned_rentals
 from conftest import (
     audit_count,
     insert_asset,
-    insert_categories,
     insert_charge,
     insert_customer,
-    insert_depots,
-    insert_maintenance_order,
     insert_payment,
-    insert_reservation,
-    insert_returned_rental,
+    seed_maintenance_orders,
 )
 from kitward import (
     asset_turnover,
@@ -70,8 +67,7 @@ DAY = 86_400
 
 
 def seed_world(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     acme = insert_customer(store, "ACME")
     beta = insert_customer(store, "BETA")
     insert_customer(store, "GAMMA")
@@ -81,30 +77,22 @@ def seed_world(store: Store) -> None:
     insert_asset(store, "GEN-2", south, power, replacement_cents=800_000)
 
     # Rental 1: ACME's January hire, partly paid, deposit returned.
-    insert_returned_rental(
+    # Rental 2: ACME, GEN-1 + DRILL-1 across depots and categories.
+    # Rental 3: BETA, SAW-1, paid in full, deposit returned.
+    # Rental 4: ACME again, DRILL-1, partly paid, deposit still held.
+    seed_returned_rentals(
         store,
-        1,
-        acme,
-        [gen1],
-        checked_out_at="2026-01-05T09:00:00Z",
-        due_at="2026-01-07T09:00:00Z",
-        deposit_held_cents=20_000,
+        [
+            (1, acme, [gen1], "2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", 20_000),
+            (2, acme, [gen1, drill], "2026-02-03T09:00:00Z", "2026-02-06T09:00:00Z", 30_000),
+            (3, beta, [saw], "2026-02-10T09:00:00Z", "2026-02-12T09:00:00Z", 10_000),
+            (4, acme, [drill], "2026-02-20T09:00:00Z", "2026-02-22T09:00:00Z", 10_000),
+        ],
     )
     insert_charge(store, 1, "rental", 20_000, "2026-01-05T09:00:00Z")
     insert_payment(store, acme, 1, "deposit", 20_000, "2026-01-05T09:00:00Z")
     insert_payment(store, acme, 1, "payment", 15_000, "2026-01-06T09:00:00Z")
     insert_payment(store, acme, 1, "refund", 20_000, "2026-01-07T09:00:00Z", "deposit refund")
-
-    # Rental 2: ACME, GEN-1 + DRILL-1 across depots and categories.
-    insert_returned_rental(
-        store,
-        2,
-        acme,
-        [gen1, drill],
-        checked_out_at="2026-02-03T09:00:00Z",
-        due_at="2026-02-06T09:00:00Z",
-        deposit_held_cents=30_000,
-    )
     insert_charge(store, 2, "rental", 30_001, "2026-02-03T09:00:00Z")
     insert_charge(store, 2, "delivery", 2_000, "2026-02-03T10:00:00Z")
     insert_charge(store, 2, "damage", 5_000, "2026-02-05T09:00:00Z")
@@ -115,65 +103,45 @@ def seed_world(store: Store) -> None:
     insert_payment(store, acme, 2, "refund", 1_000, "2026-02-08T09:00:00Z", "goodwill")
     insert_payment(store, acme, 2, "writeoff", 2_000, "2026-02-09T09:00:00Z")
     insert_payment(store, acme, 2, "refund", 10_000, "2026-02-10T09:00:00Z", "deposit refund part")
-
-    # Rental 3: BETA, SAW-1, paid in full, deposit returned.
-    insert_returned_rental(
-        store,
-        3,
-        beta,
-        [saw],
-        checked_out_at="2026-02-10T09:00:00Z",
-        due_at="2026-02-12T09:00:00Z",
-        deposit_held_cents=10_000,
-    )
     insert_charge(store, 3, "rental", 15_000, "2026-02-10T09:00:00Z")
     insert_charge(store, 3, "late", 3_000, "2026-02-12T10:00:00Z")
     insert_payment(store, beta, 3, "deposit", 10_000, "2026-02-10T09:00:00Z")
     insert_payment(store, beta, 3, "payment", 18_000, "2026-02-13T09:00:00Z")
     insert_payment(store, beta, 3, "refund", 10_000, "2026-02-14T09:00:00Z", "deposit refund")
-
-    # Rental 4: ACME again, DRILL-1, partly paid, deposit still held.
-    insert_returned_rental(
-        store,
-        4,
-        acme,
-        [drill],
-        checked_out_at="2026-02-20T09:00:00Z",
-        due_at="2026-02-22T09:00:00Z",
-        deposit_held_cents=10_000,
-    )
     insert_charge(store, 4, "rental", 12_000, "2026-02-20T09:00:00Z")
     insert_payment(store, acme, 4, "deposit", 10_000, "2026-02-20T09:00:00Z")
     insert_payment(store, acme, 4, "payment", 5_000, "2026-02-23T09:00:00Z")
 
     # Funnel filler: one draft, one cancelled, both created 1 January.
-    insert_reservation(
+    seed_reservations(
         store,
-        beta,
-        [(saw, 10_000)],
-        starts_at="2026-03-05T09:00:00Z",
-        ends_at="2026-03-07T09:00:00Z",
-        status="draft",
-        quoted_cents=20_000,
-    )
-    insert_reservation(
-        store,
-        acme,
-        [(gen1, 10_000)],
-        starts_at="2026-03-10T09:00:00Z",
-        ends_at="2026-03-11T09:00:00Z",
-        status="cancelled",
-        quoted_cents=10_000,
+        [
+            (
+                beta,
+                [(saw, 10_000)],
+                "2026-03-05T09:00:00Z",
+                "2026-03-07T09:00:00Z",
+                20_000,
+                "draft",
+            ),
+            (
+                acme,
+                [(gen1, 10_000)],
+                "2026-03-10T09:00:00Z",
+                "2026-03-11T09:00:00Z",
+                10_000,
+                "cancelled",
+            ),
+        ],
     )
 
-    insert_maintenance_order(
-        store, gen1, "2026-02-15T09:00:00Z", "done", 4_000, ends_at="2026-02-16T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, drill, "2026-02-16T09:00:00Z", "done", 1_000, ends_at="2026-02-17T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-02-25T09:00:00Z", "scheduled", 9_999, ends_at="2026-02-26T09:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen1, "2026-02-15T09:00:00Z", "done", 4_000, "2026-02-16T09:00:00Z"),
+            (drill, "2026-02-16T09:00:00Z", "done", 1_000, "2026-02-17T09:00:00Z"),
+            (saw, "2026-02-25T09:00:00Z", "scheduled", 9_999, "2026-02-26T09:00:00Z"),
+        ],
     )
 
 

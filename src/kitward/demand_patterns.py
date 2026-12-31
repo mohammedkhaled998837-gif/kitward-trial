@@ -60,8 +60,9 @@ from kitward.demand_patterns_support import peak as _peak
 from kitward.demand_patterns_support import percent as _percent
 from kitward.demand_patterns_support import register_rows as _register_rows
 from kitward.demand_patterns_support import rounded as _rounded
-from kitward.errors import ValidationError
-from kitward.timeparse import format_instant, require_window
+from kitward.reports_support import checked_report_entries as _checked_report_entries
+from kitward.reports_support import checked_window_pair
+from kitward.timeparse import format_instant
 from kitward.trend_support import TrendCall, require_window_cap, trend_report
 from kitward.trend_support import category_depot_filters as _filters
 from kitward.trend_support import median_values as _median
@@ -86,9 +87,7 @@ def demand_pattern_report(call: TrendCall) -> dict[str, Any]:
     never read as empty.
     """
     store, starts_at, ends_at = call.store, call.starts_at, call.ends_at
-    starts = _instant(starts_at, field="starts_at")
-    ends = _instant(ends_at, field="ends_at")
-    require_window(starts, ends)
+    starts, ends = checked_window_pair(starts_at, ends_at, _instant)
     require_window_cap(starts, ends)
     category, depot = _filters(store, call.category_code, call.depot_code)
     scoped = _scoped(_cohort(store, starts, ends), category, depot)
@@ -190,11 +189,9 @@ def demand_pattern_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     )
     rows: list[dict[str, Any]] = []
     for dimension, field, key in views:
-        entries = report.get(field) if isinstance(report, Mapping) else None
-        if not isinstance(entries, list) or any(
-            not isinstance(entry, Mapping) or key not in entry for entry in entries
-        ):
-            raise ValidationError("report is not a demand pattern report", code="bad_report")
+        entries = _checked_report_entries(
+            report, field, "report is not a demand pattern report", (key,)
+        )
         for entry in entries:
             rows.append(
                 {

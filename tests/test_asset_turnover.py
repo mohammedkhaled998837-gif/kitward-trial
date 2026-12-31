@@ -6,21 +6,20 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import OffsetlessTz as _Offsetless
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
-    insert_maintenance_order,
     insert_reservation,
     insert_returned_rental,
     raises_code,
+    seed_maintenance_orders,
     unchanged,
 )
 from kitward.asset_turnover import asset_turnover, asset_turnover_report, turnover_rows
@@ -32,9 +31,7 @@ END = "2026-01-11T00:00:00Z"  # ten days; assets register at START
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", empty=True)
     first = insert_customer(store, "CUST-1")
     second = insert_customer(store, "CUST-2")
     gen1 = insert_asset(store, "GEN-1", north, power, replacement_cents=1_000_000)
@@ -42,41 +39,14 @@ def _seed(store: Store) -> None:
     old = insert_asset(store, "OLD-1", north, power, replacement_cents=900_000, status="retired")
     saw = insert_asset(store, "SAW-1", south, tool, replacement_cents=300_000)
     insert_asset(store, "ZERO-1", south, tool, replacement_cents=0)
-    insert_returned_rental(
+    seed_returned_rentals(
         store,
-        1,
-        first,
-        [gen1],
-        checked_out_at=START,
-        due_at="2026-01-06T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        2,
-        first,
-        [gen1, gen2],
-        checked_out_at="2026-01-03T00:00:00Z",
-        due_at="2026-01-08T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        3,
-        second,
-        [saw],
-        checked_out_at="2026-01-02T00:00:00Z",
-        due_at="2026-01-04T00:00:00Z",
-        deposit_held_cents=0,
-    )
-    insert_returned_rental(
-        store,
-        4,
-        second,
-        [old],
-        checked_out_at=START,
-        due_at="2026-01-03T00:00:00Z",
-        deposit_held_cents=0,
+        [
+            (1, first, [gen1], START, "2026-01-06T00:00:00Z", 0),
+            (2, first, [gen1, gen2], "2026-01-03T00:00:00Z", "2026-01-08T00:00:00Z", 0),
+            (3, second, [saw], "2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z", 0),
+            (4, second, [old], START, "2026-01-03T00:00:00Z", 0),
+        ],
     )
     # A draft hire is not booked time.
     insert_reservation(
@@ -94,11 +64,12 @@ def _seed(store: Store) -> None:
     insert_charge(store, 3, "rental", 20_000, "2026-01-03T00:00:00Z")
     insert_charge(store, 4, "rental", 9_000, "2026-01-02T00:00:00Z")
     insert_charge(store, 3, "rental", 777, END)  # at the end: excluded
-    insert_maintenance_order(
-        store, saw, "2026-01-05T00:00:00Z", "done", 5_000, ends_at="2026-01-06T00:00:00Z"
-    )
-    insert_maintenance_order(
-        store, saw, "2026-01-07T00:00:00Z", "scheduled", 99_000, ends_at="2026-01-08T00:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (saw, "2026-01-05T00:00:00Z", "done", 5_000, "2026-01-06T00:00:00Z"),
+            (saw, "2026-01-07T00:00:00Z", "scheduled", 99_000, "2026-01-08T00:00:00Z"),
+        ],
     )
 
 

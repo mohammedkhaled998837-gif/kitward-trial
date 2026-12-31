@@ -36,7 +36,7 @@ from kitward import markers
 from kitward.customer_surveys_records import LOW_SCORE, MAX_SCORE, MIN_SCORE, RECORDED_ACTION
 from kitward.customer_surveys_records import surveys as _surveys
 from kitward.errors import ConflictError, NotFoundError, StateError, ValidationError
-from kitward.store import Store
+from kitward.store import Store, coded_id
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import optional_text, require_actor, require_code, require_int
 
@@ -130,11 +130,7 @@ def list_surveys(
     """
     if customer_code is not None:
         customer_code = require_code(customer_code, field="customer_code")
-        row = store.fetch_one("SELECT id FROM customers WHERE code = ?", (customer_code,))
-        if row is None:
-            raise NotFoundError(
-                f"no customer with code {customer_code!r}", code="customer_not_found"
-            )
+        coded_id(store, "customers", customer_code)
     if max_score is not None:
         max_score = _checked_score(max_score, field="max_score")
     surveys, unreadable = _surveys(store)

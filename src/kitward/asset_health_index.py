@@ -49,6 +49,8 @@ from kitward.asset_health_index_components import band as _band
 from kitward.asset_health_index_components import damage_component as _damage_component
 from kitward.asset_health_index_components import inspection_component as _inspection_component
 from kitward.asset_health_index_components import service_component as _service_component
+from kitward.asset_report_support import asset_head
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.asset_report_support import checked_int as _checked_int
 from kitward.asset_report_support import checked_report_assets as _checked_assets
 from kitward.asset_report_support import registered_filter as _filter_code
@@ -68,14 +70,12 @@ _FRACTIONAL = re.compile(r"\.\d")
 
 
 def _checked_instant(value: Instant | None, *, field: str) -> datetime:
-    result = markers.checked_moment(
+    return markers.checked_moment(
         value,
         field=field,
         fractional_message=f"{field} must be a whole second",
         fractional_regex=True,
     )
-    assert result is not None  # None defaults to now in stored_moment
-    return result
 
 
 def health_report(
@@ -128,11 +128,7 @@ def health_report(
         ]
         score = sum((part[2][0] for part in parts), Fraction(0))
         entry: dict[str, Any] = {
-            "asset_code": asset["code"],
-            "name": asset["name"],
-            "depot_code": asset["depot_code"],
-            "category_code": asset["category_code"],
-            "status": asset["status"],
+            **asset_head(asset),
             "actionable": asset["status"] in _ACTIONABLE,
             "health_score": _present(score),
             "band": _band(score),
@@ -194,10 +190,7 @@ def health_report(
         "average_score": average(scored),
         "actionable_average_score": average(actionable),
         "median_score": median(scored),
-        "by_band": {
-            band: sum(1 for entry in entries if entry["band"] == band)
-            for band in ("healthy", "watch", "at_risk", "critical")
-        },
+        "by_band": _band_counts(entries, ("healthy", "watch", "at_risk", "critical")),
         "critical": critical,
         "critical_count": len(critical),
         "attention": attention,

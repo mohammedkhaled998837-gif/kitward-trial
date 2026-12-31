@@ -15,7 +15,8 @@ touch never conflict.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import sqlite3
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -32,12 +33,7 @@ from kitward.booking_lifecycle import cancel_reservation as cancel_reservation
 from kitward.booking_lifecycle import confirm_reservation as confirm_reservation
 from kitward.booking_lifecycle import expire_reservations as expire_reservations
 from kitward.errors import NotFoundError, StateError, ValidationError
-from kitward.selection import (
-    BLOCKING_MAINTENANCE_STATUSES,
-    BLOCKING_RESERVATION_STATUSES,
-    BLOCKING_TRANSFER_STATUSES,
-)
-from kitward.store import Store, utc_now
+from kitward.store import Store, coded_id, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_actor, require_code
 
@@ -52,6 +48,107 @@ __all__ = [
     "list_reservations",
     "move_reservation",
 ]
+
+
+def _waiver_terms(quoted_cents: int, deposit_cents: int, waiver_percent: int) -> tuple[int, int]:
+    """The waiver fee and cap for a quote, refusing an unstorable total.
+
+    No waiver percent means no fee and no cap. A bought waiver needs a
+    positive quoted rental to charge its fee on and a positive deposit
+    to cap damage at, and the fee itself must not push the stored
+    total past the storable bound.
+    """
+    if quoted_cents > _MAX_STORED_INT or deposit_cents > _MAX_STORED_INT:
+        raise ValidationError("quoted total is too large to store", code="bad_money")
+    if not waiver_percent:
+        return 0, 0
+    if quoted_cents <= 0 or deposit_cents <= 0:
+        raise ValidationError(
+            "a damage waiver needs a positive quoted rental and a "
+            "positive deposit to cap damage at",
+            code="bad_waiver",
+        )
+    waiver_fee = damage_waiver.fee_cents(quoted_cents, waiver_percent)
+    if waiver_fee <= 0 or quoted_cents + waiver_fee > _MAX_STORED_INT:
+        raise ValidationError("quoted total is too large to store", code="bad_money")
+    return waiver_fee, deposit_cents
+
+
+def insert_draft_reservation(
+    conn: sqlite3.Connection,
+    *,
+    customer_id: int,
+    starts_text: str,
+    ends_text: str,
+    quoted_cents: int,
+    deposit_cents: int,
+    note: str,
+    waiver_percent: int = 0,
+    waiver_fee: int = 0,
+    waiver_cap: int = 0,
+    rule: pricing.PricingRule | None = None,
+) -> int:
+    """Insert one draft reservation row and return its id.
+
+    The one write of a reservation header: creating, moving and
+    waitlist promotion all land here, so the snapshotted waiver and
+    pricing-rule columns are written the same way every time. Without
+    a waiver or a rule those columns carry their plain defaults.
+    """
+    cursor = conn.execute(
+        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
+        "quoted_cents, deposit_cents, note, created_at, "
+        "damage_waiver_percent, damage_waiver_cents, damage_waiver_cap_cents, "
+        "pricing_weekend_uplift_percent, pricing_long_threshold_days, "
+        "pricing_long_discount_percent, pricing_customer_discount_percent, "
+        "pricing_weekend_days, pricing_weekend_timezone) "
+        "VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            customer_id,
+            starts_text,
+            ends_text,
+            quoted_cents,
+            deposit_cents,
+            note,
+            format_instant(utc_now()),
+            waiver_percent,
+            waiver_fee,
+            waiver_cap,
+            rule.weekend_uplift_percent if rule else 0,
+            rule.long_rental_threshold_days if rule else None,
+            rule.long_rental_discount_percent if rule else 0,
+            rule.customer_discount_percent if rule else 0,
+            ",".join(str(day) for day in rule.weekend_days)
+            if rule and rule.weekend_days is not None
+            else None,
+            rule.weekend_timezone if rule else None,
+        ),
+    )
+    return int(cursor.lastrowid or 0)
+
+
+def insert_reservation_line(
+    conn: sqlite3.Connection,
+    reservation_id: int,
+    asset_id: int,
+    rates: Mapping[str, Any],
+    band: pricing.RateBands | None,
+) -> None:
+    """Snapshot one asset's daily rate, deposit and rate bands on a line."""
+    conn.execute(
+        "INSERT INTO reservation_lines(reservation_id, asset_id, "
+        "daily_rate_cents, deposit_cents, hourly_rate_cents, "
+        "half_day_rate_cents, minimum_hours) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            reservation_id,
+            asset_id,
+            rates["daily_rate_cents"],
+            rates["deposit_cents"],
+            band.hourly_rate_cents if band else None,
+            band.half_day_rate_cents if band else None,
+            band.minimum_hours if band else None,
+        ),
+    )
 
 
 def create_reservation(
@@ -140,66 +237,24 @@ def create_reservation(
             )
         else:
             quoted = pricing.quote(quoted_days, rates, deposits)
-        if quoted["rental_cents"] > _MAX_STORED_INT or quoted["deposit_cents"] > _MAX_STORED_INT:
-            raise ValidationError("quoted total is too large to store", code="bad_money")
-        waiver_fee = 0
-        waiver_cap = 0
-        if waiver_percent:
-            if quoted["rental_cents"] <= 0 or quoted["deposit_cents"] <= 0:
-                raise ValidationError(
-                    "a damage waiver needs a positive quoted rental and a "
-                    "positive deposit to cap damage at",
-                    code="bad_waiver",
-                )
-            waiver_fee = damage_waiver.fee_cents(quoted["rental_cents"], waiver_percent)
-            if waiver_fee <= 0 or quoted["rental_cents"] + waiver_fee > _MAX_STORED_INT:
-                raise ValidationError("quoted total is too large to store", code="bad_money")
-            waiver_cap = quoted["deposit_cents"]
-        cursor = conn.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-            "quoted_cents, deposit_cents, note, created_at, "
-            "damage_waiver_percent, damage_waiver_cents, damage_waiver_cap_cents, "
-            "pricing_weekend_uplift_percent, pricing_long_threshold_days, "
-            "pricing_long_discount_percent, pricing_customer_discount_percent, "
-            "pricing_weekend_days, pricing_weekend_timezone) "
-            "VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                customer["id"],
-                starts_text,
-                ends_text,
-                quoted["rental_cents"],
-                quoted["deposit_cents"],
-                checked_note,
-                format_instant(utc_now()),
-                waiver_percent,
-                waiver_fee,
-                waiver_cap,
-                checked_rule.weekend_uplift_percent if checked_rule else 0,
-                checked_rule.long_rental_threshold_days if checked_rule else None,
-                checked_rule.long_rental_discount_percent if checked_rule else 0,
-                checked_rule.customer_discount_percent if checked_rule else 0,
-                ",".join(str(day) for day in checked_rule.weekend_days)
-                if checked_rule and checked_rule.weekend_days is not None
-                else None,
-                checked_rule.weekend_timezone if checked_rule else None,
-            ),
+        waiver_fee, waiver_cap = _waiver_terms(
+            quoted["rental_cents"], quoted["deposit_cents"], waiver_percent
         )
-        reservation_id = int(cursor.lastrowid or 0)
+        reservation_id = insert_draft_reservation(
+            conn,
+            customer_id=int(customer["id"]),
+            starts_text=starts_text,
+            ends_text=ends_text,
+            quoted_cents=int(quoted["rental_cents"]),
+            deposit_cents=int(quoted["deposit_cents"]),
+            note=checked_note,
+            waiver_percent=waiver_percent,
+            waiver_fee=waiver_fee,
+            waiver_cap=waiver_cap,
+            rule=checked_rule,
+        )
         for asset, band in zip(selected, bands, strict=True):
-            conn.execute(
-                "INSERT INTO reservation_lines(reservation_id, asset_id, "
-                "daily_rate_cents, deposit_cents, hourly_rate_cents, "
-                "half_day_rate_cents, minimum_hours) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    reservation_id,
-                    asset["id"],
-                    asset["daily_rate_cents"],
-                    asset["deposit_cents"],
-                    band.hourly_rate_cents if band else None,
-                    band.half_day_rate_cents if band else None,
-                    band.minimum_hours if band else None,
-                ),
-            )
+            insert_reservation_line(conn, reservation_id, int(asset["id"]), asset, band)
         detail = (
             f"customer {checked_customer}, {len(selected)} asset(s), {starts_text} to {ends_text}"
         )
@@ -322,66 +377,24 @@ def move_reservation(
             long_discount_earned=threshold is not None and quoted_days >= threshold,
         )
         deposit_cents = sum(deposits)
-        if quoted_cents > _MAX_STORED_INT or deposit_cents > _MAX_STORED_INT:
-            raise ValidationError("quoted total is too large to store", code="bad_money")
-        waiver_fee = 0
-        waiver_cap = 0
-        if waiver_percent:
-            if quoted_cents <= 0 or deposit_cents <= 0:
-                raise ValidationError(
-                    "a damage waiver needs a positive quoted rental and a "
-                    "positive deposit to cap damage at",
-                    code="bad_waiver",
-                )
-            waiver_fee = damage_waiver.fee_cents(quoted_cents, waiver_percent)
-            if waiver_fee <= 0 or quoted_cents + waiver_fee > _MAX_STORED_INT:
-                raise ValidationError("quoted total is too large to store", code="bad_money")
-            waiver_cap = deposit_cents
+        waiver_fee, waiver_cap = _waiver_terms(quoted_cents, deposit_cents, waiver_percent)
         cancel_reservation(store, checked_actor, checked_id)
-        cursor = conn.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, "
-            "quoted_cents, deposit_cents, note, created_at, "
-            "damage_waiver_percent, damage_waiver_cents, damage_waiver_cap_cents, "
-            "pricing_weekend_uplift_percent, pricing_long_threshold_days, "
-            "pricing_long_discount_percent, pricing_customer_discount_percent, "
-            "pricing_weekend_days, pricing_weekend_timezone) "
-            "VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                old["customer_id"],
-                starts_text,
-                ends_text,
-                quoted_cents,
-                deposit_cents,
-                old["note"],
-                format_instant(utc_now()),
-                waiver_percent,
-                waiver_fee,
-                waiver_cap,
-                rule.weekend_uplift_percent,
-                rule.long_rental_threshold_days,
-                rule.long_rental_discount_percent,
-                rule.customer_discount_percent,
-                ",".join(str(day) for day in rule.weekend_days)
-                if rule.weekend_days is not None
-                else None,
-                rule.weekend_timezone,
-            ),
+        new_id = insert_draft_reservation(
+            conn,
+            customer_id=int(old["customer_id"]),
+            starts_text=starts_text,
+            ends_text=ends_text,
+            quoted_cents=quoted_cents,
+            deposit_cents=deposit_cents,
+            note=str(old["note"]),
+            waiver_percent=waiver_percent,
+            waiver_fee=waiver_fee,
+            waiver_cap=waiver_cap,
+            rule=rule,
         )
-        new_id = int(cursor.lastrowid or 0)
         for line in lines:
-            conn.execute(
-                "INSERT INTO reservation_lines(reservation_id, asset_id, "
-                "daily_rate_cents, deposit_cents, hourly_rate_cents, "
-                "half_day_rate_cents, minimum_hours) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    new_id,
-                    line["asset_id"],
-                    line["daily_rate_cents"],
-                    line["deposit_cents"],
-                    line["hourly_rate_cents"],
-                    line["half_day_rate_cents"],
-                    line["minimum_hours"],
-                ),
+            insert_reservation_line(
+                conn, new_id, int(line["asset_id"]), line, pricing.bands_from_row(line)
             )
         # Money paid on account towards the deposit follows the
         # booking: the plan (schedule and payments) moves to the
@@ -459,12 +472,9 @@ def find_available_assets(
     depot_id: Any = None
     if depot_code is not None:
         checked_depot = require_code(depot_code, field="depot_code")
-        depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (checked_depot,))
-        if depot is None:
-            raise NotFoundError(f"depot {checked_depot!r} does not exist")
-        depot_id = depot["id"]
+        depot_id = coded_id(store, "depots", checked_depot, exists_message=True)
     rows = store.fetch_all(
-        "SELECT a.id, a.code, a.name, a.status, a.daily_rate_cents, "
+        "SELECT a.id, a.code, a.name, a.status, a.daily_rate_cents, "  # noqa: S608 -- fixed clause, values bound
         "a.deposit_cents, a.replacement_cents, a.serial, "
         "cat.code AS category_code, d.code AS depot_code, "
         "(SELECT q.queued_at FROM turnaround_queue AS q "
@@ -476,32 +486,12 @@ def find_available_assets(
         "AND NOT EXISTS ("
         "  SELECT 1 FROM turnaround_queue AS q "
         "  WHERE q.asset_id = a.id AND q.ready_at IS NULL AND ? <= ?"
-        ") AND NOT EXISTS ("
-        "  SELECT 1 FROM reservation_lines AS rl "
-        "  JOIN reservations AS r ON r.id = rl.reservation_id "
-        "  WHERE rl.asset_id = a.id AND r.status IN (?, ?) "
-        "  AND r.starts_at < ? AND ? < r.ends_at"
-        ") AND NOT EXISTS ("
-        "  SELECT 1 FROM maintenance_orders AS m "
-        "  WHERE m.asset_id = a.id AND m.status IN (?, ?) "
-        "  AND m.starts_at < ? AND ? < m.ends_at"
-        ") AND NOT EXISTS ("
-        "  SELECT 1 FROM transfers AS t "
-        "  WHERE t.asset_id = a.id AND t.status IN (?, ?) "
-        "  AND t.starts_at < ? AND ? < t.ends_at"
-        ") AND (? IS NULL OR a.depot_id = ?) ORDER BY a.code",
+        ") " + selection.NO_BLOCKING_OVERLAP_CLAUSE + " "
+        "AND (? IS NULL OR a.depot_id = ?) ORDER BY a.code",
         (
             starts_text,
             format_instant(utc_now()),
-            *BLOCKING_RESERVATION_STATUSES,
-            ends_text,
-            starts_text,
-            *BLOCKING_MAINTENANCE_STATUSES,
-            ends_text,
-            starts_text,
-            *BLOCKING_TRANSFER_STATUSES,
-            ends_text,
-            starts_text,
+            *selection.blocking_overlap_params(starts_text, ends_text),
             depot_id,
             depot_id,
         ),

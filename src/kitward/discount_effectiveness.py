@@ -31,6 +31,8 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
+from kitward.asset_report_support import assign_ranks as _assign_ranks
+from kitward.asset_report_support import band_counts as _band_counts
 from kitward.discount_effectiveness_cohort import cohort as _cohort
 from kitward.discount_effectiveness_scoring import BANDS as _BANDS
 from kitward.discount_effectiveness_scoring import assessment as _assessment
@@ -86,7 +88,7 @@ def discount_effectiveness_report(call: TrendCall) -> dict[str, Any]:
         )
         bands.append(row)
     totals = _summary(entries)
-    totals.update(band_counts={b: sum(1 for e in entries if e["band"] == b) for b in _BANDS})
+    totals.update(band_counts=_band_counts(entries, _BANDS))
     totals.update(discounted_reservations=len(disc), undiscounted_reservations=len(full))
     totals.update(premium_reservations=len(premium))
     totals.update(
@@ -123,8 +125,7 @@ def discount_effectiveness_report(call: TrendCall) -> dict[str, Any]:
     ranked = sorted(
         entries, key=lambda e: (-depth(e), -int(e["discount_cents"]), int(e["reservation_id"]))
     )
-    for rank, entry in enumerate(ranked, start=1):
-        entry["rank"] = rank
+    _assign_ranks(ranked)
     selected = ranked[:limit] if limit is not None else ranked
     report: dict[str, Any] = dict(totals=totals, bands=bands, comparison=comparison)
     report.update(starts_at=format_instant(start), ends_at=format_instant(end))

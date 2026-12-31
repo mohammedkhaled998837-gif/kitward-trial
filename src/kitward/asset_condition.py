@@ -55,6 +55,8 @@ from typing import Any
 
 from kitward.asset_condition_cohort import load as _load
 from kitward.asset_condition_scoring import score_at as _score_at
+from kitward.asset_report_support import band_counts as _band_counts
+from kitward.asset_report_support import grouped_by_key
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import report_asset_entry_fn as _report_asset_entry_fn
 from kitward.asset_report_support import two_decimals as _present
@@ -157,9 +159,7 @@ def condition_report(
     )
 
     def rollup(key: str) -> list[dict[str, Any]]:
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for entry in entries:
-            groups.setdefault(str(entry[key]), []).append(entry)
+        groups = grouped_by_key(entries, key)
         return [
             {
                 key: name,
@@ -178,10 +178,7 @@ def condition_report(
         "assets": entries,
         "asset_count": len(entries),
         "average_score": average,
-        "by_band": {
-            band: sum(1 for entry in entries if entry["band"] == band)
-            for band in ("good", "fair", "poor", "critical")
-        },
+        "by_band": _band_counts(entries, ("good", "fair", "poor", "critical")),
         "deteriorating": [entry["asset_code"] for entry in deteriorating],
         "deteriorating_count": len(deteriorating),
         "by_depot": rollup("depot_code"),

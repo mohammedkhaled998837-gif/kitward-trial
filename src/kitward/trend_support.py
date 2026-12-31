@@ -44,33 +44,7 @@ IMPROVING_DIRECTIONS = (
     "insufficient_data",
 )
 
-RISING_DIRECTIONS = (
-    "strong_rising",
-    "rising",
-    "stable",
-    "falling",
-    "strong_falling",
-    "insufficient_data",
-)
 
-BOOKING_DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_bookings",
-)
-DEMAND_DIRECTIONS = (
-    "strong_growth",
-    "growing",
-    "stable",
-    "declining",
-    "strong_decline",
-    "insufficient_data",
-    "no_demand",
-)
 RETURN_DIRECTIONS = (*WORSENING_DIRECTIONS, "no_returns")
 
 MONTH_NAMES = tuple(month_name[1:])
@@ -212,50 +186,6 @@ def known_code(store: Store, table: str, code: str | None, *, field: str) -> str
     )
 
 
-def maintenance_reasons(
-    entry: Mapping[str, Any],
-    *,
-    head_extra: list[str] | None = None,
-    no_orders_extra: list[str] | None = None,
-    no_orders_tail: bool = True,
-    checks_before_single: list[tuple[bool, str]] | None = None,
-    checks_extra: list[tuple[bool, str]] | None = None,
-    empty_flag: bool = True,
-    tail_extra: list[str] | None = None,
-) -> list[str]:
-    """Deterministic flags beside one scope's maintenance figures.
-
-    The shared checks read direction, cancellation share, severe
-    downtime and single-asset concentration; each scope adds its own
-    head, no-orders, check and tail flags in place.
-    """
-    direction = str(entry["direction"])
-    reasons = list(head_extra or [])
-    if direction == "no_orders":
-        reasons += ["no_orders", *(no_orders_extra or [])]
-        if not no_orders_tail:
-            return reasons
-    else:
-        resolved = int(entry["resolved"])
-        checks = [
-            (direction in ("strong_worsening", "worsening"), "cost_worsening"),
-            (direction in ("strong_improvement", "improving"), "cost_improving"),
-            (direction == "no_done_cost", "no_done_cost"),
-            (resolved >= 4 and int(entry["cancelled"]) * 4 >= resolved, "high_cancellation"),
-            (int(entry["max_downtime_seconds"]) >= 14 * 86_400, "severe_downtime"),
-            *(checks_before_single or []),
-            (int(entry["assets"]) == 1 and int(entry["orders"]) >= 4, "single_asset"),
-            *(checks_extra or []),
-        ]
-        reasons += flags(checks)
-    if int(entry["open_overdue"]) > 0:
-        reasons.append("open_overdue")
-    if empty_flag and entry["empty"]:
-        reasons.append("empty")
-    reasons.extend(tail_extra or [])
-    return reasons
-
-
 def moment(value: Instant, *, field: str) -> datetime:
     """One whole-second aware instant; fractional text refused first."""
     return markers.checked_moment(
@@ -392,83 +322,6 @@ def growth_band(current: int, prior: int) -> str:
     if growth > Fraction(-1, 2):
         return "shrinking"
     return "collapsing"
-
-
-def demand_cohort(
-    rows: list[dict[str, Any]],
-    starts: datetime,
-    ends: datetime,
-    month_index: dict[tuple[int, int], int],
-    code_key: str,
-    seen_values: tuple[Callable[[dict[str, Any]], Any], ...] = (
-        lambda row: int(row["reservation_id"]),
-    ),
-) -> tuple[dict[str, list[int]], list[dict[str, list[set[Any]]]], list[set[int]]]:
-    """Demand seconds and distinct seen values per code-month.
-
-    Each reservation line is clipped to the window and split at UTC
-    month boundaries; seconds land in the month they fall in, every
-    ``seen_values`` extractor's value is recorded per code-month,
-    and reservation ids are also recorded fleet-wide per month.
-    """
-    count = len(month_index)
-    seconds: dict[str, list[int]] = {}
-    seen: list[dict[str, list[set[Any]]]] = [{} for _ in seen_values]
-    fleet_seen: list[set[int]] = [set() for _ in range(count)]
-    for row in rows:
-        clipped_start = max(parse_instant(str(row["starts_at"])), starts)
-        clipped_end = min(parse_instant(str(row["ends_at"])), ends)
-        if clipped_start >= clipped_end:
-            continue
-        code = str(row[code_key])
-        per_month = seconds.setdefault(code, [0] * count)
-        per_seen = [seen_map.setdefault(code, [set() for _ in range(count)]) for seen_map in seen]
-        values = [extract(row) for extract in seen_values]
-        for year, month, segment in month_second_segments(clipped_start, clipped_end):
-            position = month_index[(year, month)]
-            per_month[position] += segment
-            for seen_list, value in zip(per_seen, values, strict=True):
-                seen_list[position].add(value)
-            fleet_seen[position].add(int(row["reservation_id"]))
-    return seconds, seen, fleet_seen
-
-
-def demand_query(
-    store: Store,
-    starts: datetime,
-    ends: datetime,
-    month_index: dict[tuple[int, int], int],
-    code_expr: str,
-    code_key: str,
-    filters: tuple[tuple[str, str | None], ...],
-) -> tuple[dict[str, list[int]], dict[str, list[set[int]]], list[set[int]]]:
-    """Gross demand seconds and distinct reservations per code-month.
-
-    One set-based query for every scoped demand report: confirmed and
-    fulfilled lines overlapping the half-open window, the code read
-    from ``code_expr`` and each filter column matched when its value
-    is given. Aggregation is order-free, so the one join order here
-    serves every scope.
-    """
-    where = "".join(f"AND (? IS NULL OR {column} = ?) " for column, _ in filters)
-    rows = store.fetch_all(
-        f"SELECT reservations.id AS reservation_id, {code_expr} AS {code_key}, "  # noqa: S608
-        "reservations.starts_at AS starts_at, reservations.ends_at AS ends_at "
-        "FROM reservation_lines AS lines "
-        "JOIN reservations ON reservations.id = lines.reservation_id "
-        "JOIN assets ON assets.id = lines.asset_id "
-        "JOIN categories ON categories.id = assets.category_id "
-        "JOIN depots ON depots.id = assets.depot_id "
-        "WHERE reservations.status IN ('confirmed', 'fulfilled') "
-        "AND reservations.starts_at < ? AND reservations.ends_at > ? " + where,
-        (
-            format_instant(ends),
-            format_instant(starts),
-            *(value for _, value in filters for value in (value, value)),
-        ),
-    )
-    seconds, seen, fleet_seen = demand_cohort(rows, starts, ends, month_index, code_key)
-    return seconds, seen[0], fleet_seen
 
 
 def booking_cohort(
@@ -889,26 +742,6 @@ def daily_rate(count: int, exposure_seconds: int) -> float:
     return rounded_places(Fraction(count * 86400, exposure_seconds), "0.0001")
 
 
-def exposure_share(seconds: int, exposure_seconds: int) -> float:
-    """Seconds as a share of the exposure, to four places."""
-    return rounded_places(Fraction(seconds, exposure_seconds), "0.0001")
-
-
-def union_count(groups: Iterable[Iterable[Any]]) -> int:
-    """How many distinct members the groups hold between them."""
-    return len(set().union(*groups))
-
-
-def month_customers(months: Iterable[Mapping[str, Any]]) -> int:
-    """Distinct customers across an asset's months."""
-    return union_count(month["customers"] for month in months)
-
-
-def month_max(months: Iterable[Mapping[str, Any]], key: str) -> int:
-    """The largest monthly figure under ``key``."""
-    return max(int(month[key]) for month in months)
-
-
 def month_ints(month: Mapping[str, Any], keys: str | Iterable[str]) -> dict[str, int]:
     """The named monthly figures as ints, in the order named."""
     names = keys.split() if isinstance(keys, str) else keys
@@ -1025,72 +858,9 @@ def grouped_rows(rows: Iterable[Mapping[str, Any]], key: str) -> dict[int, list[
     return grouped
 
 
-def grouped_cohort_head(
-    lines: Sequence[Mapping[str, Any]],
-    month_index: Mapping[tuple[int, int], int],
-    moment_field: str,
-    amount_field: str | None = None,
-) -> tuple[Mapping[str, Any], datetime, int, int, int]:
-    """One grouped cohort's head: first line, its moment and month
-    position, and the even per-line share of its amount (remainder on
-    the first line), or zero share when no amount is split."""
-    first = lines[0]
-    moment = parse_instant(str(first[moment_field]))
-    position = month_index[(moment.year, moment.month)]
-    share, remainder = (
-        divmod(int(first[amount_field]), len(lines)) if amount_field is not None else (0, 0)
-    )
-    return first, moment, position, share, remainder
-
-
-def cohort_months(
-    per_asset: dict[str, list[dict[str, Any]]],
-    row: Mapping[str, Any],
-    count: int,
-    blank: Callable[[], dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """One asset's cohort months, blank-filled on first sight."""
-    return per_asset.setdefault(str(row["asset_code"]), [blank() for _ in range(count)])
-
-
-def cohort_month(
-    per_asset: dict[str, list[dict[str, Any]]],
-    row: Mapping[str, Any],
-    count: int,
-    blank: Callable[[], dict[str, Any]],
-    position: int,
-) -> dict[str, Any]:
-    """One asset's cohort month cell at ``position``."""
-    return cohort_months(per_asset, row, count, blank)[position]
-
-
 def flags(checks: list[tuple[bool, str]]) -> list[str]:
     """Reason flags whose check applies, in the order given."""
     return [reason for applies, reason in checks if applies]
-
-
-def growth_reasons(
-    entry: Mapping[str, Any], growing: str, declining: str, *extra: tuple[bool, str]
-) -> list[str]:
-    """Direction, share-shift and momentum flags for a rate series,
-    then the report's own checks, then volatility and sparseness."""
-    direction = str(entry["direction"])
-    shift = entry["_exact_share_shift"]
-    momentum = entry["recent_momentum_percent"]
-    coefficient = entry["coefficient_of_variation_percent"]
-    return flags(
-        [
-            (direction in ("strong_growth", "growing"), growing),
-            (direction in ("strong_decline", "declining"), declining),
-            (shift is not None and shift >= 5, "share_gaining"),
-            (shift is not None and shift <= -5, "share_losing"),
-            (momentum is not None and momentum >= 50, "recent_surge"),
-            (momentum is not None and momentum <= -50, "recent_drop"),
-            *extra,
-            (coefficient is not None and coefficient >= 100, "volatile"),
-            (int(entry["active_months"]) * 2 < int(entry["months_touched"]), "sparse"),
-        ]
-    )
 
 
 def rate_reasons(entry: Mapping[str, Any], empty: str, *checks: tuple[bool, str]) -> list[str]:
@@ -1215,24 +985,6 @@ def banded_direction(
             return name
     for threshold, name in ((-5, falling[0]), (-1, falling[1])):
         if slope <= threshold:
-            return name
-    return "stable"
-
-
-def growth_direction(
-    slope: Fraction, mean_rate: Fraction, months: int, total: int, *, empty: str
-) -> str:
-    """Direction for a rate series, banded at a twentieth and a hundredth
-    of the mean rate; ``empty`` when nothing happened at all."""
-    if total <= 0:
-        return empty
-    if months < 3:
-        return "insufficient_data"
-    for divisor, name in ((20, "strong_growth"), (100, "growing")):
-        if slope >= mean_rate / divisor:
-            return name
-    for divisor, name in ((20, "strong_decline"), (100, "declining")):
-        if slope <= -mean_rate / divisor:
             return name
     return "stable"
 
@@ -1367,15 +1119,6 @@ def rate_series_trend(
         )
     )
     return result
-
-
-def pooled_rate_fn(
-    numerator_keys: Sequence[str], denominator_key: str
-) -> Callable[[list[dict[str, Any]], list[int]], Fraction | None]:
-    """A report's pooled rate: numerator over denominator, percent."""
-    return lambda months, positions: pooled_percent(
-        months, positions, numerator_keys, denominator_key
-    )
 
 
 def rate_series_trend_fn(
@@ -1820,25 +1563,6 @@ def rate_trend_scope(
         month_index={(year, month): pos for pos, (year, month, _) in enumerate(segments)},
         exposure=[seconds for _, _, seconds in segments],
         labels=[f"{year:04d}-{month:02d}" for year, month, _ in segments],
-    )
-
-
-def rate_month_head(
-    scope: RateTrendScope,
-    pos: int,
-    *,
-    month_names: Sequence[str] = MONTH_NAMES,
-    full_month_seconds: Callable[[int, int], int] = full_month_seconds,
-) -> dict[str, Any]:
-    """The calendar head every rate-trend fleet month starts with."""
-    year, month, _ = scope.segments[pos]
-    return dict(
-        year=year,
-        month=month,
-        name=month_names[month - 1],
-        label=scope.labels[pos],
-        exposure_seconds=scope.exposure[pos],
-        complete=scope.exposure[pos] == full_month_seconds(year, month),
     )
 
 
@@ -2706,20 +2430,6 @@ def asset_trend_rows_fn(
     )
 
 
-def category_trend_rows_fn(
-    marker_key: str, source: str
-) -> Callable[[Mapping[str, Any]], list[dict[str, Any]]]:
-    """One category report's rows function, with its marker and source."""
-    return _rows_fn(
-        trend_rows,
-        source,
-        "One row per category-month; foreign mappings refused ``bad_report``.",
-        entries_key="categories",
-        code_key="category_code",
-        marker_key=marker_key,
-    )
-
-
 def series_trend_fn(**options: Any) -> Callable[[list[dict[str, Any]]], dict[str, Any]]:
     """A report's trend reading: the shared series fit with its keys."""
 
@@ -3135,101 +2845,6 @@ def window_charges(
     )
 
 
-def segments_by_month(
-    segments: list[dict[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    """Window segments keyed by their month label, in window order."""
-    return {str(segment["month"]): segment for segment in segments}
-
-
-def unattributed_months(
-    blank: Mapping[str, dict[str, Any]],
-    blank_month: Callable[[dict[str, Any]], dict[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    """One blank cell per window month for line-less events."""
-    return {month: blank_month(segment) for month, segment in blank.items()}
-
-
-def month_sets(blank: Mapping[str, Any]) -> dict[str, set[int]]:
-    """One empty id set per window month, each its own set."""
-    return {month: set() for month in blank}
-
-
-class CohortState(NamedTuple):
-    """Fresh loading state for one asset trend cohort."""
-
-    blank: dict[str, dict[str, Any]]
-    monthly: dict[tuple[int, str], dict[str, Any]]
-    rentals_seen: dict[tuple[int, str], set[int]]
-    customers_seen: dict[tuple[int, str], set[int]]
-    asset_rentals: dict[int, set[int]]
-    scope_rentals_by_month: dict[str, set[int]]
-    unattributed: dict[str, dict[str, Any]]
-    stray_rentals: dict[str, set[int]]
-    stray_customers: dict[str, set[int]]
-    outside: dict[str, Any]
-    window: dict[str, Any]
-
-    def cell(
-        self,
-        asset_id: int,
-        month: str,
-        blank_month: Callable[[dict[str, Any]], dict[str, Any]],
-    ) -> dict[str, Any]:
-        """The asset's month cell, created blank on first sight."""
-        return self.monthly.setdefault((asset_id, month), blank_month(self.blank[month]))
-
-    def track_seen(
-        self,
-        asset_id: int,
-        month: str,
-        *,
-        rental_id: int | None = None,
-        customer_id: int | None = None,
-        monthly_rental: bool = True,
-        asset_rental: bool = True,
-        scope_rental: bool = True,
-    ) -> None:
-        """Distinct rental/customer sightings for one in-scope share.
-
-        A report whose rental figure is a reservation, or whose scope
-        sighting is recorded elsewhere, turns that slot off; the sets
-        a report does use fill exactly as its hand-written adds did.
-        """
-        if rental_id is not None:
-            if monthly_rental:
-                self.rentals_seen.setdefault((asset_id, month), set()).add(rental_id)
-            if asset_rental:
-                self.asset_rentals.setdefault(asset_id, set()).add(rental_id)
-            if scope_rental:
-                self.scope_rentals_by_month[month].add(rental_id)
-        if customer_id is not None:
-            self.customers_seen.setdefault((asset_id, month), set()).add(customer_id)
-
-
-def cohort_state(
-    segments: list[dict[str, Any]],
-    blank_month: Callable[[dict[str, Any]], dict[str, Any]],
-    sum_keys: Iterable[str],
-) -> CohortState:
-    """The cohort loading state, every container fresh; slots a report
-    does not use simply stay empty."""
-    blank = segments_by_month(segments)
-    return CohortState(
-        blank,
-        {},
-        {},
-        {},
-        {},
-        month_sets(blank),
-        unattributed_months(blank, blank_month),
-        month_sets(blank),
-        month_sets(blank),
-        dict.fromkeys(sum_keys, 0),
-        dict.fromkeys(sum_keys, 0),
-    )
-
-
 def stamp_seen_counts(
     monthly: dict[tuple[int, str], dict[str, Any]],
     unattributed: dict[str, dict[str, Any]],
@@ -3437,37 +3052,6 @@ class SplitAggregate:
             window_rental_count=len(self.window_rentals),
         )
         return data
-
-
-def charge_aggregates_fn(
-    blank_month: Callable[[Mapping[str, Any]], dict[str, Any]],
-    sum_keys: Iterable[str],
-    kinds: Iterable[str],
-    add_share: Callable[..., None],
-    *result_keys: str,
-    track_customers: bool = False,
-    count_kinds: bool = False,
-    ignore_kind: bool = False,
-) -> Callable[..., dict[str, Any]]:
-    """Bind one charge cohort's split aggregate into its ``aggregates``."""
-
-    def aggregates(store: Store, cohort: CohortWindow, scope_ids: set[int]) -> dict[str, Any]:
-        start_text, end_text, segments = cohort
-        split = SplitAggregate(
-            segments,
-            blank_month,
-            sum_keys,
-            scope_ids=scope_ids,
-            track_customers=track_customers,
-            kind_keys=kinds,
-            count_kinds=count_kinds,
-        )
-        apply = (lambda cell, _kind, part: add_share(cell, part)) if ignore_kind else add_share
-        split.feed_charges(store, start_text, end_text, apply)
-        split.finish()
-        return split.result(*result_keys)
-
-    return aggregates
 
 
 def fleet_totals(
@@ -3865,15 +3449,6 @@ def series_slope(series: list[tuple[int, Fraction]]) -> Fraction | None:
     return (count * sum_xy - sum_x * sum_y) / (count * sum_xx - sum_x * sum_x)
 
 
-def peak_trough(values: Sequence[int | Fraction], active: bool) -> tuple[int | None, int | None]:
-    """Earliest peak and trough positions, or (None, None) when inactive."""
-    if not active or not values:
-        return None, None
-    peak = max(range(len(values)), key=lambda pos: (values[pos], -pos))
-    trough = min(range(len(values)), key=lambda pos: (values[pos], pos))
-    return peak, trough
-
-
 def utilization_band(percent_value: Fraction | None, booked: int) -> str:
     if percent_value is None or booked == 0:
         return "unrated" if percent_value is None else "idle"
@@ -3925,27 +3500,6 @@ def none_last_key(
     return (flag, scored, -net, code)
 
 
-def invoice_entry_fields(entry: dict[str, Any], grand_total: int, share_key: str) -> None:
-    """Share, collection, balance and average beside an invoice entry."""
-    total = int(entry["total_cents"])
-    entry[share_key] = percent(total, grand_total)
-    entry["collection_rate_percent"] = percent(int(entry["payments_applied_cents"]), total)
-    entry["balance_share_percent"] = percent(int(entry["balance_due_cents"]), total)
-    entry["average_invoice_total_cents"] = per_count(total, int(entry["invoice_count"]))
-
-
-def tax_entry_fields(entry: dict[str, Any], grand_tax: int, share_key: str) -> None:
-    """Share, effective rate and per-unit tax beside a tax entry."""
-    tax = int(entry["tax_cents"])
-    entry[share_key] = percent(tax, grand_tax)
-    entry["effective_tax_rate_percent"] = percent(tax, int(entry["taxable_base_cents"]))
-    entry["tax_share_of_charges_percent"] = percent(tax, int(entry["charges_total_cents"]))
-    entry["average_tax_per_taxable_charge_cents"] = per_count(
-        tax, int(entry["taxable_charge_count"])
-    )
-    entry["tax_per_rental_cents"] = per_count(tax, int(entry["rental_count"]))
-
-
 def known_filter_codes(
     store: Store, specs: Sequence[tuple[str | None, str, str]]
 ) -> tuple[str | None, ...]:
@@ -3970,41 +3524,6 @@ def known_filter_codes(
         ):
             raise NotFoundError(f"no {label} with code {code!r}", code=f"{label}_not_found")
     return cleaned
-
-
-def reservation_cohort(
-    store: Store,
-    condition: str,
-    params: tuple[Any, ...],
-    *,
-    reservations_sql: str,
-    lines_sql: str,
-    money_sql: str,
-    entry: Callable[[Any, dict[int, list[Any]], set[int], dict[int, Any]], dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Bookings with lines, confirmation audit and money, four queries.
-
-    The caller's fixed SQL templates carry ``{condition}`` and
-    ``{marks}``; every value travels as a bound parameter.
-    """
-    reservations = store.fetch_all(reservations_sql.format(condition=condition), params)
-    if not reservations:
-        return []
-    ids = [int(row["id"]) for row in reservations]
-    marks = ", ".join("?" for _ in ids)
-    lines = store.fetch_all(lines_sql.format(marks=marks), tuple(ids))
-    audits = store.fetch_all(
-        "SELECT entity_id FROM audit_log WHERE entity = 'reservation' "  # noqa: S608
-        f"AND action = 'reservation.confirmed' AND entity_id IN ({marks})",
-        tuple(ids),
-    )
-    money = store.fetch_all(money_sql.format(marks=marks), tuple(ids))
-    lines_by: dict[int, list[Any]] = {}
-    for line in lines:
-        lines_by.setdefault(int(line["reservation_id"]), []).append(line)
-    confirmed = {int(row["entity_id"]) for row in audits}
-    money_by = {int(row["reservation_id"]): row for row in money}
-    return [entry(row, lines_by, confirmed, money_by) for row in reservations]
 
 
 def single_entry(

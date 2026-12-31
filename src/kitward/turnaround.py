@@ -17,14 +17,13 @@ row is a read error, never an empty queue.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.asset_report_support import asset_row
-from kitward.errors import EnvironmentError_, NotFoundError, StateError, ValidationError
-from kitward.store import Store, utc_now
+from kitward.errors import EnvironmentError_, StateError, ValidationError
+from kitward.store import Store, coded_id, read_fetchers, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import optional_text, require_actor, require_aware, require_code
 
@@ -53,6 +52,9 @@ def _read_failed(exc: Exception) -> EnvironmentError_:
     )
 
 
+_fetch_all, _fetch_one = read_fetchers(_read_failed)
+
+
 def _checked_row(row: dict[str, Any]) -> dict[str, Any]:
     """Validate stored instants; a corrupt row is a read error."""
     try:
@@ -76,10 +78,7 @@ def _asset(store: Store, code: str) -> dict[str, Any]:
 
 def open_queue_row(store: Store, asset_id: int) -> dict[str, Any] | None:
     """The open (not ready) queue row for an asset, or None."""
-    try:
-        row = store.fetch_one(_SELECT + " WHERE q.asset_id = ? AND q.ready_at IS NULL", (asset_id,))
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+    row = _fetch_one(store, _SELECT + " WHERE q.asset_id = ? AND q.ready_at IS NULL", (asset_id,))
     return _checked_row(row) if row is not None else None
 
 
@@ -181,18 +180,14 @@ def list_turnaround(
     params: list[Any] = []
     if depot_code is not None:
         cleaned = require_code(depot_code, field="depot code")
-        depot = store.fetch_one("SELECT id FROM depots WHERE code = ?", (cleaned,))
-        if depot is None:
-            raise NotFoundError(f"no depot with code {cleaned!r}", code="depot_not_found")
+        depot_id = coded_id(store, "depots", cleaned)
         clauses.append("a.depot_id = ?")
-        params.append(depot["id"])
-    try:
-        rows = store.fetch_all(
-            _SELECT + " WHERE " + " AND ".join(clauses) + " ORDER BY q.queued_at, q.id",
-            tuple(params),
-        )
-    except sqlite3.Error as exc:
-        raise _read_failed(exc) from exc
+        params.append(depot_id)
+    rows = _fetch_all(
+        store,
+        _SELECT + " WHERE " + " AND ".join(clauses) + " ORDER BY q.queued_at, q.id",
+        tuple(params),
+    )
     result = []
     for row in rows:
         checked = _checked_row(row)

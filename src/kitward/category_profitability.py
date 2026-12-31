@@ -76,8 +76,9 @@ from kitward.category_profitability_cohort import (
 from kitward.category_profitability_entry import ranked_rows as _ranked_rows
 from kitward.category_profitability_entry import totals as _totals
 from kitward.errors import NotFoundError, ValidationError
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.trend_support import MAX_WINDOW_DAYS as _MAX_WINDOW_DAYS
 from kitward.trend_support import TrendCall, report_rows, trend_report
 from kitward.trend_support import report_entry as _report_entry
@@ -109,8 +110,7 @@ def category_profitability_report(call: TrendCall) -> dict[str, Any]:
     checked_limit = (
         None if call.limit is None else _checked(call.limit, field="limit", low=1, high=_MAX_LIMIT)
     )
-    start, end = _moment(starts_at, field="starts_at"), _moment(ends_at, field="ends_at")
-    require_window(start, end)
+    start, end = checked_window_pair(starts_at, ends_at, _moment)
     window_seconds = int((end - start).total_seconds())
     if window_seconds > _MAX_WINDOW_DAYS * _DAY_SECONDS:
         raise ValidationError(f"window spans more than {_MAX_WINDOW_DAYS} days", code="bad_window")

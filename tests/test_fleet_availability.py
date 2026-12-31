@@ -6,17 +6,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_reservations
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_customer,
     insert_depots,
     insert_maintenance_order,
-    insert_reservation,
     raises_code,
     unchanged,
 )
@@ -54,8 +53,7 @@ def _out_rental(
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     customer = insert_customer(store, "CUST-1")
     free = insert_asset(store, "FREE-1", north, power, replacement_cents=100_000)
     out = insert_asset(store, "OUT-1", north, power, replacement_cents=200_000)
@@ -73,31 +71,27 @@ def _seed(store: Store) -> None:
     )
     _out_rental(store, 1, customer, out, "2026-06-29T09:00:00Z", "2026-07-03T09:00:00Z")
     _out_rental(store, 2, customer, late, "2026-06-28T09:00:00Z", "2026-06-30T09:00:00Z")
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(booked, 10_000)],
-        starts_at="2026-07-02T09:00:00Z",
-        ends_at="2026-07-04T09:00:00Z",
-        quoted_cents=20_000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(reserved, 10_000)],
-        starts_at="2026-07-01T00:00:00Z",
-        ends_at="2026-07-02T09:00:00Z",
-        quoted_cents=10_000,
-    )
-    # A draft never blocks: FREE-1 stays free the whole horizon.
-    insert_reservation(
-        store,
-        customer,
-        [(free, 10_000)],
-        starts_at="2026-07-02T09:00:00Z",
-        ends_at="2026-07-03T09:00:00Z",
-        status="draft",
-        quoted_cents=10_000,
+        [
+            (customer, [(booked, 10_000)], "2026-07-02T09:00:00Z", "2026-07-04T09:00:00Z", 20_000),
+            (
+                customer,
+                [(reserved, 10_000)],
+                "2026-07-01T00:00:00Z",
+                "2026-07-02T09:00:00Z",
+                10_000,
+            ),
+            # A draft never blocks: FREE-1 stays free the whole horizon.
+            (
+                customer,
+                [(free, 10_000)],
+                "2026-07-02T09:00:00Z",
+                "2026-07-03T09:00:00Z",
+                10_000,
+                "draft",
+            ),
+        ],
     )
     insert_maintenance_order(
         store, maint, "2026-06-30T09:00:00Z", "in_progress", 5_000, ends_at="2026-07-02T09:00:00Z"
@@ -264,21 +258,12 @@ def test_unknown_maintenance_planned_transfer_and_boundaries(store: Store) -> No
             (planned, north, south),
         )
     # Half-open: ending exactly at as_of frees, starting exactly blocks.
-    insert_reservation(
+    seed_reservations(
         store,
-        customer,
-        [(touching, 10_000)],
-        starts_at="2026-06-30T09:00:00Z",
-        ends_at=AS_OF,
-        quoted_cents=10_000,
-    )
-    insert_reservation(
-        store,
-        customer,
-        [(starting, 10_000)],
-        starts_at=AS_OF,
-        ends_at="2026-07-02T09:00:00Z",
-        quoted_cents=10_000,
+        [
+            (customer, [(touching, 10_000)], "2026-06-30T09:00:00Z", AS_OF, 10_000),
+            (customer, [(starting, 10_000)], AS_OF, "2026-07-02T09:00:00Z", 10_000),
+        ],
     )
     assert unknown and planned
     report = fleet_availability_report(store, as_of=AS_OF, horizon_days=7)

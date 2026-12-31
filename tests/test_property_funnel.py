@@ -4,10 +4,12 @@
 # fmt: off
 import random; from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_asset, insert_category,
+from conftest import (audit_count, insert_asset, insert_category,
     insert_customer, insert_depot, raises_code, run_cli_json, seed_cli,
     UTC, md_h as M, stamp_or_none as stamp,
 )
+from cli_law_helpers import (assert_bad_instants_refused, assert_cli_law_tail,
+    bad_instants, broken_tz_instants)
 from kitward import booking_funnel as funnel
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -221,13 +223,9 @@ def test_boundaries_validation_and_single(store: Store) -> None:
     for bad_limit in (0, 1001, True, 1.5, "2", 10**5000):
         with raises_code(ValidationError, "bad_int"): funnel.funnel_report(store, start, end,
             limit=bad_limit)  # type: ignore[arg-type]
-    for bad in ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00,500Z", "2026-02-01T09:00:00",
-                "2026-02-01", "", "x" * 5000, None, 20260201, datetime(2026, 2, 1),
-                *(datetime(2026, 2, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
-                datetime(2026, 2, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True): funnel.funnel_report(
-                store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: funnel.funnel_report(store, s, e),
+        bad_instants(start, "2026-02-01T09:00:00,500Z", None,
+                     *broken_tz_instants(start)), (start, end))
     with raises_code(NotFoundError, "customer_not_found"):
         funnel.customer_funnel(store, "NOPE", start, end)
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -239,10 +237,9 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "booking-funnel-rows", *window,
                               "--depot", "MAIN", "--limit", "1")
     assert code == 0 and [row["stage"] for row in rows] == STAGES
-    for extra, want_code, error in ((("--depot", "EAST"), 1, "depot_not_found"),
-                                    (("--limit", "0"), 2, "bad_int")):
-        code, payload = run_cli_json(db, capsys, "report", "booking-funnel", *window, *extra)
-        assert code == want_code and payload["error"] == error
-    code, payload = run_cli_json(db, capsys, "report", "booking-funnel", "--from",
-        "2026-03-01T00:00:00Z", "--to", "2026-02-01T00:00:00Z")
-    assert code == 2 and payload["error"] == "bad_window"
+    assert_cli_law_tail(db, capsys, ("report", "booking-funnel", *window),
+        not_found=((("--depot", "EAST"), "depot_not_found"),),
+        bad_int=(("--limit", "0"),),
+        bad_window=("report", "booking-funnel",
+                    "--from", "2026-03-01T00:00:00Z",
+                    "--to", "2026-02-01T00:00:00Z"))

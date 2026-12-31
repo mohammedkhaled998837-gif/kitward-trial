@@ -39,6 +39,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as _DAY
+from kitward.asset_report_support import assign_ranks as _assign_ranks
 from kitward.depot_profitability_data import UNATTRIBUTED as _UNATTRIBUTED
 from kitward.depot_profitability_data import Instant
 from kitward.depot_profitability_data import band as _band
@@ -49,6 +50,7 @@ from kitward.depot_profitability_data import moment as _moment
 from kitward.depot_profitability_data import percent as _percent
 from kitward.depot_profitability_data import window_rows as _window_rows
 from kitward.errors import ValidationError
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import TrendCall, depot_single_fn, trend_report
@@ -236,8 +238,7 @@ def depot_profitability_report(call: TrendCall) -> dict[str, Any]:
             str(e["depot_code"]),
         ),
     )
-    for position, entry in enumerate(ranked, start=1):
-        entry["rank"] = position
+    _assign_ranks(ranked)
     selected, truncated = ranked, False
     if checked_limit is not None and len(selected) > checked_limit:
         selected, truncated = selected[:checked_limit], True
@@ -321,14 +322,12 @@ def depot_profitability(
 
 def depot_profitability_rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One scalar row per depot; foreign mappings refused ``bad_report``."""
-    depots = report.get("depots") if isinstance(report, Mapping) else None
-    if not isinstance(depots, list) or not all(
-        isinstance(e, Mapping) and "depot_code" in e and "economic_profit_cents" in e
-        for e in depots
-    ):
-        raise ValidationError(
-            "report did not come from depot_profitability_report", code="bad_report"
-        )
+    depots = _checked_report_entries(
+        report,
+        "depots",
+        "report did not come from depot_profitability_report",
+        ("depot_code", "economic_profit_cents"),
+    )
     rows = []
     for entry in depots:
         row = {k: v for k, v in entry.items() if not isinstance(v, (dict, list))}

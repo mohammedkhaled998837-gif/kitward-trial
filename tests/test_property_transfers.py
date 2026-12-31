@@ -37,7 +37,9 @@ from conftest import (
     insert_reservation,
     insert_transfer,
     raises_code,
+    rental_row,
     stamp,
+    tables_snapshot,
     unchanged,
 )
 from kitward.errors import ConflictError, StateError, ValidationError
@@ -81,35 +83,7 @@ def make_asset(
 
 def snapshot(store: Store) -> tuple[Any, ...]:
     """Every row a transfer operation could touch, in a fixed order."""
-    transfers = [
-        (
-            row["id"],
-            row["asset_id"],
-            row["from_depot_id"],
-            row["to_depot_id"],
-            row["starts_at"],
-            row["ends_at"],
-            row["status"],
-            row["note"],
-        )
-        for row in store.fetch_all("SELECT * FROM transfers ORDER BY id")
-    ]
-    assets = [
-        (row["code"], row["depot_id"], row["status"])
-        for row in store.fetch_all("SELECT * FROM assets ORDER BY code")
-    ]
-    depots = [
-        (row["code"], row["active"])
-        for row in store.fetch_all("SELECT * FROM depots ORDER BY code")
-    ]
-    audit = [
-        (row["actor"], row["action"], row["entity"], row["entity_id"], row["detail"])
-        for row in store.fetch_all("SELECT * FROM audit_log ORDER BY id")
-    ]
-    rentals = [
-        (row["id"], row["status"]) for row in store.fetch_all("SELECT * FROM rentals ORDER BY id")
-    ]
-    return (transfers, assets, depots, audit, rentals)
+    return tables_snapshot(store, "transfers", "assets", "depots", "audit_log", "rentals")
 
 
 def asset_depot(store: Store, code: str) -> str:
@@ -136,13 +110,15 @@ def seed_out_rental(store: Store, world: dict[str, int], asset_id: int, *, out: 
         status="fulfilled",
         quoted_cents=20000,
     )
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, "
-        "status, created_at) VALUES (?, '2025-06-01T09:00:00Z', '2025-06-03T09:00:00Z', "
-        "?, ?, '2025-06-01T09:00:00Z')",
-        (reservation, None if out else "2025-06-03T09:00:00Z", "out" if out else "returned"),
+    return rental_row(
+        store,
+        reservation,
+        checked_out_at="2025-06-01T09:00:00Z",
+        due_at="2025-06-03T09:00:00Z",
+        returned_at=None if out else "2025-06-03T09:00:00Z",
+        status="out" if out else "returned",
+        created_at="2025-06-01T09:00:00Z",
     )
-    return int(cursor.lastrowid or 0)
 
 
 # ---------------------------------------------------------------------------

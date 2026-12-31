@@ -3,23 +3,21 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import pytest
 
+from analytics_seeders import seed_pair_registry, seed_returned_rentals
 from conftest import (
     assert_validation_refusals,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
-    insert_maintenance_order,
     insert_payment,
-    insert_returned_rental,
     raises_code,
+    report_by_code,
+    seed_maintenance_orders,
 )
 from kitward import category_profitability, revenue_by_category
 from kitward.errors import NotFoundError, ValidationError
@@ -31,9 +29,7 @@ END = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
 @pytest.fixture()
 def world(store: Store) -> Store:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
-    insert_category(store, "EMPTY")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL", empty=True)
     customer = insert_customer(store, "CUST-1")
     # Replacement values are exact multiples of a 10-year daily charge:
     # GEN-1 1,000/day, GEN-2 500/day, DRILL-1 200/day over 28 days.
@@ -47,64 +43,36 @@ def world(store: Store) -> Store:
     )
 
     # Cross-category hire: charges split evenly, remainder cent to the
-    # first line by depot then asset code (GEN-1 in NORTH).
-    insert_returned_rental(
+    # first line by depot then asset code (GEN-1 in NORTH). Rental 3
+    # has no lines: its charge is unattributed, not dropped.
+    seed_returned_rentals(
         store,
-        1,
-        customer,
-        [gen1, drill],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-09T09:00:00Z",
-        deposit_held_cents=50000,
+        [
+            (1, customer, [gen1, drill], "2026-02-02T09:00:00Z", "2026-02-09T09:00:00Z", 50000),
+            (2, customer, [gen2], "2026-02-02T09:00:00Z", "2026-02-04T09:00:00Z", 50000),
+            (3, customer, [], "2026-02-05T09:00:00Z", "2026-02-06T09:00:00Z", 0),
+        ],
     )
     insert_charge(store, 1, "rental", 30001, "2026-02-02T09:00:00Z")
     insert_charge(store, 1, "damage", 5000, "2026-02-09T09:00:00Z")
     insert_charge(store, 1, "damage", -1000, "2026-02-10T09:00:00Z")
     insert_charge(store, 1, "rental", 888888, "2026-03-01T00:00:00Z")  # excluded
-
-    insert_returned_rental(
-        store,
-        2,
-        customer,
-        [gen2],
-        checked_out_at="2026-02-02T09:00:00Z",
-        due_at="2026-02-04T09:00:00Z",
-        deposit_held_cents=50000,
-    )
     insert_charge(store, 2, "rental", 20000, "2026-02-02T09:00:00Z")
-
-    # A rental with no lines: its charge is unattributed, not dropped.
-    insert_returned_rental(
-        store,
-        3,
-        customer,
-        [],
-        checked_out_at="2026-02-05T09:00:00Z",
-        due_at="2026-02-06T09:00:00Z",
-        deposit_held_cents=0,
-    )
     insert_charge(store, 3, "other", 777, "2026-02-05T09:00:00Z")
     insert_payment(store, customer, 1, "writeoff", 2000, "2026-02-20T09:00:00Z")
     insert_payment(store, customer, 1, "deposit", 50000, "2026-02-02T09:00:00Z")
 
-    insert_maintenance_order(
-        store, gen1, "2026-02-05T09:00:00Z", "done", 7000, ends_at="2026-02-07T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, gen2, "2026-02-05T09:00:00Z", "scheduled", 999, ends_at="2026-02-06T09:00:00Z"
-    )
-    insert_maintenance_order(
-        store, drill, "2026-02-10T09:00:00Z", "done", 3000, ends_at="2026-02-11T09:00:00Z"
-    )
-    # Done, but starting before the window: recognised in January.
-    insert_maintenance_order(
-        store, gen1, "2026-01-31T09:00:00Z", "done", 555, ends_at="2026-02-01T09:00:00Z"
+    seed_maintenance_orders(
+        store,
+        [
+            (gen1, "2026-02-05T09:00:00Z", "done", 7000, "2026-02-07T09:00:00Z"),
+            (gen2, "2026-02-05T09:00:00Z", "scheduled", 999, "2026-02-06T09:00:00Z"),
+            (drill, "2026-02-10T09:00:00Z", "done", 3000, "2026-02-11T09:00:00Z"),
+            # Done, but starting before the window: recognised in January.
+            (gen1, "2026-01-31T09:00:00Z", "done", 555, "2026-02-01T09:00:00Z"),
+        ],
     )
     return store
-
-
-def _by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {row["category_code"]: row for row in report["categories"]}
 
 
 def test_exact_figures_and_ranking(world: Store) -> None:
@@ -120,7 +88,7 @@ def test_exact_figures_and_ranking(world: Store) -> None:
         (3, "unattributed"),
         (4, "POWER"),
     ]
-    rows = _by_code(report)
+    rows = report_by_code(report, "categories", "category_code")
 
     power = rows["POWER"]
     assert power["asset_count"] == 2

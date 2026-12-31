@@ -18,6 +18,7 @@ from conftest import (
     OffsetlessTz,
     WideTz,
     audit_count,
+    fulfilled_rental_row,
     raises_code,
     seed_fleet,
     seeded_fleet_store,
@@ -374,20 +375,13 @@ def test_horizon_inactive_and_midnight_exact(yard: Store) -> None:
 def make_job(store: Store, assets: list[int], scheduled: str, *, kind: str = "delivery",
              status: str = "scheduled", customer: int = 1) -> tuple[int, int]:
     with store.transaction() as conn:
-        reservation = conn.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, created_at) "
-            "VALUES (?, '2026-02-02T08:00:00Z', '2026-02-05T09:00:00Z', 'fulfilled', "
-            "'2026-01-01T00:00:00Z')", (customer,))
-        reservation_id = int(reservation.lastrowid or 0)
-        for asset in assets:
-            conn.execute(
-                "INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, "
-                "deposit_cents) VALUES (?, ?, 10000, 50000)", (reservation_id, asset))
-        rental = conn.execute(
-            "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, created_at) "
-            "VALUES (?, '2026-02-02T08:00:00Z', '2026-02-05T09:00:00Z', 'out', "
-            "'2026-01-01T00:00:00Z')", (reservation_id,))
-        rental_id = int(rental.lastrowid or 0)
+        _, rental_id = fulfilled_rental_row(
+            store, customer, starts_at="2026-02-02T08:00:00Z",
+            ends_at="2026-02-05T09:00:00Z",
+            reservation_created_at="2026-01-01T00:00:00Z",
+            checked_out_at="2026-02-02T08:00:00Z", due_at="2026-02-05T09:00:00Z",
+            returned_at=None, status="out", rental_created_at="2026-01-01T00:00:00Z",
+            asset_ids=assets)
         job = conn.execute(
             "INSERT INTO deliveries(rental_id, kind, address, scheduled_at, status, fee_cents, "
             "created_at) VALUES (?, ?, '14 Quarry Road', ?, ?, 1000, '2026-01-01T00:00:00Z')",

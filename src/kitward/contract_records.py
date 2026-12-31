@@ -14,8 +14,9 @@ from typing import Any
 
 from kitward.errors import StateError, ValidationError
 from kitward.markers import checked_cents, parse_detail
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.trend_support import guarded_moment
 from kitward.validation import optional_text, require_code, require_int
 
@@ -56,9 +57,9 @@ def _parse_contract(row: dict[str, Any]) -> dict[str, Any] | None:
             return None
         reference = optional_text(reference, field="reference", max_length=100)
         note = optional_text(note, field="note", max_length=500)
-        starts = moment(detail["starts_at"], field="starts_at")
-        ends = moment(detail["ends_at"], field="ends_at")
-        require_window(starts, ends, field="contract window")
+        starts, ends = checked_window_pair(
+            detail["starts_at"], detail["ends_at"], moment, window_field="contract window"
+        )
     except (KeyError, ValidationError):
         return None
     return {

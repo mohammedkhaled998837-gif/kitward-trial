@@ -1,0 +1,154 @@
+"""Case 17: cancel an entry and rewrite it backdated.
+
+Hand numbers (cents): one rental day at 25.00 = 2500, plus a charge of
+100.00 dated 2026-11-20, so the November statement closes at 12500.
+On 2026-12-11 the charge is cancelled (-10000 dated that day) and the
+operator tries to rewrite it dated 2026-11-20 with different wording,
+dated 2026-11-20 under a different kind, and dated 2026-11-19. In no
+variant may the November statement count both entries (it would close
+at 22500); the rewrite is refused with the command that records the
+replacement on the cancellation day instead, kind and note included.
+Following that command leaves November at 12500 and December opening
+12500, lines -10000 and +10000, closing 12500: the difference shows
+only from 11 December. A genuine second purchase of 100.00 on
+2026-11-20, with no cancellation, enters normally and November then
+closes at 22500 because two purchases really happened.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from conftest import Capsys, cli_ok, run_cli_json
+
+NOV = ("--from", "2026-11-01T00:00:00Z", "--to", "2026-12-01T00:00:00Z")
+DEC = ("--from", "2026-12-01T00:00:00Z", "--to", "2027-01-01T00:00:00Z")
+
+
+def _world(db: str, capsys: Capsys) -> object:
+    def ok(*args: str) -> object:
+        return cli_ok(db, capsys, *args)
+
+    ok("init")
+    ok("depot", "add", "--code", "MAIN", "--name", "Main depot")
+    ok("category", "add", "--code", "TOOLS", "--name", "Tools")
+    ok(
+        "asset",
+        "add",
+        "--code",
+        "DRILL-1",
+        "--name",
+        "Rotary drill",
+        "--category",
+        "TOOLS",
+        "--depot",
+        "MAIN",
+        "--daily-rate",
+        "25.00",
+        "--deposit",
+        "0",
+        "--replacement",
+        "450.00",
+    )
+    ok("customer", "add", "--code", "CUST-1", "--name", "Example Customer")
+    ok(
+        "reservation",
+        "create",
+        "--customer",
+        "CUST-1",
+        "--from",
+        "2026-11-18T09:00:00Z",
+        "--to",
+        "2026-11-19T09:00:00Z",
+        "--asset",
+        "DRILL-1",
+    )
+    ok("reservation", "confirm", "1")
+    ok("rental", "checkout", "1", "--at", "2026-11-18T09:00:00Z", "--deposit-held", "0")
+    ok("rental", "return", "1", "--at", "2026-11-19T09:00:00Z")
+    ok(
+        "rental",
+        "charge",
+        "1",
+        "--kind",
+        "other",
+        "--amount",
+        "100.00",
+        "--taxed",
+        "no",
+        "--at",
+        "2026-11-20T09:00:00Z",
+        "--note",
+        "fuel",
+    )
+    return ok
+
+
+def _charge(kind: str, amount: str, at: str, note: str) -> tuple[str, ...]:
+    return (
+        "rental",
+        "charge",
+        "1",
+        "--kind",
+        kind,
+        "--amount",
+        amount,
+        "--taxed",
+        "no",
+        "--at",
+        at,
+        "--note",
+        note,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "at", "note"),
+    [
+        ("other", "2026-11-20T09:00:00Z", "diesel"),
+        ("delivery", "2026-11-20T09:00:00Z", "fuel"),
+        ("other", "2026-11-19T09:00:00Z", "fuel"),
+    ],
+)
+def test_backdated_rewrite_after_cancellation_refused(
+    db: str, capsys: Capsys, kind: str, at: str, note: str
+) -> None:
+    ok = _world(db, capsys)  # type: ignore[operator]
+
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 12500
+
+    ok(*_charge("other", "-100.00", "2026-12-11T09:00:00Z", "cancelled fuel"))
+
+    code, document = run_cli_json(db, capsys, *_charge(kind, "100.00", at, note))
+    assert code != 0
+    assert document["error"] == "backdated_rewrite"
+    message = document["message"]
+    # The refusal names the command that actually fixes it, with the new
+    # kind and wording, dated the cancellation day.
+    assert f"rental charge 1 --kind {kind} --amount 100.00 --taxed no" in message
+    assert "--at 2026-12-11T09:00:00Z" in message
+    assert note in message
+
+    # Nothing was written: November still counts the entry once.
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 12500
+
+    ok(*_charge(kind, "100.00", "2026-12-11T09:00:00Z", note))
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 12500
+    december = ok("report", "statement", "CUST-1", *DEC)
+    assert december["opening_balance_cents"] == 12500
+    assert [(line["kind"], line["amount_cents"]) for line in december["lines"]] == [
+        ("other", -10000),
+        (kind, 10000),
+    ]
+    assert december["closing_balance_cents"] == 12500
+
+
+def test_genuine_second_purchase_same_day_enters(db: str, capsys: Capsys) -> None:
+    ok = _world(db, capsys)  # type: ignore[operator]
+
+    ok(*_charge("other", "100.00", "2026-11-20T10:00:00Z", "second purchase"))
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 22500

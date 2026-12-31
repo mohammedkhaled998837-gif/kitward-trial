@@ -1,15 +1,16 @@
 """Property depot growth: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import math; import random; from datetime import datetime, timedelta, timezone
+import math; from datetime import datetime, timedelta, timezone
 from fractions import Fraction; import pytest
-from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot, insert_charge, raises_code, run_cli_json, UTC,
+from conftest import (assert_validation_refusals, insert_asset, insert_category, insert_customer, insert_depot, insert_charge, raises_code, run_cli_json, UTC,
     fraction_2dp_or_none as present, stamp,
     md_h as D,
     merged_seconds as merged,
-    unchanged, percent_2dp as share, growth_percent_2dp as growth_pct, seed_depot_cli_hires,
+    percent_2dp as share, growth_percent_2dp as growth_pct, seed_depot_cli_hires,
 )
+from cli_law_helpers import assert_bad_limits_refused, assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, seed_fulfilled_rental, sweep_cases, assert_bad_instants_refused, seeded_unchanged, insert_reservation_lines
 from kitward import depot_growth as growth
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 def band(cur, prior):
@@ -52,12 +53,13 @@ def seed(store):
         def reservation(lines, customer, starts, ends, status):
             rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
                 (customers[customer], stamp(starts), stamp(ends), status, stamp(starts))).lastrowid)
-            for line in lines: ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, assets[line]))
+            insert_reservation_lines(ex, rid, [(assets[line], 10000, 0) for line in lines])
             return rid
         for lines, customer, out, due in HIRES:
-            rid = reservation(lines, customer, out, due, "fulfilled")
-            rentals.append(int(ex("INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, deposit_held_cents, created_at) VALUES (?, ?, ?, ?, 'returned', 0, ?)",
-                (rid, stamp(out), stamp(due), stamp(due), stamp(out))).lastrowid))
+            rid, rental = seed_fulfilled_rental(store, customers[customer], out,
+                due, due)
+            insert_reservation_lines(ex, rid, [(assets[line], 10000, 0) for line in lines])
+            rentals.append(rental)
         for lines, starts, ends, status in EXTRA: reservation(lines, 0, starts, ends, status)
     for rental, amount, at in CHARGES: insert_charge(store, rentals[rental], "rental", amount, stamp(at))
     return store
@@ -146,16 +148,16 @@ def model(start, end, limit=None):
         "by_month": [{"month": name, "gross_cents": v[0], "credits_cents": v[1], "net_cents": v[0] - v[1], "charge_count": v[2]}
             for name, v in sorted(months.items())]}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260214)
+    with seeded_unchanged(store, seed):
         fixed = [(D(2, 1), D(3, 1)), (D(3, 1), D(3, 29)), (D(1, 1), D(4, 1)), (D(4, 1), D(5, 20)), (D(6, 1), D(6, 8)),
             (D(12, 15, y=2025), D(1, 15)), (D(2, 2), D(2, 3)), (D(1, 1), D(1, 1, y=2027))]
-        cases = [(s, e, limit) for (s, e), limit in zip(fixed, (None, 1, None, 2, None, 1000, None, None), strict=True)]
-        for _ in range(160):
-            start = D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))
-            cases.append((start, start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
-                rng.choice((None, 1, 2, 3, 1000))))
+        cases, _ = sweep_cases([(s, e, limit) for (s, e), limit in zip(fixed,
+                (None, 1, None, 2, None, 1000, None, None), strict=True)],
+            lambda rng: ((start := D(12, 15, y=2025) + timedelta(days=rng.randrange(170),
+                hours=rng.choice((0, 1, 7, 23)))),
+                start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)),
+                    hours=rng.choice((0, 3, 11))), rng.choice((None, 1, 2, 3, 1000))),
+            seed=20260214)
         bands: set[str] = set(); reasons: set[str] = set()
         cnt = dict.fromkeys(("truncated", "annualised", "share_none", "unattributed", "negative_net", "fleet_growing", "empty_months"), 0)
         for start, end, limit in cases:
@@ -187,8 +189,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         "contribution_percent", "revenue_share_percent", "booked_days", "prior_booked_days", "hires", "prior_hires",
         "rentable_asset_count", "prior_rentable_asset_count")
     rows = growth.growth_rows(expected); assert rows == [{key: e[key] for key in keys} | {"reasons": ";".join(e["reasons"])} for e in expected["depots"]]
-    for foreign in ({}, {"depots": "x"}, {"depots": [42]}, [], {"depots": [{"name": "x"}]}):
-        with raises_code(ValidationError, "bad_report"): growth.growth_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(growth.growth_rows, {}, {"depots": "x"}, {"depots": [42]}, [], {"depots": [{"name": "x"}]})
     for entry in expected["depots"]:
         assert growth.depot_growth(store, f"  {entry['depot_code']}  ", start, end) == {
             "starts_at": stamp(start), "ends_at": stamp(end), "prior_starts_at": expected["prior_starts_at"],
@@ -202,15 +203,10 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
     for args, error, code in ((("bad code!", end, start), ValidationError, "bad_code"),
             (("NOWHERE", end, start), ValidationError, "bad_window"), (("north", start, end), NotFoundError, "depot_not_found")):
         with raises_code(error, code): growth.depot_growth(store, *args)
-    for bad_limit in (0, -1, 1001, True, 1.5, "2", 10**5000):
-        with raises_code(ValidationError, "bad_int"): growth.growth_report(store, start, end, limit=bad_limit)  # type: ignore[arg-type]
+    assert_bad_limits_refused(lambda bad: growth.growth_report(store, start, end, limit=bad))
     for args in ((end, start), (start, start)):
         with raises_code(ValidationError, "bad_window"): growth.growth_report(store, *args)
-    bad_instants = ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, None, 7,
-        b"2026-02-01T09:00:00Z", start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz()))
-    for bad in bad_instants:
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True): growth.growth_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: growth.growth_report(store, s, e), bad_instants(start, None, 7, b"2026-02-01T09:00:00Z"), (start, end))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     opened = seed_depot_cli_hires(db, capsys)
     expected = growth.growth_report(opened, D(2, 1), D(3, 1)); opened.close(); args = ("report", "depot-growth", "--from", stamp(D(2, 1)), "--to", stamp(D(3, 1)))
@@ -218,8 +214,7 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, payload = run_cli_json(db, capsys, "report", "depot-growth-rows", "--from",
         "2026-02-01T11:00:00+02:00", "--to", stamp(D(3, 1)), "--limit", "1")
     assert code == 0 and payload == growth.growth_rows({**expected, "depots": expected["depots"][:1]})
-    code, payload = run_cli_json(db, capsys, *args, "--limit", "0"); assert code == 2 and payload["error"] == "bad_int"
-    code, payload = run_cli_json(db, capsys, "report", "depot-growth", "--from", stamp(D(3, 1)), "--to", stamp(D(2, 1)))
-    assert code == 2 and payload["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "depot-growth", "--from", "junk", "--to", stamp(D(3, 1)))
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, args,
+        bad_int=(("--limit", "0"),),
+        window_refusals=(("report", "depot-growth"),
+                         stamp(D(2, 1)), stamp(D(3, 1))))

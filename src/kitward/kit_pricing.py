@@ -58,7 +58,7 @@ from datetime import datetime
 from typing import Any
 
 from kitward import pricing, selection
-from kitward.errors import NotFoundError, ValidationError
+from kitward.errors import ValidationError
 from kitward.kit_pricing_blockers import blockers as _blockers
 from kitward.kit_pricing_support import allocate as _allocate
 from kitward.kit_pricing_support import bundle_daily_rate as _bundle_daily_rate
@@ -103,19 +103,7 @@ def kit_price_preview(
     cleaned = require_code(kit_code, field="kit code")
     starts_text, ends_text = selection.checked_window(starts_at, ends_at)
     rule = pricing.checked_pricing_rule(pricing_rule)
-    kit = store.fetch_one("SELECT id, code, name FROM kits WHERE code = ?", (cleaned,))
-    if kit is None:
-        raise NotFoundError(f"no kit with code {cleaned!r}", code="kit_not_found")
-    rows = store.fetch_all(
-        "SELECT a.id, a.code, a.name, a.status, a.daily_rate_cents, a.deposit_cents, "
-        "c.code AS category_code, d.code AS depot_code "
-        "FROM kit_items AS ki "
-        "JOIN assets AS a ON a.id = ki.asset_id "
-        "JOIN categories AS c ON c.id = a.category_id "
-        "JOIN depots AS d ON d.id = a.depot_id "
-        "WHERE ki.kit_id = ? ORDER BY a.code",
-        (kit["id"],),
-    )
+    kit, rows = selection.kit_component_rows(store, cleaned)
     rates = [int(row["daily_rate_cents"]) for row in rows]
     deposits = [int(row["deposit_cents"]) for row in rows]
     component_daily = sum(rates)

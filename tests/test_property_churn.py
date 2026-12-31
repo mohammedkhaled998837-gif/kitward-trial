@@ -18,10 +18,14 @@ from conftest import (
     BrokenTz,
     OffsetlessTz,
     WideTz,
+    charge_row,
+    fulfilled_rental_row,
     hire_cli,
     insert_customer,
+    payment_row,
     raises_code,
     report_cli,
+    reservation_row,
     return_rental_cli,
     run_cli_json,
     seed_cli,
@@ -61,41 +65,32 @@ class World:
     def rental(self, code: str, checkout: datetime, returned: datetime | None,
                charges: list[tuple[datetime, int]] | None = None, *, deposit: int = 0) -> int:
         cid = self.customers[code]["id"]
-        cur = self.store.connection.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-            "deposit_cents, created_at) VALUES (?, ?, ?, 'fulfilled', 0, ?, ?)",
-            (cid, _text(checkout), _text(returned or checkout + 7 * DAY), deposit, _text(checkout)))
-        rid = int(cur.lastrowid or 0)
-        cur = self.store.connection.execute(
-            "INSERT INTO rentals(reservation_id, checked_out_at, due_at, returned_at, status, "
-            "deposit_held_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (rid, _text(checkout), _text(returned or checkout + 7 * DAY),
-             _text(returned) if returned else None, "returned" if returned else "out",
-             deposit, _text(checkout)))
-        rental_id = int(cur.lastrowid or 0)
+        _, rental_id = fulfilled_rental_row(
+            self.store, cid, starts_at=_text(checkout),
+            ends_at=_text(returned or checkout + 7 * DAY), deposit_cents=deposit,
+            reservation_created_at=_text(checkout), checked_out_at=_text(checkout),
+            due_at=_text(returned or checkout + 7 * DAY),
+            returned_at=_text(returned) if returned else None,
+            status="returned" if returned else "out", deposit_held_cents=deposit,
+            rental_created_at=_text(checkout))
         kinds = ("rental", "late", "damage", "cleaning", "delivery", "other")
         for index, (created, amount) in enumerate(charges or []):
-            self.store.connection.execute(
-                "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at) "
-                "VALUES (?, ?, ?, '', ?)",
-                (rental_id, kinds[index % len(kinds)], amount, _text(created)))
+            charge_row(self.store, rental_id, kinds[index % len(kinds)], amount,
+                       _text(created))
         self.customers[code]["rentals"].append(
             {"checkout": checkout, "returned": returned, "charges": charges or []})
         return rental_id
 
     def booking(self, code: str, starts: datetime, status: str) -> None:
-        self.store.connection.execute(
-            "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-            "deposit_cents, created_at) VALUES (?, ?, ?, ?, 10000, 0, ?)",
-            (self.customers[code]["id"], _text(starts), _text(starts + 2 * DAY), status,
-             "2026-06-01T09:00:00Z"))
+        reservation_row(self.store, self.customers[code]["id"], [],
+                        created_at="2026-06-01T09:00:00Z", starts_at=_text(starts),
+                        ends_at=_text(starts + 2 * DAY), status=status,
+                        quoted_cents=10000)
         self.customers[code]["bookings"].append((starts, status))
 
     def payment(self, code: str, rental_id: int, kind: str, amount: int, created: datetime) -> None:
-        self.store.connection.execute(
-            "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, method, note, "
-            "created_at) VALUES (?, ?, ?, ?, '', '', ?)",
-            (self.customers[code]["id"], rental_id, kind, amount, _text(created)))
+        payment_row(self.store, self.customers[code]["id"], rental_id, kind, amount,
+                    _text(created))
 
     def model(self, as_of: datetime, at_risk: int = 90, churned: int = 180) -> dict[str, Any]:
         rows = []

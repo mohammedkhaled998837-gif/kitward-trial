@@ -41,7 +41,8 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
-from kitward.asset_report_support import single_asset_entry
+from kitward.asset_report_support import asset_head, single_asset_entry
+from kitward.asset_report_support import limited_asset_fields as _limited_asset_fields
 from kitward.maintenance_effectiveness_scoring import checked_filters as _checked_filters
 from kitward.maintenance_effectiveness_scoring import checked_window as _checked_window
 from kitward.maintenance_effectiveness_scoring import rollup_by
@@ -102,11 +103,7 @@ def maintenance_roi_report(call: TrendCall) -> dict[str, Any]:
         )
         entries.append(
             {
-                "asset_code": asset["code"],
-                "name": asset["name"],
-                "depot_code": asset["depot_code"],
-                "category_code": asset["category_code"],
-                "status": asset["status"],
+                **asset_head(asset),
                 "daily_rate_cents": asset["daily_rate_cents"],
                 **_finish(bucket),
             }
@@ -155,12 +152,7 @@ def maintenance_roi_report(call: TrendCall) -> dict[str, Any]:
         "window_seconds": int((end - start).total_seconds()),
         "depot_code": depot_filter,
         "category_code": category_filter,
-        "assets": entries[:limit] if limit is not None else entries,
-        "asset_count": len(entries),
-        "truncated": limit is not None and len(entries) > limit,
-        "by_band": {band: sum(1 for e in entries if e["band"] == band) for band in BANDS},
-        "by_depot": rollup("depot_code"),
-        "by_category": rollup("category_code"),
+        **_limited_asset_fields(entries, limit, BANDS, rollup),
         "by_kind": by_kind,
         "by_month": by_month,
         "totals": totals,

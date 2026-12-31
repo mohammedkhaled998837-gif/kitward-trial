@@ -1,14 +1,15 @@
 """Property segments: exact RFM model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702, SIM905, B905 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702, SIM905, B905 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction; import pytest
-from conftest import (BrokenTz, OffsetlessTz, WideTz, audit_count, insert_charge,
-    insert_customer, raises_code, run_cli_json, seed_cli,
+from conftest import (audit_count, insert_charge,
+    insert_customer, raises_code, run_cli_json,
     UTC,
     fraction_2dp as rnd, stamp, md_h as M, percent_2dp as percent,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, broken_tz_instants, assert_bad_instants_refused, sweep_cases, seed_cli_customer
 from kitward import customer_segments as seg
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 CUSTOMERS = [("ALPHA-1", 0), ("BRAVO-1", 0), ("CHARLIE-1", 1), ("DELTA-1", 0),
@@ -132,10 +133,9 @@ def model(moment, limit=None):
                 "high_value_count": sum(1 for r in rated if r["high_value"]),
                 "segment_counts": counts}}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    world(store); before = audit_count(store); rng = random.Random(20261227)
+    world(store); before = audit_count(store)
     fixed = [M(1, 1), M(1, 7), M(1, 7, 8), M(6, 25), M(6, 30), M(7, 1), M(7, 12), M(7, 15)]
-    moments = fixed + [M(1, 1) + timedelta(days=rng.randrange(0, 196),
-                                            hours=rng.randrange(0, 24)) for _ in range(160)]
+    moments, _ = sweep_cases(fixed, lambda rng: M(1, 1) + timedelta(days=rng.randrange(0, 196), hours=rng.randrange(0, 24)), seed=20261227)
     seen = {"segments": set(), "truncated": 0, "never": 0, "negative": 0, "high": 0,
             "champions": 0, "empty_rated": 0, "tie_cell": 0}
     for index, moment in enumerate(moments):
@@ -185,18 +185,12 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
             "recency_score completed_rentals frequency_score monetary_cents monetary_score "
             "high_value").split()
     assert seg.segment_rows(report) == [{k: r[k] for k in keys} for r in report["customers"]]
-    for foreign in ({}, {"customers": "x"}, [], None, {"customers": [{"customer_code": "X-1"}]},
-                    {"customers": [{"segment": "lost"}]}):
-        with raises_code(ValidationError, "bad_report"): seg.segment_rows(foreign)  # type: ignore
+    assert_foreign_rows_refused(seg.segment_rows, {}, {"customers": "x"}, [], None,
+        {"customers": [{"customer_code": "X-1"}]}, {"customers": [{"segment": "lost"}]})
     for bad_limit in (0, 1001, -1, True, 1.5, "3", 10**5000):
         with raises_code(ValidationError, "bad_int", short=True):  # limit judged before as_of
             seg.segment_report(store, as_of="junk", limit=bad_limit)  # type: ignore
-    for bad in ("2026-07-01T09:00:00.500Z", "2026-07-01T09:00:00", "2026-07-01", "", "x" * 5000,
-                20260701, datetime(2026, 7, 1),
-                *(datetime(2026, 7, 1, tzinfo=t()) for t in (OffsetlessTz, BrokenTz, WideTz)),
-                datetime(2026, 7, 1, 9, 0, 0, 500000, tzinfo=UTC)):
-        with raises_code(ValidationError, "bad_time", short=True):
-            seg.segment_report(store, as_of=bad)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda bad: seg.segment_report(store, as_of=bad), bad_instants(moment, *broken_tz_instants(moment)))
     with raises_code(ValidationError, "bad_code"):  # code shape before as_of
         seg.customer_segment(store, "not a code", as_of="junk")
     with raises_code(NotFoundError, "customer_not_found"):
@@ -205,8 +199,7 @@ def test_boundaries_validation_rows_single(store: Store) -> None:
         seg.customer_segment(store, "GOLF-1", as_of=moment)
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     from conftest import insert_returned_rental
-    seed_cli(db, capsys)
-    opened = Store.open(db); cust = int(opened.fetch_one("SELECT id FROM customers", ())["id"])  # type: ignore
+    opened, cust = seed_cli_customer(db, capsys)
     insert_returned_rental(opened, 900, cust, [], checked_out_at="2026-06-23T09:00:00Z",
                            due_at="2026-06-25T09:00:00Z", deposit_held_cents=0)
     insert_charge(opened, 900, "rental", 20001, "2026-06-23T09:00:00Z")
@@ -218,10 +211,7 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, rows = run_cli_json(db, capsys, "report", "customer-segment-rows",
                               "--at", "2026-07-01T11:00:00+02:00", "--limit", "1")
     assert code == 0 and rows == seg.segment_rows(expected)
-    for extra in (("--limit", "0"), ("--limit", "1001")):
-        code, payload = run_cli_json(db, capsys, "report", "customer-segments",
-                                     "--at", "2026-07-01T09:00:00Z", *extra)
-        assert code == 2 and payload["error"] == "bad_int"
-    with pytest.raises(SystemExit) as caught:
-        run_cli_json(db, capsys, "report", "customer-segments", "--at", "junk")
-    assert caught.value.code == 2
+    at = ("report", "customer-segments", "--at", "2026-07-01T09:00:00Z")
+    assert_cli_law_tail(db, capsys, at,
+        bad_int=(("--limit", "0"), ("--limit", "1001")),
+        junk=(("report", "customer-segments", "--at", "junk"),))

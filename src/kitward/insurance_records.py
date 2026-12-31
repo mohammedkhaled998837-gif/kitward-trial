@@ -15,8 +15,9 @@ from typing import Any
 
 from kitward.errors import StateError, ValidationError
 from kitward.markers import Instant, asset_row, checked_cents, parse_detail, stored_moment
+from kitward.reports_support import checked_window_pair
 from kitward.store import Store
-from kitward.timeparse import format_instant, require_window
+from kitward.timeparse import format_instant
 from kitward.validation import require_text
 
 # Policies are audit rows under this action; see kitward.insurance.
@@ -65,9 +66,9 @@ def parse_policy(row: dict[str, Any]) -> dict[str, Any] | None:
         policy_number = require_text(detail["policy_number"], field="policy_number", max_length=100)
         premium = checked_cents(detail["premium_cents"], field="premium_cents")
         excess = checked_cents(detail["excess_cents"], field="excess_cents")
-        starts = moment(detail["starts_at"], field="starts_at")
-        ends = moment(detail["ends_at"], field="ends_at")
-        require_window(starts, ends, field="policy window")
+        starts, ends = checked_window_pair(
+            detail["starts_at"], detail["ends_at"], moment, window_field="policy window"
+        )
     except (KeyError, ValidationError):
         return None
     return {

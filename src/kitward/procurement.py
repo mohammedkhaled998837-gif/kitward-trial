@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from kitward.errors import NotFoundError, StateError, ValidationError
+from kitward.errors import StateError, ValidationError
 from kitward.procurement_checks import checked_int as _checked_int
 from kitward.procurement_checks import checked_lines as _checked_lines
 from kitward.procurement_checks import checked_optional_text as _checked_optional_text
@@ -38,7 +38,7 @@ from kitward.procurement_queries import (
 )
 from kitward.procurement_queries import order_dict as _order_dict
 from kitward.procurement_queries import order_row as _order_row
-from kitward.store import Store, utc_now
+from kitward.store import Store, coded_id, utc_now
 from kitward.store import now_text as _now
 from kitward.timeparse import format_instant
 from kitward.validation import require_actor
@@ -89,14 +89,7 @@ def create_purchase_order(
             )
         category_ids = []
         for line in checked:
-            category = store.fetch_one(
-                "SELECT id FROM categories WHERE code = ?", (line.category_code,)
-            )
-            if category is None:
-                raise NotFoundError(
-                    f"no category with code {line.category_code!r}", code="category_not_found"
-                )
-            category_ids.append(int(category["id"]))
+            category_ids.append(coded_id(store, "categories", line.category_code))
         cursor = conn.execute(
             "INSERT INTO purchase_orders(vendor_id, status, ordered_at, expected_at, note, "
             "created_at) VALUES (?, 'draft', NULL, ?, ?, ?)",

@@ -1,15 +1,16 @@
 """Property depot profitability: exact model sweep, boundaries, CLI law."""
 
-# ruff: noqa: S311, I001, E501, E701, E702 -- packed size cap
+# ruff: noqa: I001, E501, E701, E702 -- packed size cap
 # fmt: off
-import random; from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction; from typing import Any; import pytest
-from conftest import (assert_validation_refusals, OffsetlessTz, audit_count, insert_asset, insert_category, insert_customer, insert_depot,
+from conftest import (assert_validation_refusals, insert_asset, insert_category, insert_customer, insert_depot,
     insert_charge, insert_maintenance_order, insert_payment, insert_returned_rental, raises_code, run_cli_json, UTC,
     fraction_2dp_or_none as present, stamp,
     md_h as D,
-    unchanged, percent_2dp as pct, seed_depot_cli_hires,
+    percent_2dp as pct, seed_depot_cli_hires,
 )
+from cli_law_helpers import assert_cli_law_tail, assert_foreign_rows_refused, bad_instants, assert_bad_instants_refused, seeded_unchanged, sweep_cases, insert_reservation_lines
 from kitward import depot_profitability as dp
 from kitward.errors import NotFoundError, ValidationError; from kitward.store import Store
 def band(net, econ):
@@ -44,7 +45,7 @@ def seed(store):
         for lines, starts, ends, status in EXTRA:
             rid = int(ex("INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, deposit_cents, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
                 (customers[0], stamp(starts), stamp(ends), status, stamp(starts))).lastrowid)
-            for line in lines: ex("INSERT INTO reservation_lines(reservation_id, asset_id, daily_rate_cents, deposit_cents) VALUES (?, ?, 10000, 0)", (rid, assets[line]))
+            insert_reservation_lines(ex, rid, [(assets[line], 10000, 0) for line in lines])
     for rental, amount, at in CHARGES: insert_charge(store, rental + 1, "rental", amount, stamp(at))
     for asset, starts, status, cost in MAINT: insert_maintenance_order(store, assets[asset], stamp(starts), status, cost, ends_at=stamp(starts + timedelta(days=1)))
     for rental, amount, at in WRITEOFFS:
@@ -156,15 +157,11 @@ def model(start, end, life=10, limit=None):
     return {"starts_at": stamp(start), "ends_at": stamp(end), "prior_starts_at": stamp(prior_start), "life_years": life, "band": band(net, econ),
         "flags": flags, "depots": selected, "depot_count": len(selected), "truncated": limit is not None and len(ranked) > limit, "totals": totals}
 def test_seeded_sweep_exact_model(store: Store) -> None:
-    seed(store)
-    with unchanged(store, audit_count):
-        rng = random.Random(20260214)
+    with seeded_unchanged(store, seed):
         cases = [(D(2, 1), D(3, 1), 10, None), (D(3, 1), D(3, 29), 5, 2), (D(1, 1), D(4, 1), 1, None), (D(4, 1), D(5, 20), 100, 1),
             (D(6, 1), D(6, 8), 10, None), (D(12, 15, y=2025), D(1, 15), 10, 1000), (D(2, 2), D(2, 3), 10, None), (D(1, 1), D(1, 1, y=2027), 10, 3)]
-        for _ in range(160):
-            start = D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))
-            cases.append((start, start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
-                rng.choice((1, 5, 10, 100)), rng.choice((None, 1, 2, 3, 1000))))
+        cases, _ = sweep_cases(cases, lambda rng: ((start := D(12, 15, y=2025) + timedelta(days=rng.randrange(170), hours=rng.choice((0, 1, 7, 23)))), start + timedelta(days=rng.choice((1, 3, 7, 14, 28, 45, 90, 120)), hours=rng.choice((0, 3, 11))),
+            rng.choice((1, 5, 10, 100)), rng.choice((None, 1, 2, 3, 1000))), seed=20260214)
         bands: set[str] = set(); reasons: set[str] = set(); cnt = dict.fromkeys(("truncated", "unattributed", "writeoffs", "negative_econ", "share_none", "prior_move"), 0)
         for start, end, life, limit in cases:
             expected = model(start, end, life, limit)
@@ -194,8 +191,7 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     assert dp.depot_profitability_report(store, start, end, life_years=1, limit=1000) == model(start, end, 1, 1000); assert dp.depot_profitability_report(store, start, end, life_years=100, limit=1) == model(start, end, 100, 1)
     assert dp.depot_profitability_rows(expected) == [{k: v for k, v in e.items() if not isinstance(v, (dict, list))} |
         {"reasons": ",".join(e["reasons"])} | {f"prior_{k}": v for k, v in e["prior"].items()} for e in expected["depots"]]
-    for foreign in ({}, {"depots": "x"}, {"depots": [{"depot_code": "NORTH"}]}, {"depots": [{"economic_profit_cents": 1}]}, []):
-        with raises_code(ValidationError, "bad_report"): dp.depot_profitability_rows(foreign)  # type: ignore[arg-type]
+    assert_foreign_rows_refused(dp.depot_profitability_rows, {}, {"depots": "x"}, {"depots": [{"depot_code": "NORTH"}]}, {"depots": [{"economic_profit_cents": 1}]}, [])
     for item in expected["depots"]:
         assert dp.depot_profitability(store, f"  {item['depot_code']}  ", start, end) == {"starts_at": stamp(start), "ends_at": stamp(end),
             "life_years": 10, "fleet_economic_profit_cents": expected["totals"]["economic_profit_cents"], **item}
@@ -215,11 +211,7 @@ def test_boundaries_validation_rows_single(store: Store, tmp_path: Any) -> None:
     for kwargs in ({"life_years": 0}, {"life_years": 101}, {"life_years": True}, {"life_years": 1.5}, {"life_years": "10"}, {"life_years": None},
             {"life_years": 10**5000}, {"limit": 0}, {"limit": -1}, {"limit": 1001}, {"limit": False}, {"limit": 1.5}, {"limit": "2"}, {"limit": 10**5000}):
         with raises_code(ValidationError, "bad_int"): dp.depot_profitability_report(store, start, end, **kwargs)  # type: ignore[arg-type]
-    bad_instants = ("2026-02-01T09:00:00.500Z", "2026-02-01T09:00:00", "2026-02-01", "", "x" * 5000, None, 7, b"2026-02-01T09:00:00Z",
-        start.replace(microsecond=1), start.replace(tzinfo=None), start.replace(tzinfo=OffsetlessTz()))
-    for bad in bad_instants:
-        for args in ((bad, end), (start, bad)):
-            with raises_code(ValidationError, "bad_time", short=True) as caught: dp.depot_profitability_report(store, *args)  # type: ignore[arg-type]
+    assert_bad_instants_refused(lambda s, e: dp.depot_profitability_report(store, s, e), bad_instants(start, None, 7, b"2026-02-01T09:00:00Z"), (start, end))
 def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     def extra(ex):  # direct-inserted maintenance and write-off
         ex("INSERT INTO maintenance_orders(asset_id, kind, starts_at, ends_at, status, cost_cents, created_at) VALUES (1, 'service', ?, ?, 'done', 4000, ?)",
@@ -230,8 +222,8 @@ def test_cli_law(db: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, payload = run_cli_json(db, capsys, *args); assert (code, payload) == (0, expected); assert payload["flags"] == ["writeoffs_present"] and payload["totals"]["writeoff_cents"] == 2500
     code, payload = run_cli_json(db, capsys, "report", "depot-profitability-rows", "--from", "2026-02-01T11:00:00+02:00", "--to", stamp(D(3, 1)), "--limit", "1")
     assert code == 0 and payload == dp.depot_profitability_rows({**expected, "depots": expected["depots"][:1]})
-    for extra in (("--limit", "0"), ("--life-years", "0"), ("--life-years", "101")):
-        code, payload = run_cli_json(db, capsys, *args, *extra); assert code == 2 and payload["error"] == "bad_int"
-    code, payload = run_cli_json(db, capsys, "report", "depot-profitability", "--from", stamp(D(3, 1)), "--to", stamp(D(2, 1))); assert code == 2 and payload["error"] == "bad_window"
-    with pytest.raises(SystemExit) as caught: run_cli_json(db, capsys, "report", "depot-profitability", "--from", "junk", "--to", stamp(D(3, 1)))
-    assert caught.value.code == 2
+    assert_cli_law_tail(db, capsys, args,
+        bad_int=(("--limit", "0"), ("--life-years", "0"),
+                 ("--life-years", "101")),
+        window_refusals=(("report", "depot-profitability"),
+                         stamp(D(2, 1)), stamp(D(3, 1))))

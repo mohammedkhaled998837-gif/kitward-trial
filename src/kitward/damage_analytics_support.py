@@ -13,10 +13,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
-from kitward.errors import ValidationError
 from kitward.timeparse import MAX_MONTHS as MAX_MONTHS
 from kitward.timeparse import Instant as Instant
-from kitward.timeparse import aware_instant
+from kitward.timeparse import aware_instant, month_labels
 from kitward.trend_support import percent as percent
 
 # Severity bands over recorded damage-event amounts, in cents.
@@ -74,18 +73,6 @@ def finish(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def months(start: datetime, end: datetime) -> list[str]:
-    keys = []
-    year, month = start.year, start.month
-    while (year, month) <= (end.year, end.month):
-        # The end month counts only when the window reaches into it.
-        if (year, month) == (end.year, end.month) and end == end.replace(
-            day=1, hour=0, minute=0, second=0
-        ):
-            break
-        keys.append(f"{year:04d}-{month:02d}")
-        month += 1
-        if month > 12:
-            year, month = year + 1, 1
-        if len(keys) > MAX_MONTHS:
-            raise ValidationError(f"window spans more than {MAX_MONTHS} months", code="bad_window")
-    return keys
+    # The end month counts only when the window reaches into it.
+    reaches_end_month = end != end.replace(day=1, hour=0, minute=0, second=0)
+    return month_labels(start, end, include_end_month=reaches_end_month, max_months=MAX_MONTHS)

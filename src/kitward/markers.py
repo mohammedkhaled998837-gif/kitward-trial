@@ -379,6 +379,40 @@ def asset_marker_rows(
     )
 
 
+def marker_register_entries(
+    store: Store,
+    action: str,
+    asset_id: int | None,
+    parse: Callable[[dict[str, Any]], dict[str, Any] | None],
+    fields: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """One register read: every marker of ``action``, oldest first.
+
+    Each entry states the asset identity first, then the register's
+    own ``fields`` in order (``None`` when the marker cannot be read),
+    then who registered it and whether it was readable, so every
+    listing and report agrees on the shape.
+    """
+    entries: list[dict[str, Any]] = []
+    for row in asset_marker_rows(store, (action,), asset_id):
+        parsed = parse(row)
+        entry: dict[str, Any] = {
+            "id": int(row["id"]),
+            "asset_code": row["asset_code"],
+            "asset_name": row["asset_name"],
+            "asset_status": row["asset_status"],
+            "category_code": row["category_code"],
+            "depot_code": row["depot_code"],
+        }
+        for field in fields:
+            entry[field] = parsed[field] if parsed else None
+        entry["registered_by"] = row["actor"]
+        entry["registered_at"] = row["created_at"]
+        entry["readable"] = parsed is not None
+        entries.append(entry)
+    return entries
+
+
 def detail_text(
     detail: dict[str, Any],
     field: str,

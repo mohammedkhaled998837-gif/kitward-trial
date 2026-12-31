@@ -43,6 +43,8 @@ from kitward.asset_age_profile_support import evaluation_instant as _evaluation_
 from kitward.asset_age_profile_support import percent as _percent
 from kitward.asset_age_profile_support import summary as _summary
 from kitward.asset_report_support import checked_int as _checked_int
+from kitward.asset_report_support import depot_category_rollups as _depot_category_rollups
+from kitward.asset_report_support import keyed_rollups as _keyed_rollups
 from kitward.asset_report_support import projected_rows_fn as _projected_rows_fn
 from kitward.asset_report_support import registered_filter as _registered_filter
 from kitward.asset_report_support import scoped_assets as _scoped_assets
@@ -129,28 +131,10 @@ def age_profile(
             }
         )
 
-    by_depot = []
-    for depot_row in store.fetch_all("SELECT code, active FROM depots ORDER BY code"):
-        if depot is not None and depot_row["code"] != depot:
-            continue
-        group = [entry for entry in entries if entry["depot_code"] == depot_row["code"]]
-        by_depot.append(
-            {
-                "depot_code": depot_row["code"],
-                "active": bool(depot_row["active"]),
-                **_summary(group),
-            }
-        )
-    by_category = []
-    for category_row in store.fetch_all("SELECT code FROM categories ORDER BY code"):
-        if category is not None and category_row["code"] != category:
-            continue
-        group = [entry for entry in entries if entry["category_code"] == category_row["code"]]
-        by_category.append({"category_code": category_row["code"], **_summary(group)})
-    by_status = [
-        {"status": status, **_summary([e for e in entries if e["status"] == status])}
-        for status in _STATUSES
-    ]
+    by_depot, by_category = _depot_category_rollups(
+        store, entries, depot=depot, category=category, summary=_summary
+    )
+    by_status = _keyed_rollups(entries, "status", _STATUSES, _summary)
     cohorts = []
     for year in sorted({int(entry["in_service_year"]) for entry in entries}):
         group = [entry for entry in entries if entry["in_service_year"] == year]

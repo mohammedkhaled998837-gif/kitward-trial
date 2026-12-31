@@ -12,7 +12,17 @@ from typing import Any
 import pytest
 
 import conftest
-from conftest import CLI_ACTOR, audit_count, raises_code, run_cli_json, tables_snapshot, unchanged
+from conftest import (
+    CLI_ACTOR,
+    audit_count,
+    charge_row,
+    fulfilled_rental_row,
+    payment_row,
+    raises_code,
+    run_cli_json,
+    tables_snapshot,
+    unchanged,
+)
 from conftest import stamp_utc as stamp
 from kitward import credit_control as cc
 from kitward.errors import EnvironmentError_, ValidationError
@@ -50,32 +60,26 @@ def new_customer(store: Store, world: list[Cust], code: str, name: str,
 def add_rental(store: Store, cust: Cust, due: datetime, charges: list[int],
                held: int = 0) -> dict[str, Any]:
     start = stamp(due - timedelta(days=1))
-    cursor = store.connection.execute(
-        "INSERT INTO reservations(customer_id, starts_at, ends_at, status, quoted_cents, "
-        "created_at) VALUES (?, ?, ?, 'fulfilled', ?, ?)",
-        (cust["id"], start, stamp(due), max(0, sum(charges)), CREATED))
-    cursor = store.connection.execute(
-        "INSERT INTO rentals(reservation_id, checked_out_at, due_at, status, "
-        "deposit_held_cents, created_at) VALUES (?, ?, ?, 'returned', ?, ?)",
-        (int(cursor.lastrowid or 0), start, stamp(due), held, CREATED))
-    rental = {"seq": int(cursor.lastrowid or 0), "due": due, "charges": sum(charges),
+    _, rental_id = fulfilled_rental_row(
+        store, cust["id"], starts_at=start, ends_at=stamp(due),
+        quoted_cents=max(0, sum(charges)), reservation_created_at=CREATED,
+        checked_out_at=start, due_at=stamp(due), returned_at=None, status="returned",
+        deposit_held_cents=held, rental_created_at=CREATED)
+    rental = {"seq": rental_id, "due": due, "charges": sum(charges),
               "settled": 0, "held": held}
     for index, amount in enumerate(charges):
         kind = ("rental", "late", "damage", "other")[index % 4]
-        store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-            # Charge recorded when it happened, never after the due
-            # date: aging counts from the later of due and charge date,
-            # so a CREATED stamp would shrink an old debt's age.
-            "VALUES (?, ?, ?, ?)", (rental["seq"], kind, amount, min(CREATED, start)))
+        # Charge recorded when it happened, never after the due date: aging
+        # counts from the later of due and charge date, so a CREATED stamp
+        # would shrink an old debt's age.
+        charge_row(store, rental["seq"], kind, amount, min(CREATED, start))
     cust["rentals"].append(rental)
     return rental
 
 def add_payment(store: Store, cust: Cust, kind: str, amount: int, note: str = "",
                 rental: dict[str, Any] | None = None) -> None:
-    store.connection.execute(
-        "INSERT INTO payments(customer_id, rental_id, kind, amount_cents, note, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (cust["id"], rental["seq"] if rental else None, kind, amount, note, CREATED))
+    payment_row(store, cust["id"], rental["seq"] if rental else None, kind, amount,
+                CREATED, note)
     cust["payments"].append((kind, amount, note))
     if rental is not None:
         rental["settled"] += settle_value(kind, note, amount)

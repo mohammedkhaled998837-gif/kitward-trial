@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from analytics_seeders import seed_pair_registry
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     audit_row,
     insert_asset,
-    insert_categories,
     insert_category,
     insert_charge,
     insert_customer,
     insert_depot,
-    insert_depots,
     insert_payment,
     raises_code,
     unchanged,
@@ -76,8 +75,7 @@ _audit = audit_row
 
 
 def _seed(store: Store) -> None:
-    north, south = insert_depots(store, "NORTH", "SOUTH")
-    power, tool = insert_categories(store, "POWER", "TOOL")
+    north, south, power, tool, _ = seed_pair_registry(store, "TOOL")
     acme = insert_customer(store, "ACME")
     beta = insert_customer(store, "BETA")
     gamma = insert_customer(store, "GAMMA")

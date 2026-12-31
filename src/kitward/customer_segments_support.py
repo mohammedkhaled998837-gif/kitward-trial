@@ -11,6 +11,7 @@ from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.errors import NotFoundError, ValidationError
 from kitward.markers import evaluation_instant as evaluation_instant
 from kitward.markers import evaluation_instant_fn
+from kitward.reports_support import checked_report_entries as _checked_report_entries
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import Instant as Instant
@@ -109,11 +110,9 @@ def customer_report_rows(
     ``keys`` in order (space-separated names or a sequence), or the
     whole row when no keys are named.
     """
-    customers = report.get("customers") if isinstance(report, Mapping) else None
-    if not isinstance(customers, list) or not all(
-        isinstance(row, Mapping) and "customer_code" in row and marker in row for row in customers
-    ):
-        raise ValidationError(f"report did not come from {source}", code="bad_report")
+    customers = _checked_report_entries(
+        report, "customers", f"report did not come from {source}", ("customer_code", marker)
+    )
     if keys is None:
         return [dict(row) for row in customers]
     names = keys.split() if isinstance(keys, str) else keys

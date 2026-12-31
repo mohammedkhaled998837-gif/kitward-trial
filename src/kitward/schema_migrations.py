@@ -394,4 +394,11 @@ LATER_MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE reservations ADD COLUMN pricing_weekend_timezone TEXT;
         """,
     ),
+    (
+        23,
+        """
+        ALTER TABLE charges ADD COLUMN taxable INTEGER
+            CHECK (taxable IN (0, 1));
+        """,
+    ),
 )

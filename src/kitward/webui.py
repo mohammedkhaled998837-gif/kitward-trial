@@ -8,7 +8,9 @@ each form carries a per-process token, and a POST with a foreign Host or
 Origin — including this computer on a different port, which is another
 program, not this screen — or with fetch metadata that is not
 same-origin, or a foreign Referer, even with no Origin at all, is
-refused. Shop setup is explicit, in this module's own
+refused. The read-only ``/trend`` page beside it shows any scoped
+trend report by metric and scope dropdowns, calling the same report
+functions as the CLI. Shop setup is explicit, in this module's own
 ``shop_settings`` table: name, timezone, currency, tax percent and
 payment terms are all required, none silently defaulted, and trading
 refuses until setup exists. CSV imports are preview-then-apply: preview
@@ -19,17 +21,19 @@ refused at both steps.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
 import re
 import secrets
 import sqlite3
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qsl, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -47,6 +51,7 @@ from kitward import (
     registry_places,
     rentals,
     webui_pages,
+    webui_trend,
 )
 from kitward.errors import (
     ConflictError,
@@ -80,31 +85,29 @@ _IMPORT = re.compile(r"^/import/(customers|bookings)/(preview|apply)$")
 _CUSTOMER = re.compile(r"^/customers/([A-Za-z0-9._-]+)/(edit|block|unblock)$")
 Form = Mapping[str, str]
 Files = Mapping[str, tuple[str, bytes]]
+_Result = TypeVar("_Result")
 
 
 def ensure_tables(store: Store) -> None:
-    store.connection.execute(
+    for statement in (
         "CREATE TABLE IF NOT EXISTS shop_settings (id INTEGER PRIMARY KEY CHECK (id = 1), "
         "name TEXT NOT NULL, timezone TEXT NOT NULL, currency TEXT NOT NULL, "
-        "tax_percent INTEGER NOT NULL, terms_days INTEGER NOT NULL, updated_at TEXT NOT NULL)"
-    )
-    store.connection.execute(
+        "tax_percent INTEGER NOT NULL, terms_days INTEGER NOT NULL, updated_at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS import_files (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, "
         "sha256 TEXT NOT NULL UNIQUE, reference TEXT, created_count INTEGER NOT NULL, "
-        "actor TEXT NOT NULL, imported_at TEXT NOT NULL)"
-    )
-    # The tax rate each rental's invoice was issued at. An invoice is a
-    # document already handed to the customer: changing the shop tax
-    # percent afterwards must not rewrite its total or invent a
-    # negative balance on a paid invoice, so the rate is frozen per
-    # rental when the kit goes out (and, for rentals that predate the
-    # freeze, at the rate in force just before the shop rate changes).
-    store.connection.execute(
+        "actor TEXT NOT NULL, imported_at TEXT NOT NULL)",
+        # The tax rate each rental's invoice was issued at. An invoice is a
+        # document already handed to the customer: changing the shop tax
+        # percent afterwards must not rewrite its total or invent a
+        # negative balance on a paid invoice, so the rate is frozen per
+        # rental when the kit goes out (and, for rentals that predate the
+        # freeze, at the rate in force just before the shop rate changes).
         "CREATE TABLE IF NOT EXISTS rental_tax ("
         "rental_id INTEGER PRIMARY KEY REFERENCES rentals(id), "
         "tax_percent INTEGER NOT NULL CHECK (tax_percent BETWEEN 0 AND 100), "
-        "frozen_at TEXT NOT NULL)"
-    )
+        "frozen_at TEXT NOT NULL)",
+    ):
+        store.connection.execute(statement)
 
 
 def freeze_rental_tax(store: Store, rental_id: int, tax_percent: int) -> None:
@@ -112,7 +115,7 @@ def freeze_rental_tax(store: Store, rental_id: int, tax_percent: int) -> None:
     ensure_tables(store)
     store.connection.execute(
         "INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at) VALUES (?, ?, ?)",
-        (rental_id, tax_percent, format_instant(utc_now())),
+        (rental_id, tax_percent, _now_text()),
     )
 
 
@@ -131,10 +134,20 @@ def shop_settings(store: Store) -> dict[str, Any] | None:
     )
 
 
+def _missing(label: str) -> ValidationError:
+    """The refusal every blank required field on the screen raises."""
+    return ValidationError(f"{label} is required", code="missing_field")
+
+
+def _bad_encoding(message: str) -> ValidationError:
+    """The refusal every unreadable import file encoding raises."""
+    return ValidationError(message, code="bad_encoding")
+
+
 def _required(form: Form, field: str, label: str) -> str:
     value = form.get(field, "").strip()
     if not value:
-        raise ValidationError(f"{label} is required", code="missing_field")
+        raise _missing(label)
     return value
 
 
@@ -154,8 +167,47 @@ def _money_field(form: Form, field: str, label: str, *, default_cents: int | Non
     if not text:
         if default_cents is not None:
             return default_cents
-        raise ValidationError(f"{label} is required", code="missing_field")
+        raise _missing(label)
     return parse_money(text, field=label)
+
+
+def _locked_record_count(store: Store, *counts: str) -> int:
+    """Live records a settings change would relabel, money included.
+
+    The caller's counts cover bookings and rentals; recorded money
+    (payments and deposit instalments) always counts, whichever
+    setting is being locked.
+    """
+    parts = (
+        *counts,
+        "(SELECT COUNT(*) FROM payments)",
+        "(SELECT COUNT(*) FROM deposit_instalment_payments)",
+    )
+    row = store.fetch_one("SELECT " + " + ".join(parts) + " AS n")
+    return int(row["n"]) if row is not None else 0
+
+
+def _refuse_locked_setting(
+    store: Store,
+    *,
+    setting: str,
+    old: str,
+    new: str,
+    counts: tuple[str, ...],
+    records: str,
+    harm: str,
+    place: str,
+    code: str,
+) -> None:
+    """A shop setting recorded money was written under cannot be relabelled."""
+    count = _locked_record_count(store, *counts)
+    if count:
+        raise ConflictError(
+            f"{setting} cannot change from {old} to {new}: {count} {records} "
+            f"already exist and {harm}. Nothing was saved — keep {old}, "
+            f"or start a new database for a shop {place}",
+            code=code,
+        )
 
 
 def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
@@ -175,65 +227,68 @@ def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
         )
     tax = _int_field(form, "tax_percent", "tax percent", low=0, high=100)
     terms = _int_field(form, "terms_days", "payment terms (days)", low=0, high=365)
-    ensure_tables(store)
     previous = shop_settings(store)
-    if previous is not None and str(previous["timezone"]) != tz_name:
-        # Booking days and money events are stored as instants read
-        # in the shop timezone: a checkout typed just after midnight
-        # on the first of a month belongs to that month only under
-        # the timezone it was typed in. Relabelling the shop would
-        # move recorded money across month boundaries and shift
-        # every live booking day, so once a live booking or any
-        # recorded payment exists the timezone is part of the
-        # record, not a preference. A cancelled or expired booking
-        # with no money taken holds neither, so correcting a
-        # mistaken timezone after one still saves; money paid on
-        # account towards its deposit counts even after cancelling.
-        records = store.fetch_one(
-            "SELECT (SELECT COUNT(*) FROM reservations "
-            "WHERE status NOT IN ('cancelled', 'expired')) "
-            "+ (SELECT COUNT(*) FROM payments) "
-            "+ (SELECT COUNT(*) FROM deposit_instalment_payments) AS n"
-        )
-        count = int(records["n"]) if records is not None else 0
-        if count:
-            raise ConflictError(
-                f"timezone cannot change from {previous['timezone']} to "
-                f"{tz_name}: {count} live booking/payment record(s) "
-                "already exist and their days and money were recorded in "
-                f"{previous['timezone']} shop time; changing it would "
-                "move recorded money across month boundaries. Nothing "
-                f"was saved — keep {previous['timezone']}, or start a "
-                "new database for a shop in another timezone",
-                code="timezone_locked",
-            )
-    if previous is not None and str(previous["currency"]) != currency:
-        # Amounts are stored as bare cents in the shop currency; there
-        # is no conversion. Once a booking is quoted or a rental exists
-        # its quote or invoice was issued in the old currency, and
-        # relabelling it at the same numbers would rewrite a document
-        # the customer already holds. Money recorded without either
-        # (a deposit paid on account) is held in the old currency too,
-        # including instalment-plan money left on a cancelled booking.
-        issued = store.fetch_one(
-            "SELECT (SELECT COUNT(*) FROM rentals) "
-            "+ (SELECT COUNT(*) FROM reservations WHERE status != 'cancelled') "
-            "+ (SELECT COUNT(*) FROM payments) "
-            "+ (SELECT COUNT(*) FROM deposit_instalment_payments) AS n"
-        )
-        count = int(issued["n"]) if issued is not None else 0
-        if count:
-            raise ConflictError(
-                f"currency cannot change from {previous['currency']} to "
-                f"{currency}: {count} booking(s), rental(s) or payment(s) "
-                f"already exist and their quotes and invoices were issued "
-                f"in {previous['currency']} at these "
-                "amounts; changing the code would relabel them without "
-                f"converting anything. Nothing was saved — keep "
-                f"{previous['currency']}, or start a new database for a "
-                "shop trading in another currency",
-                code="currency_locked",
-            )
+    if previous is not None:
+        for setting, old, new, counts, records, harm, place, code in (
+            # Booking days and money events are stored as instants read
+            # in the shop timezone: a checkout typed just after midnight
+            # on the first of a month belongs to that month only under
+            # the timezone it was typed in. Relabelling the shop would
+            # move recorded money across month boundaries and shift
+            # every live booking day, so once a live booking or any
+            # recorded payment exists the timezone is part of the
+            # record, not a preference. A cancelled or expired booking
+            # with no money taken holds neither, so correcting a
+            # mistaken timezone after one still saves; money paid on
+            # account towards its deposit counts even after cancelling.
+            (
+                "timezone",
+                str(previous["timezone"]),
+                tz_name,
+                (
+                    "(SELECT COUNT(*) FROM reservations "
+                    "WHERE status NOT IN ('cancelled', 'expired'))",
+                ),
+                "live booking/payment record(s)",
+                f"their days and money were recorded in {previous['timezone']} shop time; "
+                "changing it would move recorded money across month boundaries",
+                "in another timezone",
+                "timezone_locked",
+            ),
+            # Amounts are stored as bare cents in the shop currency; there
+            # is no conversion. Once a booking is quoted or a rental exists
+            # its quote or invoice was issued in the old currency, and
+            # relabelling it at the same numbers would rewrite a document
+            # the customer already holds. Money recorded without either
+            # (a deposit paid on account) is held in the old currency too,
+            # including instalment-plan money left on a cancelled booking.
+            (
+                "currency",
+                str(previous["currency"]),
+                currency,
+                (
+                    "(SELECT COUNT(*) FROM rentals)",
+                    "(SELECT COUNT(*) FROM reservations WHERE status != 'cancelled')",
+                ),
+                "booking(s), rental(s) or payment(s)",
+                f"their quotes and invoices were issued in {previous['currency']} at these "
+                "amounts; changing the code would relabel them without converting anything",
+                "trading in another currency",
+                "currency_locked",
+            ),
+        ):
+            if old != new:
+                _refuse_locked_setting(
+                    store,
+                    setting=setting,
+                    old=old,
+                    new=new,
+                    counts=counts,
+                    records=records,
+                    harm=harm,
+                    place=place,
+                    code=code,
+                )
     with store.transaction() as conn:
         if previous is not None and int(previous["tax_percent"]) != tax:
             # Every rental already out was invoiced (or will be) at the
@@ -245,7 +300,7 @@ def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
             conn.execute(
                 "INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at) "
                 "SELECT id, ?, ? FROM rentals",
-                (int(previous["tax_percent"]), format_instant(utc_now())),
+                (int(previous["tax_percent"]), _now_text()),
             )
         conn.execute(
             "INSERT INTO shop_settings(id, name, timezone, currency, tax_percent, terms_days, "
@@ -253,7 +308,7 @@ def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
             "name = excluded.name, timezone = excluded.timezone, currency = excluded.currency, "
             "tax_percent = excluded.tax_percent, terms_days = excluded.terms_days, "
             "updated_at = excluded.updated_at",
-            (name, tz_name, currency, tax, terms, format_instant(utc_now())),
+            (name, tz_name, currency, tax, terms, _now_text()),
         )
         store.audit(actor, "shop.setup", "shop", 1, f"{name} {currency} {tz_name}")
     saved = shop_settings(store)
@@ -261,17 +316,21 @@ def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
     return saved
 
 
+def _add_field(fields: dict[str, str], name: str, value: str) -> None:
+    # The booking form ticks one box per asset under one name; join
+    # those, and only those, instead of keeping the last.
+    if name == "asset_codes" and fields.get(name):
+        fields[name] = f"{fields[name]},{value}"
+    else:
+        fields[name] = value
+
+
 def _parse_form(headers: Form, body: bytes) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
     content_type = headers.get("content-type", "")
     if not content_type.startswith("multipart/form-data"):
         fields: dict[str, str] = {}
         for name, value in parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True):
-            # The booking form ticks one box per asset under one name;
-            # join those, and only those, instead of keeping the last.
-            if name == "asset_codes" and fields.get(name):
-                fields[name] = f"{fields[name]},{value}"
-            else:
-                fields[name] = value
+            _add_field(fields, name, value)
         return fields, {}
     boundary = ""
     for part in content_type.split(";"):
@@ -298,10 +357,8 @@ def _parse_form(headers: Form, body: bytes) -> tuple[dict[str, str], dict[str, t
         if params.get("name"):
             if "filename" in params:
                 files[params["name"]] = (params["filename"], content)
-            elif params["name"] == "asset_codes" and form.get("asset_codes"):
-                form["asset_codes"] += "," + content.decode("utf-8", "replace")
             else:
-                form[params["name"]] = content.decode("utf-8", "replace")
+                _add_field(form, params["name"], content.decode("utf-8", "replace"))
     return form, files
 
 
@@ -391,6 +448,120 @@ def _money(cents: int, settings: Mapping[str, Any] | None) -> str:
     return f"{format_money(cents)} {settings['currency'] if settings else ''}".strip()
 
 
+def _ticked(form: Form, field: str) -> bool:
+    """Whether a checkbox-style form field was ticked, in any spelling."""
+    return form.get(field, "").strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _customer_code(store: Store, reservation_id: int) -> str:
+    """The customer a booking belongs to, for money recorded against it."""
+    row = store.fetch_one(
+        "SELECT c.code AS code FROM reservations r JOIN customers c "
+        "ON c.id = r.customer_id WHERE r.id = ?",
+        (reservation_id,),
+    )
+    if row is None:
+        raise NotFoundError(f"reservation {reservation_id} does not exist")
+    return str(row["code"])
+
+
+def _html_page(title: str, body: str) -> str:
+    """One standalone page: the plain answers and the invoice share it."""
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        f"<title>{html.escape(title)}</title></head><body>{body}</body></html>"
+    )
+
+
+def _import_outcome(kind: str, result: Mapping[str, Any]) -> tuple[int, str]:
+    """How many rows an import created (or would), and what to call them."""
+    created = int(result["imported"] if kind == "customers" else result["booked"])
+    return created, "customer(s)" if kind == "customers" else "booking(s)"
+
+
+def _customer_fields(
+    form: Form, *, credit_default_cents: int | None = None
+) -> tuple[str, str, int]:
+    """The name, contact and credit limit both customer forms carry."""
+    return (
+        _required(form, "name", "customer name"),
+        form.get("contact", ""),
+        _money_field(form, "credit_limit", "credit limit", default_cents=credit_default_cents),
+    )
+
+
+def _now_text() -> str:
+    """Now as the stored instant text every screen table records."""
+    return format_instant(utc_now())
+
+
+def _zone(settings: Mapping[str, Any]) -> ZoneInfo:
+    """The shop timezone typed form times are read in."""
+    return ZoneInfo(str(settings["timezone"]))
+
+
+def _tax_percent(settings: Mapping[str, Any]) -> int:
+    return int(settings["tax_percent"])
+
+
+def _row_money(row: Mapping[str, Any], field: str, settings: Mapping[str, Any]) -> str:
+    """A stored cents column as the screen shows it, currency included."""
+    return _money(int(row[field]), settings)
+
+
+def _customer_label(customer: Mapping[str, Any]) -> str:
+    return f"Customer {customer['code']} ({customer['name']})"
+
+
+def _code_name(form: Form, kind: str) -> tuple[str, str]:
+    """The code and name the depot, category and asset forms all carry."""
+    return _required(form, "code", f"{kind} code"), _required(form, "name", f"{kind} name")
+
+
+def _is_read_error(error: KitwardError) -> bool:
+    """A database that cannot be read, as opposed to a refused form."""
+    return error.code in ("db_schema", "db_open") or error.code.endswith("_read_failed")
+
+
+def _shop_time(settings: Mapping[str, Any] | None, value: Any) -> str:
+    """A stored instant in shop time; no setup yet means no zone to read in."""
+    return webui_pages.shop_time_text(value, str(settings["timezone"]) if settings else "")
+
+
+def _require_confirmed(reservation_id: int, status: Any, action: str) -> None:
+    """Only a confirmed booking can be checked out or moved."""
+    if status != "confirmed":
+        raise StateError(
+            f"booking {reservation_id} is {status}; only a confirmed booking can be {action}",
+            code="not_confirmed",
+        )
+
+
+def _difference_text(held: int, reference: int, settings: Mapping[str, Any], name: str) -> str:
+    """How far a held deposit sits from the figure it is compared with."""
+    if held < reference:
+        return f"{_money(reference - held, settings)} short of {name}"
+    return f"{_money(held - reference, settings)} more than {name}"
+
+
+def _byte_count(result: Mapping[str, Any]) -> str:
+    return f"({result['bytes']} bytes)"
+
+
+def _window_text(form: Form) -> str:
+    """The typed start and return days both booking forms report."""
+    return f"{form['starts_on']} to {form['ends_on']}"
+
+
+def _charge_field(form: Form, field: str) -> int:
+    """A return charge left blank means no charge."""
+    return _money_field(form, field, f"{field} charge", default_cents=0)
+
+
+def _no_route() -> NotFoundError:
+    return NotFoundError("that action does not exist", code="no_route")
+
+
 class _PreviewRefused(KitwardError):
     # An all-wrong preview: shown with its row errors, never applicable.
 
@@ -406,6 +577,112 @@ class WebApp:
         self._previews: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
 
+    def _act(
+        self, store: Store, service: Callable[..., _Result], *args: Any, **kwargs: Any
+    ) -> _Result:
+        """One screen write: the domain service, stamped with this actor.
+
+        Every write the screen records — setup, registry, customer,
+        booking, checkout, return, payment, import — goes to the same
+        services the CLI calls, as ``(store, actor, ...)``; this is
+        the one place that pairing is made, so no form can record
+        money under a different actor, or against a different store
+        than the one it read. A form with several writes binds the
+        store once, ``act = partial(self._act, store)``.
+        """
+        return service(store, self.actor, *args, **kwargs)
+
+    @contextlib.contextmanager
+    def _open_store(self) -> Iterator[Store]:
+        """The shop database with the screen's own tables in place.
+
+        This is the one place a screen request ensures those tables;
+        the actions it dispatches to read and write them without
+        ensuring them again. The public helpers above keep ensuring
+        for callers that hand them a store of their own.
+        """
+        with Store.open(self.db_path) as store:
+            ensure_tables(store)
+            yield store
+
+    def _page(self, status: int, make: Callable[[Store], str]) -> tuple[int, str]:
+        """One answer made from a freshly opened store.
+
+        The day page, an invoice, a refused preview, an error page
+        and the restore answer each open the shop database, make
+        their page from it and close it again; that opening is this
+        one place, so no answer can render from a store another
+        request is still writing through. A form dispatch keeps its
+        own opening: it writes through the store it renders from.
+        """
+        with self._open_store() as store:
+            return status, make(store)
+
+    def _unreadable(self, detail: str) -> tuple[int, str]:
+        """A database that cannot be read is an error, never an empty shop."""
+        return 500, self._plain(
+            f"The database could not be read: {detail}. This is a "
+            "read error, not an empty shop — restore a backup or "
+            "repair the database file, then reload."
+        )
+
+    def _invoice(self, store: Store, settings: Mapping[str, Any], rental_id: int) -> dict[str, Any]:
+        """A rental's invoice at the rate it was issued at, not today's."""
+        return invoices.build_invoice(
+            store,
+            rental_id,
+            tax_percent=rental_tax_percent(store, rental_id, _tax_percent(settings)),
+            payment_terms_days=int(settings["terms_days"]),
+        )
+
+    def _freeze_tax(self, store: Store, settings: Mapping[str, Any], rental_id: int) -> None:
+        """Pin a rental's invoice to the shop rate in force now."""
+        freeze_rental_tax(store, rental_id, _tax_percent(settings))
+
+    def _write_customer(
+        self,
+        write: Callable[..., dict[str, Any]],
+        store: Store,
+        code: str,
+        name: str,
+        contact: str,
+        credit_limit: int,
+    ) -> dict[str, Any]:
+        """The customer write both the add and edit forms record."""
+        return self._act(store, write, code, name, contact=contact, credit_limit_cents=credit_limit)
+
+    def _refuse_plain(self, status: int, text: str) -> tuple[int, str]:
+        return status, self._plain(text)
+
+    def _record_rental_payment(
+        self,
+        store: Store,
+        code: str,
+        amount: int,
+        rental_id: int,
+        form: Form,
+        *,
+        kind: str = "payment",
+        note: str | None = None,
+    ) -> None:
+        """Money recorded against a rental from its pay/correct forms."""
+        self._act(
+            store,
+            ledger.record_payment,
+            code,
+            amount,
+            kind=kind,
+            rental_id=rental_id,
+            method=form.get("method", ""),
+            note=form.get("note", "") if note is None else note,
+        )
+
+    def _balance_due_text(self, store: Store, settings: Mapping[str, Any], rental_id: int) -> str:
+        return (
+            "balance due including tax now "
+            f"{_money(self._due_cents(store, settings, rental_id), settings)}"
+        )
+
     def handle(
         self, method: str, path: str, headers: Mapping[str, str], body: bytes | str
     ) -> tuple[int, str]:
@@ -416,53 +693,47 @@ class WebApp:
                 # A database that cannot be read (missing table or
                 # column, corrupt page) is an error on screen, never
                 # an empty shop and never a dropped connection.
-                return 500, self._plain(
-                    f"The database could not be read: {error}. This is a "
-                    "read error, not an empty shop — restore a backup or "
-                    "repair the database file, then reload."
-                )
+                return self._unreadable(str(error))
             except KitwardError as error:
-                if error.code not in ("db_schema", "db_open") and not (
-                    error.code.endswith("_read_failed")
-                ):
+                if not _is_read_error(error):
                     raise
-                return 500, self._plain(
-                    f"The database could not be read: {error.message}. "
-                    "This is a read error, not an empty shop — restore a "
-                    "backup or repair the database file, then reload."
-                )
+                return self._unreadable(error.message)
 
     def _handle(
         self, method: str, path: str, headers: Mapping[str, str], body: bytes | str
     ) -> tuple[int, str]:
         clean = {str(k).lower(): str(v) for k, v in headers.items()}
-        route = urlparse(path).path.rstrip("/") or "/"
+        parsed_path = urlparse(path)
+        route = parsed_path.path.rstrip("/") or "/"
+        query: dict[str, str] = {}
+        for name, value in parse_qsl(parsed_path.query, keep_blank_values=True):
+            query.setdefault(name, value)
         form: Form | None = None
         raw = body.encode() if isinstance(body, str) else body
         if not _host_allowed(clean, method):
-            return 403, self._plain("This page is only served to this computer.")
+            return self._refuse_plain(403, "This page is only served to this computer.")
         if len(raw) > _MAX_BODY:
-            return 413, self._plain("That upload is too large.")
+            return self._refuse_plain(413, "That upload is too large.")
         try:
             if method == "GET":
-                return self._get(route)
+                return self._get(route, query)
             if method != "POST":
-                return 405, self._plain("That method is not used here.")
+                return self._refuse_plain(405, "That method is not used here.")
             form, files = _parse_form(clean, raw)
             if not secrets.compare_digest(form.get("token", ""), self.token):
-                return 403, self._plain("This form is stale; reload the page and retry.")
+                return self._refuse_plain(403, "This form is stale; reload the page and retry.")
             if route == "/restore":
                 return self._restore(form)
-            with Store.open(self.db_path) as store:
-                ensure_tables(store)
+            with self._open_store() as store:
                 message, preview = self._dispatch(store, route, form, files)
                 return 200, self._render(store, message=message, preview=preview)
         except _PreviewRefused as refused:
-            with Store.open(self.db_path) as store:
-                ensure_tables(store)
-                return 200, self._render(store, error=refused.message, preview=refused.preview)
+            message, preview = refused.message, refused.preview
+            return self._page(
+                200, lambda store: self._render(store, error=message, preview=preview)
+            )
         except KitwardError as error:
-            if error.code in ("db_schema", "db_open") or error.code.endswith("_read_failed"):
+            if _is_read_error(error):
                 raise
             # A refused asset or booking keeps its typed values on the
             # form, so only the wrong field needs correcting.
@@ -473,16 +744,15 @@ class WebApp:
                 customer_values = {**form, "customer_code": match.group(1)}
             return self._error_page(
                 error,
-                asset_values=form if route == "/asset" else None,
-                booking_values=form if route == "/booking" else None,
-                customer_values=customer_values,
+                {
+                    "asset_values": form if route == "/asset" else None,
+                    "booking_values": form if route == "/booking" else None,
+                    "customer_values": customer_values,
+                },
             )
 
     def _plain(self, text: str) -> str:
-        return (
-            '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-            f"<title>Kitward</title></head><body><p>{html.escape(text)}</p></body></html>"
-        )
+        return _html_page("Kitward", f"<p>{html.escape(text)}</p>")
 
     def _render(
         self,
@@ -491,27 +761,22 @@ class WebApp:
         message: str = "",
         error: str = "",
         preview: dict[str, Any] | None = None,
-        asset_values: Form | None = None,
-        booking_values: Form | None = None,
-        customer_values: Form | None = None,
+        values: Mapping[str, Form | None] | None = None,
     ) -> str:
+        kept = values or {}
         return webui_pages.render_day(
             store,
             token=self.token,
             message=message,
             error=error,
             preview=preview,
-            asset_values=asset_values,
-            booking_values=booking_values,
-            customer_values=customer_values,
+            asset_values=kept.get("asset_values"),
+            booking_values=kept.get("booking_values"),
+            customer_values=kept.get("customer_values"),
         )
 
     def _error_page(
-        self,
-        error: KitwardError,
-        asset_values: Form | None = None,
-        booking_values: Form | None = None,
-        customer_values: Form | None = None,
+        self, error: KitwardError, values: Mapping[str, Form | None] | None = None
     ) -> tuple[int, str]:
         status = {
             NotFoundError: 404,
@@ -520,27 +785,27 @@ class WebApp:
             EnvironmentError_: 500,
         }.get(type(error), 400)
         try:
-            with Store.open(self.db_path) as store:
-                ensure_tables(store)
-                return status, self._render(
-                    store,
-                    error=error.message,
-                    asset_values=asset_values,
-                    booking_values=booking_values,
-                    customer_values=customer_values,
-                )
+            return self._page(
+                status, lambda store: self._render(store, error=error.message, values=values)
+            )
         except (KitwardError, sqlite3.Error):
             return status, self._plain(error.message)
 
-    def _get(self, route: str) -> tuple[int, str]:
+    def _get(self, route: str, query: Mapping[str, str]) -> tuple[int, str]:
         match = _RESERVATION.match(route)
-        with Store.open(self.db_path) as store:
-            ensure_tables(store)
-            if route == "/":
-                return 200, self._render(store)
-            if match and match.group(2) == "invoice":
-                return 200, self._invoice_page(store, int(match.group(1)))
-            return 404, self._render(store, error="That page does not exist.")
+        if route == "/":
+            return self._page(200, lambda store: self._render(store))
+        if route == "/trend":
+            # Read-only: one page over the trend report functions,
+            # metric and scope chosen from dropdowns.
+            with self._open_store() as store:
+                return webui_trend.render_trend_page(
+                    store, actor=self.actor, settings=shop_settings(store), query=query
+                )
+        if match and match.group(2) == "invoice":
+            reservation_id = int(match.group(1))
+            return self._page(200, lambda store: self._invoice_page(store, reservation_id))
+        return self._page(404, lambda store: self._render(store, error="That page does not exist."))
 
     def _settings_or_refuse(self, store: Store) -> dict[str, Any]:
         settings = shop_settings(store)
@@ -552,11 +817,19 @@ class WebApp:
             )
         return settings
 
+    def _add_place(
+        self, store: Store, form: Form, kind: str, add: Callable[..., dict[str, Any]], *extra: str
+    ) -> str:
+        """The depot and category forms: a code, a name, and what was added."""
+        code, name = _code_name(form, kind.lower())
+        place = self._act(store, add, code, name, *extra)
+        return f"{kind} {place['code']} ({place['name']}) added."
+
     def _dispatch(
         self, store: Store, route: str, form: Form, files: Files
     ) -> tuple[str, dict[str, Any] | None]:
         if route == "/setup":
-            saved = _save_settings(store, self.actor, form)
+            saved = self._act(store, _save_settings, form)
             return (
                 f"Shop setup saved: {saved['name']} ({saved['timezone']}, "
                 f"{saved['currency']}, tax {saved['tax_percent']}%, payment terms "
@@ -576,29 +849,25 @@ class WebApp:
             return self._reservation_action(
                 store, settings, int(match.group(1)), match.group(2), form
             ), None
+        return self._trading_action(store, settings, route, form), None
+
+    def _trading_action(
+        self, store: Store, settings: Mapping[str, Any], route: str, form: Form
+    ) -> str:
+        """The depot, category, asset, customer and booking forms."""
         if route == "/depot":
-            depot = registry_places.add_depot(
-                store,
-                self.actor,
-                _required(form, "code", "depot code"),
-                _required(form, "name", "depot name"),
-                form.get("address", ""),
+            return self._add_place(
+                store, form, "Depot", registry_places.add_depot, form.get("address", "")
             )
-            return f"Depot {depot['code']} ({depot['name']}) added.", None
         if route == "/category":
-            category = registry_places.add_category(
-                store,
-                self.actor,
-                _required(form, "code", "category code"),
-                _required(form, "name", "category name"),
-            )
-            return f"Category {category['code']} ({category['name']}) added.", None
+            return self._add_place(store, form, "Category", registry_places.add_category)
         if route == "/asset":
-            asset = registry.add_asset(
+            code, name = _code_name(form, "asset")
+            asset = self._act(
                 store,
-                self.actor,
-                _required(form, "code", "asset code"),
-                _required(form, "name", "asset name"),
+                registry.add_asset,
+                code,
+                name,
                 _required(form, "category_code", "category"),
                 _required(form, "depot_code", "depot"),
                 _money_field(form, "daily_rate", "daily rate"),
@@ -608,80 +877,66 @@ class WebApp:
             )
             return (
                 f"Asset {asset['code']} ({asset['name']}) added at {asset['depot_code']}, "
-                f"daily rate {_money(int(asset['daily_rate_cents']), settings)}."
-            ), None
+                f"daily rate {_row_money(asset, 'daily_rate_cents', settings)}."
+            )
         if route == "/customer":
             with store.transaction():
-                customer = customers.add_customer(
-                    store,
-                    self.actor,
-                    _required(form, "code", "customer code"),
-                    _required(form, "name", "customer name"),
-                    contact=form.get("contact", ""),
-                    credit_limit_cents=_money_field(
-                        form, "credit_limit", "credit limit", default_cents=0
-                    ),
+                code = _required(form, "code", "customer code")
+                name, contact, credit_limit = _customer_fields(form, credit_default_cents=0)
+                customer = self._write_customer(
+                    customers.add_customer, store, code, name, contact, credit_limit
                 )
                 if form.get("blocked") == "true":
-                    customer = customers.set_customer_blocked(
-                        store, self.actor, str(customer["code"]), True
+                    customer = self._act(
+                        store, customers.set_customer_blocked, str(customer["code"]), True
                     )
             limit = int(customer["credit_limit_cents"])
             credit = (
                 f"credit limit {_money(limit, settings)}" if limit else "no credit (limit 0.00)"
             )
             blocked = ", blocked" if customer["blocked"] else ""
-            return (
-                f"Customer {customer['code']} ({customer['name']}) added, {credit}{blocked}."
-            ), None
+            return f"{_customer_label(customer)} added, {credit}{blocked}."
         if route == "/booking":
-            return self._create_booking(store, settings, form), None
+            return self._create_booking(store, settings, form)
         if match := _CUSTOMER.match(route):
-            return self._customer_action(
-                store, settings, match.group(1), match.group(2), form
-            ), None
-        raise NotFoundError("that action does not exist", code="no_route")
+            return self._customer_action(store, settings, match.group(1), match.group(2), form)
+        raise _no_route()
 
     def _customer_action(
         self, store: Store, settings: Mapping[str, Any], code: str, action: str, form: Form
     ) -> str:
-        try:
+        def write() -> dict[str, Any]:
             if action == "edit":
-                customer = customers.update_customer(
-                    store,
-                    self.actor,
-                    code,
-                    _required(form, "name", "customer name"),
-                    contact=form.get("contact", ""),
-                    credit_limit_cents=_money_field(form, "credit_limit", "credit limit"),
+                name, contact, credit_limit = _customer_fields(form)
+                return self._write_customer(
+                    customers.update_customer, store, code, name, contact, credit_limit
                 )
-                state = "blocked" if customer["blocked"] else "active"
-                return (
-                    f"Customer {customer['code']} ({customer['name']}) saved: "
-                    f"credit limit {_money(int(customer['credit_limit_cents']), settings)}, "
-                    f"{state}."
-                )
-            customer = customers.set_customer_blocked(store, self.actor, code, action == "block")
-        except sqlite3.Error as exc:
-            # A customer row that cannot be read is an error, never an
-            # empty customer list or a silent no-op.
-            raise EnvironmentError_(
-                f"customer {code} could not be read or saved ({exc}); "
-                "nothing was changed — this is not an empty shop",
-                code="customer_read_failed",
-            ) from exc
-        if action == "block":
-            return (
-                f"Customer {customer['code']} ({customer['name']}) blocked: "
-                "new bookings and checkouts are refused; history is untouched."
-            )
-        return (
-            f"Customer {customer['code']} ({customer['name']}) unblocked: "
-            "new bookings and checkouts are allowed again."
+            return self._act(store, customers.set_customer_blocked, code, action == "block")
+
+        # A customer row that cannot be read is an error, never an
+        # empty customer list or a silent no-op.
+        customer = webui_pages.read_or_refuse(
+            write,
+            f"customer {code} could not be read or saved ({{error}}); "
+            "nothing was changed — this is not an empty shop",
+            "customer_read_failed",
         )
+        if action == "edit":
+            state = "blocked" if customer["blocked"] else "active"
+            return (
+                f"{_customer_label(customer)} saved: "
+                f"credit limit {_row_money(customer, 'credit_limit_cents', settings)}, "
+                f"{state}."
+            )
+        tail = (
+            "blocked: new bookings and checkouts are refused; history is untouched."
+            if action == "block"
+            else "unblocked: new bookings and checkouts are allowed again."
+        )
+        return f"{_customer_label(customer)} {tail}"
 
     def _create_booking(self, store: Store, settings: Mapping[str, Any], form: Form) -> str:
-        starts_at, ends_at, days = _day_window(form, ZoneInfo(str(settings["timezone"])))
+        starts_at, ends_at, days = _day_window(form, _zone(settings))
         codes = [
             c
             for c in re.split(
@@ -694,10 +949,10 @@ class WebApp:
         # One transaction, as in the move form: a clash at confirmation
         # rolls the draft back too, so a refused booking leaves nothing
         # behind for the clerk to clean up.
+        act = partial(self._act, store)
         with store.transaction():
-            created = bookings.create_reservation(
-                store,
-                self.actor,
+            created = act(
+                bookings.create_reservation,
                 _required(form, "customer_code", "customer"),
                 starts_at,
                 ends_at,
@@ -705,13 +960,13 @@ class WebApp:
                 quoted_days=days,
                 note=form.get("note", ""),
             )
-            confirmed = booking_lifecycle.confirm_reservation(store, self.actor, int(created["id"]))
+            confirmed = act(booking_lifecycle.confirm_reservation, int(created["id"]))
         return (
             f"Booking {confirmed['id']} confirmed for {confirmed['customer_code']} "
-            f"({', '.join(codes)}): {form['starts_on']} to {form['ends_on']} "
+            f"({', '.join(codes)}): {_window_text(form)} "
             f"shop time, {settings['timezone']}, {days} charged day(s), quoted "
-            f"{_money(int(confirmed['quoted_cents']), settings)}, deposit "
-            f"{_money(int(confirmed['deposit_cents']), settings)}."
+            f"{_row_money(confirmed, 'quoted_cents', settings)}, deposit "
+            f"{_row_money(confirmed, 'deposit_cents', settings)}."
         )
 
     def _reservation_action(
@@ -722,9 +977,10 @@ class WebApp:
         action: str,
         form: Form,
     ) -> str:
-        zone = ZoneInfo(str(settings["timezone"]))
+        zone = _zone(settings)
+        act = partial(self._act, store)
         if action == "cancel":
-            booking_lifecycle.cancel_reservation(store, self.actor, reservation_id)
+            act(booking_lifecycle.cancel_reservation, reservation_id)
             return f"Booking {reservation_id} cancelled; its assets are free again."
         if action == "modify":
             return self._modify(store, settings, reservation_id, form)
@@ -734,12 +990,7 @@ class WebApp:
             )
             if row is None:
                 raise NotFoundError(f"reservation {reservation_id} does not exist")
-            if row["status"] != "confirmed":
-                raise StateError(
-                    f"booking {reservation_id} is {row['status']}; only a confirmed "
-                    "booking can be checked out",
-                    code="not_confirmed",
-                )
+            _require_confirmed(reservation_id, row["status"], "checked out")
             booking_deposit = int(row["deposit_cents"])
             # The counter figure is compared with what is still due
             # at the counter, not the whole agreed deposit: money
@@ -747,12 +998,7 @@ class WebApp:
             position = deposit_balance.checkout_deposit_position(store, reservation_id)
             counter_due = int(position["counter_due_cents"])
             held = _money_field(form, "deposit_held", "deposit held", default_cents=counter_due)
-            confirmed = form.get("deposit_differs_ok", "").strip().lower() in {
-                "true",
-                "1",
-                "yes",
-                "on",
-            }
+            confirmed = _ticked(form, "deposit_differs_ok")
             if held != counter_due and not confirmed:
                 # A dropped digit here leaves the shop under-secured
                 # with nothing on screen saying so; name the difference
@@ -762,10 +1008,7 @@ class WebApp:
                     if int(position["paid_on_account_cents"])
                     else "the booking deposit"
                 )
-                if held < counter_due:
-                    gap = f"{_money(counter_due - held, settings)} short of {due_name}"
-                else:
-                    gap = f"{_money(held - counter_due, settings)} more than {due_name}"
+                gap = _difference_text(held, counter_due, settings, due_name)
                 raise ConflictError(
                     f"deposit held {_money(held, settings)} is {gap} of "
                     f"{_money(counter_due, settings)} on booking "
@@ -775,9 +1018,8 @@ class WebApp:
                     "deliberately",
                     code="deposit_differs",
                 )
-            rental = rentals.checkout(
-                store,
-                self.actor,
+            rental = act(
+                rentals.checkout,
                 reservation_id,
                 _moment(form, "checked out at", zone),
                 held,
@@ -786,7 +1028,7 @@ class WebApp:
                 pickup_timezone=str(settings["timezone"]) or None,
                 deposit_method=form.get("deposit_method", "").strip(),
             )
-            freeze_rental_tax(store, int(rental["id"]), int(settings["tax_percent"]))
+            self._freeze_tax(store, settings, int(rental["id"]))
             note = ""
             total_held = int(rental["deposit_held_cents"])
             # Against the agreed deposit: a negotiated instalment
@@ -796,72 +1038,84 @@ class WebApp:
             deposit_name = (
                 "agreed deposit" if agreed_deposit != booking_deposit else "booking deposit"
             )
-            if total_held < agreed_deposit:
+            if total_held != agreed_deposit:
+                compared = f"the {_money(agreed_deposit, settings)} {deposit_name}"
                 note = (
-                    f" That is {_money(agreed_deposit - total_held, settings)} short "
-                    f"of the {_money(agreed_deposit, settings)} {deposit_name}; "
-                    "the shortfall stays flagged on the booking "
-                    "until the deposit is refunded."
+                    f" That is {_difference_text(total_held, agreed_deposit, settings, compared)}"
                 )
-            elif total_held > agreed_deposit:
-                note = (
-                    f" That is {_money(total_held - agreed_deposit, settings)} more "
-                    f"than the {_money(agreed_deposit, settings)} {deposit_name}."
+                note += (
+                    "; the shortfall stays flagged on the booking until the deposit is refunded."
+                    if total_held < agreed_deposit
+                    else "."
                 )
             return (
                 f"Checked out: rental {rental['id']} for booking {reservation_id}, deposit "
-                f"held {_money(int(rental['deposit_held_cents']), settings)}.{note}"
+                f"held {_row_money(rental, 'deposit_held_cents', settings)}.{note}"
             )
         rental_id = self._rental_for(store, reservation_id, form)
+        required = {
+            "return": ("out", f"rental {rental_id} is not out; it cannot be returned", "not_out"),
+            "refund-deposit": (
+                "returned",
+                "the deposit is refunded only after the rental is returned",
+                "not_returned",
+            ),
+        }.get(action)
+        if required is not None:
+            self._require_rental_status(store, rental_id, *required)
         if action == "return":
-            row = store.fetch_one("SELECT status FROM rentals WHERE id = ?", (rental_id,))
-            if row is None or row["status"] != "out":
-                raise StateError(
-                    f"rental {rental_id} is not out; it cannot be returned", code="not_out"
-                )
-            returned = rentals.return_rental(
-                store,
-                self.actor,
+            returned = act(
+                rentals.return_rental,
                 rental_id,
                 _moment(form, "returned at", zone),
-                damage_cents=_money_field(form, "damage", "damage charge", default_cents=0),
-                cleaning_cents=_money_field(form, "cleaning", "cleaning charge", default_cents=0),
+                damage_cents=_charge_field(form, "damage"),
+                cleaning_cents=_charge_field(form, "cleaning"),
                 note=form.get("note", ""),
             )
             # The invoice is issued on return; pin its tax rate even
             # when the checkout happened outside this screen.
-            freeze_rental_tax(store, rental_id, int(settings["tax_percent"]))
+            self._freeze_tax(store, settings, rental_id)
             extra = sum(int(c["amount_cents"]) for c in returned["charges_added"])
             return f"Rental {rental_id} returned" + (
                 f" with {_money(extra, settings)} of extra charges."
                 if extra
                 else " with no extra charges."
             )
-        if action == "pay":
-            return self._pay(store, settings, reservation_id, rental_id, form)
-        if action == "correct-payment":
-            return self._correct_payment(store, settings, reservation_id, rental_id, form)
-        if action == "refund-deposit":
-            row = store.fetch_one(
-                "SELECT status, deposit_held_cents FROM rentals WHERE id = ?", (rental_id,)
+        if action in ("pay", "correct-payment"):
+            return self._pay_or_correct(
+                store,
+                settings,
+                reservation_id,
+                rental_id,
+                form,
+                correction=action == "correct-payment",
             )
-            if row is None or row["status"] != "returned":
-                raise StateError(
-                    "the deposit is refunded only after the rental is returned", code="not_returned"
-                )
+        if action == "refund-deposit":
             # Still refundable, not merely held less marker refunds:
             # deposit kept against the balance is already spent.
             remaining = int(ledger.rental_statement(store, rental_id)["deposit_remaining_cents"])
             amount = _money_field(form, "amount", "refund amount", default_cents=remaining)
-            refund = ledger.refund_deposit(
-                store, self.actor, rental_id, amount, method=form.get("method", "")
-            )
+            refund = act(ledger.refund_deposit, rental_id, amount, method=form.get("method", ""))
             return (
                 f"Deposit refund of {_money(amount, settings)} recorded; "
-                f"{_money(int(refund['deposit_remaining_cents']), settings)} of the "
+                f"{_row_money(refund, 'deposit_remaining_cents', settings)} of the "
                 "deposit remains held."
             )
-        raise NotFoundError("that action does not exist", code="no_route")
+        raise _no_route()
+
+    def _rental_row(self, store: Store, rental_id: int) -> dict[str, Any] | None:
+        """The rental state the return and refund forms both check."""
+        return store.fetch_one(
+            "SELECT status, deposit_held_cents FROM rentals WHERE id = ?", (rental_id,)
+        )
+
+    def _require_rental_status(
+        self, store: Store, rental_id: int, status: str, message: str, code: str
+    ) -> None:
+        """Only a rental in the named state takes the form's action."""
+        row = self._rental_row(store, rental_id)
+        if row is None or row["status"] != status:
+            raise StateError(message, code=code)
 
     def _rental_for(self, store: Store, reservation_id: int, form: Form) -> int:
         row = store.fetch_one(
@@ -881,24 +1135,19 @@ class WebApp:
         self, store: Store, settings: Mapping[str, Any], reservation_id: int, form: Form
     ) -> str:
         old = bookings.get_reservation(store, reservation_id)
-        if old["status"] != "confirmed":
-            raise StateError(
-                f"booking {reservation_id} is {old['status']}; only a confirmed "
-                "booking can be moved",
-                code="not_confirmed",
-            )
-        starts_at, ends_at, days = _day_window(form, ZoneInfo(str(settings["timezone"])))
+        _require_confirmed(reservation_id, old["status"], "moved")
+        starts_at, ends_at, days = _day_window(form, _zone(settings))
         # The move is a correction of the booked document, so it is
         # priced on the booked terms (snapshotted rates, deposit and
         # pricing rule), never on today's catalogue; one transaction,
         # so a clash rolls the whole move back.
-        confirmed = bookings.move_reservation(
-            store, self.actor, reservation_id, starts_at, ends_at, quoted_days=days
+        confirmed = self._act(
+            store, bookings.move_reservation, reservation_id, starts_at, ends_at, quoted_days=days
         )
         return (
             f"Booking {reservation_id} moved to booking {confirmed['id']}: "
-            f"{form['starts_on']} to {form['ends_on']}, quoted "
-            f"{_money(int(confirmed['quoted_cents']), settings)}."
+            f"{_window_text(form)}, quoted "
+            f"{_row_money(confirmed, 'quoted_cents', settings)}."
         )
 
     def _due_cents(self, store: Store, settings: Mapping[str, Any], rental_id: int) -> int:
@@ -908,159 +1157,122 @@ class WebApp:
         rate: a later rate change must not move a balance already
         quoted or partly paid.
         """
-        invoice = invoices.build_invoice(
-            store,
-            rental_id,
-            tax_percent=rental_tax_percent(store, rental_id, int(settings["tax_percent"])),
-            payment_terms_days=int(settings["terms_days"]),
-        )
-        return int(invoice["balance_due_cents"])
+        return int(self._invoice(store, settings, rental_id)["balance_due_cents"])
 
-    def _pay(
+    def _pay_or_correct(
         self,
         store: Store,
         settings: Mapping[str, Any],
         reservation_id: int,
         rental_id: int,
         form: Form,
+        *,
+        correction: bool,
     ) -> str:
-        row = store.fetch_one(
-            "SELECT c.code AS code FROM reservations r JOIN customers c "
-            "ON c.id = r.customer_id WHERE r.id = ?",
-            (reservation_id,),
-        )
-        if row is None:
-            raise NotFoundError(f"reservation {reservation_id} does not exist")
-        code = str(row["code"])
-        # Money changing hands settles the invoice at today's rate if
-        # it was never pinned (checkout outside this screen).
-        freeze_rental_tax(store, rental_id, int(settings["tax_percent"]))
-        due = self._due_cents(store, settings, rental_id)
-        if due <= 0:
-            raise StateError(
-                f"customer {code} owes nothing on this booking, tax "
-                "included; there is no balance to pay",
-                code="nothing_owed",
-            )
-        amount = _money_field(form, "amount", "payment amount", default_cents=due)
-        if amount > due:
+        """Record a payment, or undo one recorded by mistake in whole or part.
+
+        A payment is capped at the balance due including tax; a
+        correction is capped at what was recorded as paid, and any
+        deposit it releases becomes refundable again.
+        """
+        code = _customer_code(store, reservation_id)
+        applied_before = 0
+        if correction:
+            statement = ledger.rental_statement(store, rental_id)
+            limit = int(statement["payments_cents"])
+            applied_before = int(statement["deposit_applied_cents"])
+            if limit <= 0:
+                raise StateError(
+                    f"no payment is recorded on this booking for {code}; "
+                    "there is nothing to correct",
+                    code="nothing_paid",
+                )
+        else:
+            # Money changing hands settles the invoice at today's rate if
+            # it was never pinned (checkout outside this screen).
+            self._freeze_tax(store, settings, rental_id)
+            limit = self._due_cents(store, settings, rental_id)
+            if limit <= 0:
+                raise StateError(
+                    f"customer {code} owes nothing on this booking, tax "
+                    "included; there is no balance to pay",
+                    code="nothing_owed",
+                )
+        label = "correction amount" if correction else "payment amount"
+        amount = _money_field(form, "amount", label, default_cents=None if correction else limit)
+        if amount > limit:
             # An extra digit must not become a recorded overpayment the
             # screen cannot undo; name the excess and record nothing.
+            if correction:
+                head = (
+                    f"correction of {_money(amount, settings)} is more than the "
+                    f"{_money(limit, settings)} recorded as paid on this booking"
+                )
+                tail, code = "", "correction_exceeds_paid"
+            else:
+                head = (
+                    f"payment of {_money(amount, settings)} is "
+                    f"{_money(amount - limit, settings)} more than the "
+                    f"{_money(limit, settings)} balance due including tax on this booking"
+                )
+                tail, code = ", or check the amount for an extra digit", "overpayment"
             raise ConflictError(
-                f"payment of {_money(amount, settings)} is "
-                f"{_money(amount - due, settings)} more than the "
-                f"{_money(due, settings)} balance due including tax on this "
-                "booking; nothing was recorded — enter "
-                f"{_money(due, settings)} or less, or check the amount "
-                "for an extra digit",
-                code="overpayment",
+                f"{head}; nothing was recorded — enter {_money(limit, settings)} or less{tail}",
+                code=code,
             )
-        ledger.record_payment(
-            store,
-            self.actor,
-            code,
-            amount,
-            rental_id=rental_id,
-            method=form.get("method", ""),
-            note=form.get("note", ""),
-        )
+        if correction:
+            self._record_rental_payment(
+                store, code, amount, rental_id, form, kind="refund", note="payment correction"
+            )
+        else:
+            self._record_rental_payment(store, code, amount, rental_id, form)
+        note = ""
+        if correction:
+            released = applied_before - int(
+                ledger.rental_statement(store, rental_id)["deposit_applied_cents"]
+            )
+            if released > 0:
+                note = (
+                    f" {_money(released, settings)} of deposit kept against the "
+                    "balance is refundable again."
+                )
+        recorded = "Payment correction" if correction else "Payment"
         return (
-            f"Payment of {_money(amount, settings)} recorded for {code}; balance due "
-            f"including tax now "
-            f"{_money(self._due_cents(store, settings, rental_id), settings)}."
-        )
-
-    def _correct_payment(
-        self,
-        store: Store,
-        settings: Mapping[str, Any],
-        reservation_id: int,
-        rental_id: int,
-        form: Form,
-    ) -> str:
-        """Undo a payment recorded by mistake, in whole or in part."""
-        row = store.fetch_one(
-            "SELECT c.code AS code FROM reservations r JOIN customers c "
-            "ON c.id = r.customer_id WHERE r.id = ?",
-            (reservation_id,),
-        )
-        if row is None:
-            raise NotFoundError(f"reservation {reservation_id} does not exist")
-        code = str(row["code"])
-        statement = ledger.rental_statement(store, rental_id)
-        paid = int(statement["payments_cents"])
-        applied_before = int(statement["deposit_applied_cents"])
-        if paid <= 0:
-            raise StateError(
-                f"no payment is recorded on this booking for {code}; there is nothing to correct",
-                code="nothing_paid",
-            )
-        amount = _money_field(form, "amount", "correction amount")
-        if amount > paid:
-            raise ConflictError(
-                f"correction of {_money(amount, settings)} is more than the "
-                f"{_money(paid, settings)} recorded as paid on this booking; "
-                "nothing was recorded — enter "
-                f"{_money(paid, settings)} or less",
-                code="correction_exceeds_paid",
-            )
-        ledger.record_payment(
-            store,
-            self.actor,
-            code,
-            amount,
-            kind="refund",
-            rental_id=rental_id,
-            method=form.get("method", ""),
-            note="payment correction",
-        )
-        released = applied_before - int(
-            ledger.rental_statement(store, rental_id)["deposit_applied_cents"]
-        )
-        note = (
-            f" {_money(released, settings)} of deposit kept against the "
-            "balance is refundable again."
-            if released > 0
-            else ""
-        )
-        return (
-            f"Payment correction of {_money(amount, settings)} recorded for "
-            f"{code}; balance due including tax now "
-            f"{_money(self._due_cents(store, settings, rental_id), settings)}."
-            f"{note}"
+            f"{recorded} of {_money(amount, settings)} recorded for {code}; "
+            f"{self._balance_due_text(store, settings, rental_id)}.{note}"
         )
 
     def _invoice_page(self, store: Store, reservation_id: int) -> str:
         settings = self._settings_or_refuse(store)
         rental_id = self._rental_for(store, reservation_id, {})
-        invoice = invoices.build_invoice(
-            store,
-            rental_id,
-            tax_percent=rental_tax_percent(store, rental_id, int(settings["tax_percent"])),
-            payment_terms_days=int(settings["terms_days"]),
-        )
+        invoice = self._invoice(store, settings, rental_id)
         esc, customer = html.escape, invoice["customer"]
-        issued = webui_pages.shop_time_text(invoice["issued_at"], str(settings["timezone"]))
-        due = webui_pages.shop_time_text(invoice["due_date"], str(settings["timezone"]))
+        issued = _shop_time(settings, invoice["issued_at"])
+        due = _shop_time(settings, invoice["due_date"])
         lines = "".join(
             f"<tr><td>{esc(str(line['label']))}</td><td>{line['count']}</td>"
-            f"<td>{_money(int(line['amount_cents']), settings)}</td></tr>"
+            f"<td>{_row_money(line, 'amount_cents', settings)}</td></tr>"
             for line in invoice["lines"]
         )
-        return (
-            '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-            f"<title>Invoice {esc(invoice['invoice_number'])}</title></head><body>"
+        totals = "".join(
+            f"{label} {_row_money(invoice, field, settings)}<br>"
+            for label, field in (
+                ("Subtotal", "subtotal_cents"),
+                (f"Tax {invoice['tax_percent']}%:", "tax_cents"),
+                ("Total", "total_cents"),
+                ("Paid", "payments_applied_cents"),
+            )
+        )
+        return _html_page(
+            f"Invoice {invoice['invoice_number']}",
             f"<h1>{esc(str(settings['name']))}</h1><h2>Invoice {esc(invoice['invoice_number'])}"
             f"</h2><p>Customer: {esc(str(customer['code']))} ({esc(str(customer['name']))})"
             f"<br>Issued: {esc(issued)}<br>Due: {esc(due)} "
             f"({invoice['payment_terms_days']} days)</p>"
             f"<table><tr><th>Charge</th><th>Count</th><th>Amount</th></tr>{lines}</table>"
-            f"<p>Subtotal {_money(int(invoice['subtotal_cents']), settings)}<br>"
-            f"Tax {invoice['tax_percent']}%: {_money(int(invoice['tax_cents']), settings)}<br>"
-            f"Total {_money(int(invoice['total_cents']), settings)}<br>"
-            f"Paid {_money(int(invoice['payments_applied_cents']), settings)}<br>"
-            f"<strong>Balance due {_money(int(invoice['balance_due_cents']), settings)}"
-            '</strong></p><p><a href="/">Back to the rental day</a></p></body></html>'
+            f"<p>{totals}"
+            f"<strong>Balance due {_row_money(invoice, 'balance_due_cents', settings)}"
+            '</strong></p><p><a href="/">Back to the rental day</a></p>',
         )
 
     def _import_preview(
@@ -1071,9 +1283,7 @@ class WebApp:
             raise ValidationError("choose a CSV file to preview", code="missing_file")
         encoding = _required(form, "encoding", "file encoding").lower()
         if encoding not in _ENCODINGS:
-            raise ValidationError(
-                "file encoding must be utf-8 or windows-1256", code="bad_encoding"
-            )
+            raise _bad_encoding("file encoding must be utf-8 or windows-1256")
         named_file = importing.named_binary_file(raw)
         if named_file is not None:
             raise ValidationError(
@@ -1086,18 +1296,16 @@ class WebApp:
             ("UTF-16", importing.looks_like_utf16),
         ):
             if looks_like(raw):
-                raise ValidationError(
-                    f"this file looks like {label} text; re-save it as UTF-8 and preview it again",
-                    code="bad_encoding",
+                raise _bad_encoding(
+                    f"this file looks like {label} text; re-save it as UTF-8 and preview it again"
                 )
         try:
             text = raw.decode(encoding)  # strict: never replace characters
         except UnicodeDecodeError:
             other = "windows-1256" if encoding == "utf-8" else "utf-8"
-            raise ValidationError(
+            raise _bad_encoding(
                 f"this file is not valid {encoding} text; if it was saved "
-                f"as {other}, choose {other} and preview again",
-                code="bad_encoding",
+                f"as {other}, choose {other} and preview again"
             ) from None
         date_format = (
             _required(form, "date_format", "date format in the file")
@@ -1107,7 +1315,7 @@ class WebApp:
         digest = hashlib.sha256(raw).hexdigest()
         self._refuse_imported(store, digest)
         result = self._run_import(store, kind, text, date_format, dry_run=True)
-        created = int(result["imported"] if kind == "customers" else result["booked"])
+        created, noun = _import_outcome(kind, result)
         preview: dict[str, Any] = {
             "kind": kind,
             "lines": text.removeprefix("\ufeff").splitlines()[:3],
@@ -1119,7 +1327,6 @@ class WebApp:
             "date_format": date_format,
         }
         self._previews[(self.token, kind)] = {**preview, "text": text, "sha256": digest}
-        noun = "customer(s)" if kind == "customers" else "booking(s)"
         errors = len(result["errors"])
         if created == 0:
             raise _PreviewRefused(
@@ -1149,9 +1356,8 @@ class WebApp:
         result = self._run_import(
             store, kind, str(staged["text"]), staged["date_format"], dry_run=False
         )
-        created = int(result["imported"] if kind == "customers" else result["booked"])
+        created, noun = _import_outcome(kind, result)
         del self._previews[(self.token, kind)]
-        noun = "customer(s)" if kind == "customers" else "booking(s)"
         if created == 0:
             return f"Nothing was applied: no {noun} could be imported from {staged['filename']}."
         with store.transaction() as conn:
@@ -1164,7 +1370,7 @@ class WebApp:
                     staged["reference"],
                     created,
                     self.actor,
-                    format_instant(utc_now()),
+                    _now_text(),
                 ),
             )
         detail = "".join(f" Row {e['row']}: {e['message']}" for e in result["errors"][:5])
@@ -1174,15 +1380,11 @@ class WebApp:
         )
 
     def _refuse_imported(self, store: Store, digest: str) -> None:
-        ensure_tables(store)
         row = store.fetch_one(
             "SELECT kind, reference, imported_at FROM import_files WHERE sha256 = ?", (digest,)
         )
         if row is not None:
-            settings = shop_settings(store)
-            imported_at = webui_pages.shop_time_text(
-                row["imported_at"], str(settings["timezone"]) if settings else ""
-            )
+            imported_at = _shop_time(shop_settings(store), row["imported_at"])
             raise ConflictError(
                 f"this exact file was already imported as {row['kind']} "
                 f"({row['reference']}) at {imported_at}; it will not "
@@ -1193,32 +1395,32 @@ class WebApp:
     def _run_import(
         self, store: Store, kind: str, text: str, date_format: str | None, *, dry_run: bool
     ) -> dict[str, Any]:
+        act = partial(self._act, store)
         if kind == "customers":
             rows = importing.parse_import_rows(text, "csv")
-            return importing.import_records(
-                store,
-                self.actor,
+            return act(
+                importing.import_records,
                 "customers",
                 [record for _n, record in rows],
                 row_numbers=[n for n, _r in rows],
                 dry_run=dry_run,
             )
-        return bookings_import.import_bookings_csv(
-            store, self.actor, text, date_format=date_format, dry_run=dry_run
+        return act(
+            bookings_import.import_bookings_csv, text, date_format=date_format, dry_run=dry_run
         )
 
     def _backup(self, store: Store, form: Form) -> str:
         destination = _required(form, "destination", "backup file path")
         result = backup.backup_database(store, destination, overwrite=False)
         return (
-            f"Backed up to {result['path']} ({result['bytes']} bytes), "
+            f"Backed up to {result['path']} {_byte_count(result)}, "
             "shop setup and import history included."
         )
 
     def _restore(self, form: Form) -> tuple[int, str]:
         source = _required(form, "source", "backup file to restore from")
         destination = _required(form, "destination", "restore to file path")
-        overwrite = form.get("overwrite", "").strip().lower() in {"true", "1", "yes", "on"}
+        overwrite = _ticked(form, "overwrite")
         try:
             result = backup.restore_database(source, destination, overwrite=overwrite)
         except KitwardError as error:
@@ -1236,18 +1438,14 @@ class WebApp:
         if live:  # stale sidecars must not replay over the restored file
             for suffix in ("-wal", "-shm", "-journal"):
                 Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
-        with Store.open(self.db_path) as store:
-            ensure_tables(store)
-            note = (
-                "This is now the live database, shop setup included."
-                if live
-                else "The live database was not changed; restart Kitward with "
-                f"--db {destination} to work in the restored file."
-            )
-            return 200, self._render(
-                store,
-                message=f"Restored {source} to {result['path']} ({result['bytes']} bytes). {note}",
-            )
+        note = (
+            "This is now the live database, shop setup included."
+            if live
+            else "The live database was not changed; restart Kitward with "
+            f"--db {destination} to work in the restored file."
+        )
+        message = f"Restored {source} to {result['path']} {_byte_count(result)}. {note}"
+        return self._page(200, lambda store: self._render(store, message=message))
 
 
 def serve(db_path: str | Path, port: int = 8767, actor: str = "counter") -> int:
@@ -1256,10 +1454,10 @@ def serve(db_path: str | Path, port: int = 8767, actor: str = "counter") -> int:
     app = WebApp(db_path, actor=actor)
 
     class Handler(BaseHTTPRequestHandler):
-        def _answer(self, method: str) -> None:
+        def _answer(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length > 0 else b""
-            status, page = app.handle(method, self.path, dict(self.headers), body)
+            status, page = app.handle(self.command, self.path, dict(self.headers), body)
             payload = page.encode()
             self.send_response(status)
             for name, value in (
@@ -1278,11 +1476,9 @@ def serve(db_path: str | Path, port: int = 8767, actor: str = "counter") -> int:
             self.end_headers()
             self.wfile.write(payload)
 
-        def do_GET(self) -> None:
-            self._answer("GET")
-
-        def do_POST(self) -> None:
-            self._answer("POST")
+        # GET and POST are answered the same way; the app decides.
+        do_GET = _answer
+        do_POST = _answer
 
         def log_message(self, format: str, *args: Any) -> None:
             return

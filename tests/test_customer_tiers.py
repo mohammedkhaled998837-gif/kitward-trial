@@ -7,7 +7,13 @@ from typing import Any
 
 import pytest
 
-from conftest import assert_validation_refusals, fulfilled_rental_row, insert_customer, raises_code
+from conftest import (
+    assert_validation_refusals,
+    fulfilled_rental_row,
+    insert_customer,
+    raises_code,
+    report_by_code,
+)
 from kitward import customer_tiers
 from kitward.errors import NotFoundError, ValidationError
 from kitward.store import Store
@@ -91,10 +97,6 @@ def world(store: Store) -> Store:
     return store
 
 
-def _by_code(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {row["customer_code"]: row for row in report["customers"]}
-
-
 def test_validate_tiers_sorts_the_ladder() -> None:
     normalised = customer_tiers.validate_tiers(TIERS)
     assert normalised == {
@@ -109,7 +111,7 @@ def test_validate_tiers_sorts_the_ladder() -> None:
 
 def test_placement_exact(world: Store) -> None:
     report = customer_tiers.tier_report(world, TIERS, as_of=AS_OF)
-    rows = _by_code(report)
+    rows = report_by_code(report, "customers", "customer_code")
     # The fifth GOLD-1 rental returned in February, so it completes;
     # only its April charge is invisible.
     assert rows["GOLD-1"]["completed_rentals"] == 5
@@ -143,7 +145,9 @@ def test_both_thresholds_must_be_met(store: Store) -> None:
     _completed(store, rich, 1, 900000)
     frequent = insert_customer(store, "FREQ-1")
     _completed(store, frequent, 9, 40000)
-    rows = _by_code(customer_tiers.tier_report(store, TIERS, as_of=AS_OF))
+    rows = report_by_code(
+        customer_tiers.tier_report(store, TIERS, as_of=AS_OF), "customers", "customer_code"
+    )
     # Spend alone does not buy a tier; the weaker ratio is progress.
     assert rows["RICH-1"]["tier"] is None
     assert rows["RICH-1"]["progress_percent"] == 50.0
@@ -228,7 +232,7 @@ def test_upgrade_candidates_closest_first(world: Store) -> None:
 
 def test_as_of_reproduces_the_past(world: Store) -> None:
     january = customer_tiers.tier_report(world, TIERS, as_of="2026-01-02T18:00:00Z")
-    rows = _by_code(january)
+    rows = report_by_code(january, "customers", "customer_code")
     # Two January rentals back by then, the first carrying the remainder.
     assert rows["GOLD-1"]["completed_rentals"] == 2
     assert rows["GOLD-1"]["spend_cents"] == 105000
