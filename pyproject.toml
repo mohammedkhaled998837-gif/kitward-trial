@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kitward"
-version = "0.31.0"
+version = "0.32.0"
 description = "Equipment rental and lending operations CLI for depots, bookings, upkeep and billing"
 readme = "README.md"
 requires-python = ">=3.10"

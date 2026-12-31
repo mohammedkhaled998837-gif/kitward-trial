@@ -1,6 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.32.0
+
+Money
+
+- A charge, payment, refund or deposit movement is dated by the day it
+  happened and is refused when that day is after today. A scheduled
+  delivery's fee keeps the trip's own day when the trip is past and is
+  dated today when it is still to come.
+- An invoice built with its original `--at` keeps the figures it was
+  sent with: money recorded for a later moment is not on it. Without
+  `--at` it shows the whole ledger, as before.
+- A cancelled charge cannot be written back into its original month
+  under other wording, another kind or an earlier day; the refusal
+  gives the command that records the replacement on the cancellation
+  day.
+- An added charge records whether it carries tax. Tax rate and payment
+  terms are never assumed: they read as not set until the shop states
+  them.
+- One deposit balance is read by refunds, checkout, swaps, reports and
+  the counter screen; deposit kept against a balance leaves the held
+  deposit, and a correction frees it again.
+- A report narrowed to one customer no longer names another customer
+  in its totals.
+
+Counter work
+
+- The browser screen covers a rental day: customers, bookings,
+  checkout, return, payments and invoices, each shown before it is
+  saved.
+- New: partial returns, half-day and hourly rates, a damage waiver
+  capped at the deposit, deposit instalments, counter sale of
+  consumables, cross-hire, end-of-day cash drawer, keys and
+  accessories, lost property, spare parts, trade account applications,
+  a turnaround queue and barcode checkout.
+- Booking files import with their problems named row by row; codes and
+  serials that only look alike are refused.
+
+Reports
 
 - The monthly trend reports keep four metrics -- revenue, profit,
   utilization and damage. The other seventeen trend metrics
