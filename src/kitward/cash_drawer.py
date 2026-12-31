@@ -23,10 +23,13 @@ What counts as a drawer movement is decided from the payment row's
   separately (the settlement leg also names the amount kept).
 - writeoffs forgive a debt; no money moves, so they are excluded.
 - a payment correction (an ordinary refund noted ``"payment
-  correction"``) undoes recorded payments deposit-first: the part
-  that releases deposit kept against the balance makes that deposit
-  refundable again and crosses no counter, so only the remainder is
-  money out. The released part is excluded and named separately.
+  correction"``) by deposit, or with no method named, undoes
+  recorded payments deposit-first: the part that releases deposit
+  kept against the balance makes that deposit refundable again and
+  crosses no counter, so only the remainder is money out. The
+  released part is excluded and named separately. A correction paid
+  by a real method (cash, card) hands that money back instead and
+  releases nothing, so its whole amount is money out by its method.
 
 Movements are selected by the instant the row was recorded
 (``payments.created_at``, stored in UTC), bucketed into the requested
@@ -48,8 +51,9 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kitward.cash_flow_support import cash_movements
+from kitward.deposit_balance import correction_releases_custody
 from kitward.errors import EnvironmentError_, ValidationError
-from kitward.ledger_rows import DEPOSIT_REFUND_MARKER
+from kitward.ledger_rows import DEPOSIT_REFUND_MARKER, is_deposit_method
 from kitward.money import format_money, parse_money, require_cents
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_date, parse_instant
@@ -137,10 +141,14 @@ def _released_by_correction(store: Store, row: Mapping[str, Any]) -> int:
 
     Mirrors the ledger's deposit-first rule: the applied pool for the
     rental grows with each ``method="deposit"`` payment and a
-    correction releases from it only what is applied at that moment,
-    so correcting an earlier cash payment releases nothing applied
-    afterwards. Rows are walked in id order, as the ledger walks them.
+    correction by deposit, or with no method named, releases from it
+    only what is applied at that moment, so correcting an earlier
+    cash payment releases nothing applied afterwards. A correction
+    paid by a real method hands that money back and releases
+    nothing. Rows are walked in id order, as the ledger walks them.
     """
+    if not correction_releases_custody(row["method"]):
+        return 0
     rental_id = row["rental_id"]
     if rental_id is None:
         return 0
@@ -167,9 +175,9 @@ def _released_by_correction(store: Store, row: Mapping[str, Any]) -> int:
             or not isinstance(note, str)
         ):
             raise _read_failure(f"payment row {earlier['id']!r} is not a readable movement")
-        if kind == "payment" and method.strip().lower() == "deposit":
+        if kind == "payment" and is_deposit_method(method):
             applied += amount
-        elif _is_correction(kind, note):
+        elif _is_correction(kind, note) and correction_releases_custody(method):
             applied -= min(applied, amount)
     return min(applied, int(row["amount_cents"]))
 
@@ -264,9 +272,11 @@ def reconcile_cash_drawer(
             if kind == "payment":
                 internal += amount
         else:
-            # A correction first releases deposit kept against the
-            # balance back to refundable custody; that part crosses no
-            # counter and is not cash out. Only the remainder moves.
+            # A correction by deposit, or with no method named, first
+            # releases deposit kept against the balance back to
+            # refundable custody; that part crosses no counter and is
+            # not cash out. Only the remainder moves. A correction
+            # paid by a real method releases nothing.
             released = _released_by_correction(store, row) if _is_correction(kind, note) else 0
             if _is_correction(kind, note):
                 correction_count += 1

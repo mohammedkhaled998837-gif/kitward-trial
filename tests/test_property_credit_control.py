@@ -64,7 +64,10 @@ def add_rental(store: Store, cust: Cust, due: datetime, charges: list[int],
     for index, amount in enumerate(charges):
         kind = ("rental", "late", "damage", "other")[index % 4]
         store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
-            "VALUES (?, ?, ?, ?)", (rental["seq"], kind, amount, CREATED))
+            # Charge recorded when it happened, never after the due
+            # date: aging counts from the later of due and charge date,
+            # so a CREATED stamp would shrink an old debt's age.
+            "VALUES (?, ?, ?, ?)", (rental["seq"], kind, amount, min(CREATED, start)))
     cust["rentals"].append(rental)
     return rental
 

@@ -10,6 +10,10 @@ on the same hire.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
+import pytest
+
 from conftest import (
     Capsys,
     checkout_cli,
@@ -107,7 +111,18 @@ def test_discount_effectiveness_compares_full_and_shallow(db: str, capsys: Capsy
     assert report["reasons"] == ["discounted_yield_below_undiscounted"]
 
 
-def test_payment_risk_scores_part_paid_balance(db: str, capsys: Capsys) -> None:
+def test_payment_risk_scores_part_paid_balance(
+    db: str, capsys: Capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Registration and payment rows stamp the recording clock, so
+    # pin it to checkout day: judged at --at 2026-12-02 the report
+    # must see the customer and the part payment, with the open
+    # lot exactly zero days old.
+    def checkout_day() -> datetime:
+        return datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc)
+
+    monkeypatch.setattr("kitward.store.utc_now", checkout_day)
+    monkeypatch.setattr("kitward.ledger_rows.utc_now", checkout_day)
     seed_cli(db, capsys, credit_limit="100.00")
 
     # A 50.00 hire, 20.00 paid, deposit back whole: 30.00 owed
@@ -126,12 +141,13 @@ def test_payment_risk_scores_part_paid_balance(db: str, capsys: Capsys) -> None:
     refund_deposit_cli(db, capsys, str(rental_id), "100.00")
     assert customer_balance_cli(db, capsys, "CUST-1")["balance_cents"] == 3_000
 
-    # Judged now, the lot is current, so arrears age and overdue
-    # share score nothing. Exposure is 30 of the 100 limit: 7.5
-    # of 25. Settlement speed: 20 of 50 billed paid in cash, so
-    # 60% unpaid scores 12 of 20. Total 19.5, the watch band, and
-    # expected loss is 19.5% of the 30.00 owed: 5.85.
-    report = report_cli(db, capsys, "customer-payment-risk")
+    # Judged at checkout on 2026-12-02, the lot is current, so
+    # arrears age and overdue share score nothing. Exposure is 30
+    # of the 100 limit: 7.5 of 25. Settlement speed: 20 of 50
+    # billed paid in cash, so 60% unpaid scores 12 of 20. Total
+    # 19.5, the watch band, and expected loss is 19.5% of the
+    # 30.00 owed: 5.85.
+    report = report_cli(db, capsys, "customer-payment-risk", "--at", "2026-12-02T09:00:00Z")
     (row,) = report["customers"]
     assert row["customer_code"] == "CUST-1"
     assert row["band"] == "watch"
@@ -159,6 +175,28 @@ def test_payment_risk_scores_part_paid_balance(db: str, capsys: Capsys) -> None:
     assert totals["expected_loss_cents"] == 585
     assert totals["watchlist_count"] == 0
     assert report["watchlist"] == []
+
+    # Thirty days later the age has moved: arrears age scores
+    # 30 x 30/90 = 10, so the total is 7.5 + 12 + 30x30/90 =
+    # 29.5, still the watch band, and expected loss is 29.5% of
+    # the 30.00 owed: 8.85. Exactly thirty days old is not yet
+    # overdue, so the overdue share still scores nothing.
+    later = report_cli(db, capsys, "customer-payment-risk", "--at", "2027-01-01T09:00:00Z")
+    (later_row,) = later["customers"]
+    assert later_row["customer_code"] == "CUST-1"
+    assert later_row["band"] == "watch"
+    assert later_row["risk_score"] == 29.5
+    assert later_row["components"] == {
+        "arrears_age": 10.0,
+        "exposure": 7.5,
+        "settlement_speed": 12.0,
+        "writeoff_history": 0.0,
+        "overdue_share": 0.0,
+    }
+    assert later_row["balance_cents"] == 3_000
+    assert later_row["oldest_age_days"] == 30
+    assert later_row["overdue_cents"] == 0
+    assert later_row["expected_loss_cents"] == 885
 
 
 def test_working_capital_trend_explains_the_month(db: str, capsys: Capsys) -> None:

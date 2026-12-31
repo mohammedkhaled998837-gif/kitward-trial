@@ -183,9 +183,75 @@ def test_correction_releasing_applied_deposit_is_not_cash_out(store: Store) -> N
         deposit_held_cents=10_000,
     )
     # 60.00 of held deposit kept against the balance (the internal pair),
-    # 20.00 paid in cash, then an 80.00 correction: 60.00 of it only
-    # makes the deposit refundable again and crosses no counter, so
-    # just the other 20.00 is cash out and the drawer still balances.
+    # 20.00 paid in cash, then an 80.00 correction with no method
+    # named: 60.00 of it only makes the deposit refundable again and
+    # crosses no counter, so just the other 20.00 is cash out and the
+    # drawer still balances. (A correction paid by a real method
+    # hands that money back instead and releases nothing; see the
+    # cash-correction test below. This test used to name cash here,
+    # which read as 80.00 handed back while also freeing the 60.00
+    # for a second refund.)
+    _movement(
+        store,
+        customer,
+        "payment",
+        6_000,
+        "2026-01-05T08:00:00Z",
+        method="deposit",
+        note="deposit applied to balance",
+        rental_id=1,
+    )
+    _movement(
+        store,
+        customer,
+        "refund",
+        6_000,
+        "2026-01-05T08:00:00Z",
+        method="deposit",
+        note="deposit refund: applied to balance",
+        rental_id=1,
+    )
+    _movement(store, customer, "payment", 2_000, "2026-01-05T09:00:00Z", method="cash", rental_id=1)
+    _movement(
+        store,
+        customer,
+        "refund",
+        8_000,
+        "2026-01-05T10:00:00Z",
+        note="payment correction",
+        rental_id=1,
+    )
+
+    result = cash_drawer.reconcile_cash_drawer(store, day=DAY, tz=CAIRO, counts={})
+    assert result["payments_in_cents"] == 2_000
+    assert result["refunds_out_cents"] == 2_000
+    assert result["cash_out_cents"] == 2_000
+    assert result["expected_cents"] == 0
+    assert result["balanced"] is True
+    assert result["payment_correction_count"] == 1
+    assert result["payment_correction_released_cents"] == 6_000
+    assert result["deposit_method_excluded_count"] == 2
+    assert result["deposit_method_excluded_net_cents"] == 0
+    assert any("60.00" in warning and "not" in warning for warning in result["warnings"])
+
+
+def test_cash_correction_of_applied_deposit_is_cash_out(store: Store) -> None:
+    depot = insert_depot(store, "NORTH")
+    category = insert_category(store, "POWER")
+    asset = insert_asset(store, "GEN-1", depot, category)
+    customer = insert_customer(store, "CUST-1")
+    insert_returned_rental(
+        store,
+        1,
+        customer,
+        [asset],
+        checked_out_at="2026-01-02T08:00:00Z",
+        due_at="2026-01-04T08:00:00Z",
+        deposit_held_cents=10_000,
+    )
+    # Same figures as above, but the 80.00 correction is paid in
+    # cash: 80.00 crosses the counter, nothing is released back to
+    # custody, and the drawer expects 20.00 in less 80.00 out.
     _movement(
         store,
         customer,
@@ -220,15 +286,11 @@ def test_correction_releasing_applied_deposit_is_not_cash_out(store: Store) -> N
 
     result = cash_drawer.reconcile_cash_drawer(store, day=DAY, tz=CAIRO, counts={})
     assert result["payments_in_cents"] == 2_000
-    assert result["refunds_out_cents"] == 2_000
-    assert result["cash_out_cents"] == 2_000
-    assert result["expected_cents"] == 0
-    assert result["balanced"] is True
+    assert result["refunds_out_cents"] == 8_000
+    assert result["cash_out_cents"] == 8_000
+    assert result["expected_cents"] == -6_000
     assert result["payment_correction_count"] == 1
-    assert result["payment_correction_released_cents"] == 6_000
-    assert result["deposit_method_excluded_count"] == 2
-    assert result["deposit_method_excluded_net_cents"] == 0
-    assert any("60.00" in warning and "not" in warning for warning in result["warnings"])
+    assert result["payment_correction_released_cents"] == 0
 
 
 def test_deposit_method_rows_of_every_kind_are_totalled(store: Store) -> None:

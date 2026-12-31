@@ -22,10 +22,14 @@ handing the customer the same money twice, and :func:`record_payment`
 caps it at the deposit still refundable so parts cannot apply more
 custody than was ever held. Either way the applied part
 no longer counts as still held. A payment correction (an ordinary
-refund noted ``"payment correction"``, as the screen writes it) undoes
-recorded payments deposit-first: the part that had been kept against
-the balance returns to refundable custody, so correcting a deposit
-payment frees it for refund instead of trapping it as held forever.
+refund noted ``"payment correction"``, as the screen writes it) by
+deposit, or with no method named, undoes recorded payments
+deposit-first: the part that had been kept against the balance
+returns to refundable custody, so correcting a deposit payment frees
+it for refund instead of trapping it as held forever. A correction
+paid by a real method (cash, card) hands that money back across the
+counter instead, so the applied part stays spent; releasing it as
+well would refund the same deposit twice.
 
 Checkout and return live in :mod:`kitward.rentals`; they write their
 charges and deposit payments through the row helpers here so every
@@ -268,6 +272,10 @@ def record_payment(
             # A payment correction undoes a payment recorded by mistake,
             # so it may reach back into settled money, capped at the net
             # cash received; an ordinary refund may not.
+            # A correction by a real method hands that money back
+            # and releases no kept deposit (see deposit_balance), so
+            # it is capped at the net received like any correction;
+            # no separate real-method cap is needed.
             refundable = (
                 received if note.strip().lower() == "payment correction" else min(received, credit)
             )

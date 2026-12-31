@@ -685,9 +685,12 @@ def rental_charge_row(
         (reservation_id, "2025-01-01T00:00:00Z", due_at, deposit_held_cents, CREATED),
     )
     rental_id = int(cursor.lastrowid or 0)
+    # The charge is recorded the day it happened (checkout), never
+    # after the due date: aging counts from the later of the two, so
+    # a charge stamped CREATED would shrink an old debt's age.
     store.connection.execute(
         "INSERT INTO charges(rental_id, kind, amount_cents, created_at) VALUES (?, 'rental', ?, ?)",
-        (rental_id, charge_cents, CREATED),
+        (rental_id, charge_cents, "2025-01-01T00:00:00Z"),
     )
     return rental_id
 

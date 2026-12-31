@@ -896,9 +896,10 @@ def _reservation_actions(
             + '<p class="hint">Recorded as paid on this booking: '
             + f"{_money(paid_cents, currency)}. If a payment was "
             "entered by mistake, hand back part or all of it here; "
-            "the balance due goes back up by the same amount, and "
-            "deposit kept against the balance returns to "
-            "refundable first.</p>"
+            "the balance due goes back up by the same amount. "
+            "Correcting by deposit (or with no method) returns "
+            "deposit kept against the balance to refundable; "
+            "handing cash or card back keeps it applied.</p>"
             + _money_input("amount", "Amount to correct")
             + _input("method", "Method (e.g. cash, card)")
             + '<button type="submit">Correct payment</button></form>'

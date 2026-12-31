@@ -314,6 +314,10 @@ def test_month_in_the_life(tmp_path: Path, capsys: Capsys) -> None:
         "End of life, replaced by GEN-1 and GEN-2",
         "--expected-proceeds",
         "150.00",
+        "--life-years",
+        "5",
+        "--salvage-percent",
+        "10",
         "--at",
         "2026-02-20T09:00:00Z",
     )

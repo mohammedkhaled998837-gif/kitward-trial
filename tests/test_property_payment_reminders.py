@@ -56,7 +56,11 @@ def add_rental(store: Store, customer: dict[str, Any], due: datetime, charge: in
     rental = {"id": int(cursor.lastrowid or 0), "due": due, "charge": charge,
               "tied": 0, "deposit": deposit}
     store.connection.execute("INSERT INTO charges(rental_id, kind, amount_cents, created_at)"
-        " VALUES (?, 'rental', ?, ?)", (rental["id"], charge, CREATED))
+        # Charge recorded when it happened, never after the due date:
+        # aging counts from the later of due and charge date, so a
+        # CREATED stamp would shrink an old debt's age.
+        " VALUES (?, 'rental', ?, ?)",
+        (rental["id"], charge, min(CREATED, stamp(due - timedelta(days=30)))))
     customer["rentals"].append(rental)
     return rental
 

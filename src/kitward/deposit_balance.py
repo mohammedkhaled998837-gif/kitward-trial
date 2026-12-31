@@ -21,7 +21,9 @@ from typing import Any
 from kitward.ledger_rows import (
     DEPOSIT_REFUND_MARKER,
     deposit_refunded_cents,
+    is_deposit_method,
     is_deposit_refund,
+    method_identity,
     rental_row,
     reservation_lines,
 )
@@ -30,12 +32,27 @@ from kitward.store import Store
 __all__ = [
     "applied_from_rows",
     "checkout_deposit_position",
+    "correction_releases_custody",
     "customer_deposit_held",
     "deposit_balance",
 ]
 
 APPLIED_CUSTODY_NOTE = DEPOSIT_REFUND_MARKER + ": applied to balance"
 _CORRECTION_NOTE = "payment correction"
+
+
+def correction_releases_custody(method: object) -> bool:
+    """Whether a payment correction by this method frees kept deposit.
+
+    A correction handed back by a real method (cash, card, bank)
+    returns money that crossed the counter, so it undoes a real
+    payment and the deposit kept against the balance stays kept;
+    releasing it as well would hand the same money out twice on a
+    mixed cash-and-deposit settlement. Only a correction by the
+    deposit method itself, or with no method named, releases kept
+    deposit back to refundable custody.
+    """
+    return method_identity(method) in ("", "deposit")
 
 
 def applied_from_rows(rows: list[dict[str, Any]]) -> tuple[int, int]:
@@ -50,13 +67,21 @@ def applied_from_rows(rows: list[dict[str, Any]]) -> tuple[int, int]:
     linked = 0
     for row in rows:
         amount = int(row["amount_cents"])
-        if row["kind"] == "payment" and str(row["method"]).strip().lower() == "deposit":
+        if row["kind"] == "payment" and is_deposit_method(row["method"]):
             applied += amount
         elif row["kind"] == "refund" and str(row["note"]).lower().startswith(APPLIED_CUSTODY_NOTE):
             linked += amount
-        elif row["kind"] == "refund" and str(row["note"]).strip().lower().startswith(
-            _CORRECTION_NOTE
+        elif (
+            row["kind"] == "refund"
+            and str(row["note"]).strip().lower().startswith(_CORRECTION_NOTE)
+            and correction_releases_custody(row["method"])
         ):
+            # Only a correction that hands nothing back across the
+            # counter -- by deposit, or with no method named --
+            # releases applied deposit back to custody. A correction
+            # paid by a real method (cash, card) already returned
+            # that money, so releasing the applied part as well
+            # would make the same deposit refundable twice.
             applied -= min(applied, amount)
     return applied, applied - linked
 
