@@ -149,8 +149,12 @@ def render_invoice_text(invoice: dict[str, Any]) -> str:
     """
     invoice = checked_invoice(invoice)
     customer = invoice["customer"]
-    out: list[str] = [
-        "INVOICE",
+    out: list[str] = ["INVOICE"]
+    if invoice.get("shop_name"):
+        out.append(flat(str(invoice["shop_name"])))
+    if invoice.get("shop_timezone"):
+        out.append(f"Timezone: {flat(str(invoice['shop_timezone']))}")
+    out += [
         f"Number: {flat(invoice['invoice_number'])}",
         f"Issued: {flat(invoice['issued_at'])}",
         "Due:    not set (enter your payment terms with --terms-days)"
@@ -227,6 +231,9 @@ def render_invoice_csv(invoice: dict[str, Any]) -> str:
             [csv_safe(section), csv_safe(kind), csv_safe(description), cents, format_money(cents)],
         )
 
+    for key, label in (("shop_name", "name"), ("shop_timezone", "timezone")):
+        if invoice.get(key):
+            write_csv_row(buffer, ["shop", label, csv_safe(str(invoice[key])), "", ""])
     for line in invoice["lines"]:
         row("charge", line["kind"], line["label"], int(line["amount_cents"]))
     row("total", "subtotal", "Subtotal", int(invoice["subtotal_cents"]))

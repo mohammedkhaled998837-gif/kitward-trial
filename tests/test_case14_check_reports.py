@@ -407,6 +407,8 @@ def test_correct_month_every_check_report_silent(
             "deposit_held_cents": 0,
             "name": "Example Customer",
             "payments_cents": 28000,
+            "tax_cents": 0,
+            "tax_status": "before tax",
         }
     ]
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.ledger_rows import CHARGE_KINDS as _CHARGE_KINDS
+from kitward.ledger_rows import merge_owed_extra
 from kitward.store import Store
 
 
@@ -42,7 +43,7 @@ def _customer_rows(
         )
         for field in fields.split()
     )
-    return store.fetch_all(
+    rows = store.fetch_all(
         f"""
         WITH rental_agg AS (
             SELECT res.customer_id AS customer_id, COUNT(*) AS rental_count,
@@ -93,8 +94,9 @@ def _customer_rows(
                                      THEN amount_cents END), 0) AS deposit_refunds_cents
             FROM payments WHERE created_at <= ? GROUP BY customer_id
         )
-        SELECT cu.code AS customer_code, cu.name AS name, cu.contact AS contact,
-               cu.blocked AS blocked, cu.credit_limit_cents AS credit_limit_cents,
+        SELECT cu.id AS customer_id, cu.code AS customer_code, cu.name AS name,
+               cu.contact AS contact, cu.blocked AS blocked,
+               cu.credit_limit_cents AS credit_limit_cents,
                cu.created_at AS registered_at, ra.first_checkout_at AS first_checkout_at,
                ra.last_checkout_at AS last_checkout_at,
                ra.last_returned_at AS last_returned_at, {coalesced}
@@ -108,3 +110,5 @@ def _customer_rows(
         + (trailing_text, as_of_text, trailing_text, prior_text, trailing_text)
         + (as_of_text,) * 4,
     )
+    merge_owed_extra(store, rows, as_of_text)
+    return rows

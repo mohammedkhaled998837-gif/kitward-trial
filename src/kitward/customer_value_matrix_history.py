@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.ledger_rows import merge_owed_extra
 from kitward.store import Store
 
 
@@ -11,9 +12,9 @@ def history(
     store: Store, as_of_text: str, recent_start: str, prior_start: str
 ) -> list[dict[str, Any]]:
     """Per-customer matrix inputs at an instant, set-based subqueries."""
-    return store.fetch_all(
-        "SELECT c.code AS customer_code, c.name AS name, c.contact AS contact, "
-        "c.blocked AS blocked, c.created_at AS created_at, "
+    rows = store.fetch_all(
+        "SELECT c.id AS customer_id, c.code AS customer_code, c.name AS name, "
+        "c.contact AS contact, c.blocked AS blocked, c.created_at AS created_at, "
         "(SELECT COUNT(*) FROM rentals r JOIN reservations res "
         "ON res.id = r.reservation_id WHERE res.customer_id = c.id "
         "AND r.checked_out_at <= ? AND r.returned_at IS NOT NULL "
@@ -74,3 +75,5 @@ def history(
             *(as_of_text,) * 9,
         ),
     )
+    merge_owed_extra(store, rows, as_of_text)
+    return rows

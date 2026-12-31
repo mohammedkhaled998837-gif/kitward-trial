@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from kitward.ledger_rows import merge_owed_extra
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 
@@ -60,8 +61,8 @@ def history(store: Store, moment: datetime, window_days: int) -> tuple[list[dict
         " upcoming AS ("
         " SELECT customer_id, COUNT(*) AS bookings FROM reservations"
         " WHERE status = 'confirmed' AND starts_at > ? GROUP BY customer_id)"
-        " SELECT c.code AS customer_code, c.name AS name, c.contact AS contact,"
-        " c.blocked AS blocked, c.created_at AS registered_at,"
+        " SELECT c.id AS customer_id, c.code AS customer_code, c.name AS name,"
+        " c.contact AS contact, c.blocked AS blocked, c.created_at AS registered_at,"
         " COALESCE(rb.completed_rentals, 0) AS completed_rentals,"
         " rb.last_returned_at AS last_returned_at,"
         " COALESCE(rb.completed_recent, 0) AS completed_recent,"
@@ -101,6 +102,7 @@ def history(store: Store, moment: datetime, window_days: int) -> tuple[list[dict
             as_of,
         ),
     )
+    merge_owed_extra(store, rows, as_of)
     excluded = store.fetch_one("SELECT COUNT(*) AS n FROM customers WHERE created_at > ?", (as_of,))
     return rows, int(excluded["n"]) if excluded else 0
 

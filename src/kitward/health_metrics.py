@@ -22,6 +22,7 @@ from kitward.errors import EnvironmentError_, KitwardError
 from kitward.health_metrics_checks import CHECK_NAMES as _CHECK_NAMES
 from kitward.health_metrics_checks import COUNT_TABLES as _COUNT_TABLES
 from kitward.health_metrics_checks import health_check as health_check
+from kitward.ledger_rows import owed_extra_by_customer, owed_outstanding
 from kitward.store import Store
 
 __all__ = ["health", "health_check", "metrics", "metrics_prometheus"]
@@ -92,7 +93,9 @@ def metrics(store: Store) -> dict[str, Any]:
     report.update(
         charges_cents=charges_cents,
         payments_cents=payments_cents,
-        balance_cents=charges_cents - payments_cents,
+        balance_cents=owed_outstanding(
+            charges_cents, sum(owed_extra_by_customer(store).values()), payments_cents
+        ),
         deposits_held_cents=exact_cents("deposits_held_cents"),
     )
     return report

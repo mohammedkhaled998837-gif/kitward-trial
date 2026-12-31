@@ -62,7 +62,13 @@ from kitward.errors import (
     StateError,
     ValidationError,
 )
-from kitward.money import format_money, parse_money
+from kitward.ledger_rows import freeze_rental_identity as freeze_rental_identity
+from kitward.ledger_rows import freeze_rental_tax as freeze_rental_tax
+from kitward.ledger_rows import freeze_rental_terms as freeze_rental_terms
+from kitward.ledger_rows import frozen_rental_identity as _frozen_identity
+from kitward.ledger_rows import frozen_rental_tax_percent as _frozen_tax_percent
+from kitward.ledger_rows import frozen_rental_terms_days as _frozen_terms_days
+from kitward.money import format_money, parse_money, percent_of
 from kitward.store import Store, utc_now
 from kitward.timeparse import format_instant, parse_instant
 
@@ -139,59 +145,20 @@ def ensure_tables(store: Store) -> None:
         store.connection.execute(statement)
 
 
-def freeze_rental_tax(store: Store, rental_id: int, tax_percent: int) -> None:
-    """Pin a rental's invoice to a tax rate; the first pin wins."""
+def _frozen_or(store: Store, rental_id: int, read: Any, fallback: int) -> int:
     ensure_tables(store)
-    store.connection.execute(
-        "INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at) VALUES (?, ?, ?)",
-        (rental_id, tax_percent, _now_text()),
-    )
+    frozen = read(store, rental_id)
+    return int(frozen) if frozen is not None else fallback
 
 
 def rental_tax_percent(store: Store, rental_id: int, fallback: int) -> int:
     """The rate a rental's invoice carries: its frozen rate, else the shop's."""
-    ensure_tables(store)
-    row = store.fetch_one("SELECT tax_percent FROM rental_tax WHERE rental_id = ?", (rental_id,))
-    return int(row["tax_percent"]) if row is not None else fallback
-
-
-def freeze_rental_terms(store: Store, rental_id: int, terms_days: int) -> None:
-    """Pin a rental's invoice to payment terms; the first pin wins."""
-    ensure_tables(store)
-    store.connection.execute(
-        "INSERT OR IGNORE INTO rental_terms(rental_id, terms_days, frozen_at) VALUES (?, ?, ?)",
-        (rental_id, terms_days, _now_text()),
-    )
+    return _frozen_or(store, rental_id, _frozen_tax_percent, fallback)
 
 
 def rental_terms_days(store: Store, rental_id: int, fallback: int) -> int:
-    """The terms a rental's invoice carries: its frozen terms, else the shop's.
-
-    A frozen row that is not whole days is a read error by name:
-    int() would truncate a restored 14.5 to terms nobody froze.
-    """
-    ensure_tables(store)
-    row = store.fetch_one("SELECT terms_days FROM rental_terms WHERE rental_id = ?", (rental_id,))
-    if row is None:
-        return fallback
-    value = row["terms_days"]
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 365:
-        raise EnvironmentError_(
-            "stored terms_days is not a whole number the shop can read; "
-            "this is a read error, not an empty shop",
-            code="terms_read_failed",
-        )
-    return value
-
-
-def freeze_rental_identity(store: Store, rental_id: int, shop_name: str, tz_name: str) -> None:
-    """Pin a rental's invoice to a shop identity; the first pin wins."""
-    ensure_tables(store)
-    store.connection.execute(
-        "INSERT OR IGNORE INTO rental_identity(rental_id, shop_name, timezone, "
-        "frozen_at) VALUES (?, ?, ?, ?)",
-        (rental_id, shop_name, tz_name, _now_text()),
-    )
+    """The terms a rental's invoice carries: its frozen terms, else the shop's."""
+    return _frozen_or(store, rental_id, _frozen_terms_days, fallback)
 
 
 def rental_identity(
@@ -199,28 +166,8 @@ def rental_identity(
 ) -> tuple[str, str]:
     """The identity a rental's invoice carries: its frozen one, else the shop's."""
     ensure_tables(store)
-    row = store.fetch_one(
-        "SELECT shop_name, timezone FROM rental_identity WHERE rental_id = ?",
-        (rental_id,),
-    )
-    if row is None:
-        return fallback_name, fallback_tz
-    shop_name, tz_name = str(row["shop_name"]), str(row["timezone"])
-    try:
-        ZoneInfo(tz_name)
-    except (KeyError, ValueError):
-        raise EnvironmentError_(
-            "stored rental identity is not a shop name and timezone "
-            "the shop can read; this is a read error, not an empty shop",
-            code="identity_read_failed",
-        ) from None
-    if not shop_name.strip():
-        raise EnvironmentError_(
-            "stored rental identity is not a shop name and timezone "
-            "the shop can read; this is a read error, not an empty shop",
-            code="identity_read_failed",
-        )
-    return shop_name, tz_name
+    name, tz = _frozen_identity(store, rental_id, fallback_name, fallback_tz)
+    return str(name), str(tz)
 
 
 def invoice_issued_at(store: Store, rental_id: int) -> datetime | None:
@@ -1498,12 +1445,45 @@ class WebApp:
         # rewrite the document above; it is named separately, at
         # today's balance due including tax, tax counted once.
         current = self._invoice(store, settings, rental_id)
+        # Each charge recorded after issue is named with its own
+        # tax, so the jump from the sent balance to today's is
+        # explained item by item, not only by the new total.
+        post_items: list[str] = []
+        if issued_at is not None:
+            post = store.fetch_all(
+                "SELECT kind, amount_cents, taxable FROM charges "
+                "WHERE rental_id = ? AND created_at > ? ORDER BY id",
+                (rental_id, format_instant(issued_at)),
+            )
+            rate = invoice["tax_percent"]
+            taxes = [
+                percent_of(int(charge["amount_cents"]), int(rate))
+                if rate is not None and (charge["taxable"] is None or int(charge["taxable"]) == 1)
+                else 0
+                for charge in post
+            ]
+            if taxes:
+                # The invoice tax is rounded once on the taxable
+                # total (and floored at zero); put any cent of
+                # difference on the last item so the named taxes
+                # sum to the tax the balance actually gained.
+                tax_delta = int(current["tax_cents"] or 0) - int(invoice["tax_cents"] or 0)
+                taxes[-1] += tax_delta - sum(taxes)
+            post_items = [
+                f"{esc(str(charge['kind']))} "
+                f"{_money(int(charge['amount_cents']), settings)}, "
+                f"tax {_money(tax, settings)}"
+                for charge, tax in zip(post, taxes, strict=True)
+            ]
         since = ""
-        if int(current["balance_due_cents"]) != int(invoice["balance_due_cents"]) or int(
-            current["payments_applied_cents"]
-        ) != int(invoice["payments_applied_cents"]):
+        if (
+            post_items
+            or int(current["balance_due_cents"]) != int(invoice["balance_due_cents"])
+            or int(current["payments_applied_cents"]) != int(invoice["payments_applied_cents"])
+        ):
+            items = f"{'; '.join(post_items)}; " if post_items else ""
             since = (
-                f"<p>Since issue: paid "
+                f"<p>Since issue: {items}paid "
                 f"{_row_money(current, 'payments_applied_cents', settings)} in all, "
                 f"balance due now "
                 f"{_row_money(current, 'balance_due_cents', settings)}.</p>"

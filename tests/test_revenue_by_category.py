@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
@@ -242,10 +242,7 @@ def test_category_revenue_and_rows(store: Store) -> None:
 
 
 def test_half_open_boundaries_and_offset_equivalence(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _, _, asset, (customer,) = seed_single_registry(store, 1)
     rental = _rental(store, customer, [asset])
     instant_charge_row(store, rental, "rental", 100, "2026-02-01T00:00:00Z", note=False)
     instant_charge_row(store, rental, "rental", 200, "2026-03-01T00:00:00Z", note=False)

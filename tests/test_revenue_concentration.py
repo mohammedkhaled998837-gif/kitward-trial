@@ -7,15 +7,13 @@ from typing import Any
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
     raises_code,
 )
 from conftest import margin_rental_row as _rental
@@ -177,9 +175,7 @@ def test_reconciles_with_revenue_report(world: Store) -> None:
 
 
 def test_equal_shares_band_boundaries(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _depot, _category, asset, _ = seed_single_registry(store, 0)
     for index in range(1, 11):
         customer = insert_customer(store, f"CUST-{index}")
         _rental(store, index, customer, [asset])
@@ -204,9 +200,7 @@ def test_equal_shares_band_boundaries(store: Store) -> None:
 
 
 def test_four_equal_customers_are_moderately_concentrated(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _depot, _category, asset, _ = seed_single_registry(store, 0)
     for index in range(1, 5):
         customer = insert_customer(store, f"CUST-{index}")
         _rental(store, index, customer, [asset])
@@ -220,9 +214,7 @@ def test_four_equal_customers_are_moderately_concentrated(store: Store) -> None:
 
 
 def test_negative_net_entity_blocks_net_hhi(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _depot, _category, asset, _ = seed_single_registry(store, 0)
     alpha = insert_customer(store, "ALPHA")
     beta = insert_customer(store, "BETA")
     _rental(store, 1, alpha, [asset])
@@ -245,9 +237,7 @@ def test_negative_net_entity_blocks_net_hhi(store: Store) -> None:
 
 
 def test_credit_only_window_has_no_hhi(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _depot, _category, asset, _ = seed_single_registry(store, 0)
     alpha = insert_customer(store, "ALPHA")
     _rental(store, 1, alpha, [asset])
     insert_charge(store, 1, "damage", -5000, "2026-02-06T09:00:00Z")

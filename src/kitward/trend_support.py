@@ -14,6 +14,7 @@ from typing import Any, NamedTuple, Protocol, TypeVar
 
 from kitward import markers
 from kitward.errors import NotFoundError, ValidationError
+from kitward.ledger_rows import stamp_tax_by_reservation
 from kitward.store import Store, registered_code
 from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import bounded_whole, require_code
@@ -357,6 +358,7 @@ def booking_cohort(
         lines_by.setdefault(int(line["reservation_id"]), []).append(line)
     confirmed = {int(row["entity_id"]) for row in audits}
     money_by = {int(row["reservation_id"]): row for row in money}
+    stamp_tax_by_reservation(store, money_by, ids)
     return [entry(row, lines_by, confirmed, money_by) for row in reservations]
 
 

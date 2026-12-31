@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from analytics_seeders import seed_returned_rentals
+from analytics_seeders import seed_returned_rentals, seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
-    insert_asset,
-    insert_category,
     insert_charge,
-    insert_customer,
-    insert_depot,
     insert_payment,
     insert_vendor,
     raises_code,
@@ -27,13 +23,7 @@ AS_OF = "2026-07-01T00:00:00Z"
 
 
 def _seed(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
-    cust1 = insert_customer(store, "CUST-1")
-    cust2 = insert_customer(store, "CUST-2")
-    cust3 = insert_customer(store, "CUST-3")
-    cust4 = insert_customer(store, "CUST-4")
+    _, category, asset, (cust1, cust2, cust3, cust4) = seed_single_registry(store, 4)
     # Rental 5 checked out after as_of: its deposit was not held then.
     seed_returned_rentals(
         store,

@@ -6,13 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from analytics_seeders import seed_single_registry
 from conftest import (
     Capsys,
     cli_ok,
-    insert_asset,
-    insert_category,
     insert_customer,
-    insert_depot,
     insert_returned_rental,
     payment_row,
     raises_code,
@@ -169,10 +167,7 @@ def test_missing_payments_table_is_a_read_failure_not_none(store: Store) -> None
 
 
 def test_correction_releasing_applied_deposit_is_not_cash_out(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
-    customer = insert_customer(store, "CUST-1")
+    _, _, asset, (customer,) = seed_single_registry(store, 1)
     insert_returned_rental(
         store,
         1,
@@ -236,10 +231,7 @@ def test_correction_releasing_applied_deposit_is_not_cash_out(store: Store) -> N
 
 
 def test_cash_correction_of_applied_deposit_is_cash_out(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
-    customer = insert_customer(store, "CUST-1")
+    _, _, asset, (customer,) = seed_single_registry(store, 1)
     insert_returned_rental(
         store,
         1,

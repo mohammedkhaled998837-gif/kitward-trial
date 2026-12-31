@@ -39,14 +39,6 @@ __all__ = [
 # unbounded month list.
 
 
-def bucket_for(table: dict[Any, Bucket], key: Any) -> Bucket:
-    """The bucket for ``key``, created empty on first sight."""
-    found = table.get(key)
-    if found is None:
-        found = table[key] = Bucket()
-    return found
-
-
 class Bucket:
     """Exact accumulator for one slice of the window's charges."""
 

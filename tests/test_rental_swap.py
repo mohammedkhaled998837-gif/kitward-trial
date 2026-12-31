@@ -212,7 +212,7 @@ def test_swap_to_dearer_asset_default_keeps_agreed_price(store: Store, rental_id
 
 
 def test_swap_cheaper_with_customer_discount_credits_ninety(store: Store) -> None:
-    # Worked example: 10% customer discount, 100.00/day swapped to
+    # Example: 10% customer discount, 100.00/day swapped to
     # 80.00/day, five days remaining -- credit 90.00, not 100.00.
     seed_fleet(store)
     insert_asset(store, "GEN-3", 1, 1, daily_rate_cents=8000, deposit_cents=50000)

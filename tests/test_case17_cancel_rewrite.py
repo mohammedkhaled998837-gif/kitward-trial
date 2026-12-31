@@ -325,3 +325,100 @@ def test_payment_retyped_with_or_without_the_hire_refused(
     ok(*rewrite, "--separate")
     november = ok("report", "statement", "CUST-1", *NOV)
     assert november["closing_balance_cents"] == 8500
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_refund_rewrite_before_cancellation_refused(
+    db: str, capsys: Capsys, separate: bool
+) -> None:
+    """Hand: pay 300.00 on 1 Dec, refund 50.00 on 2 Dec and 20.00 on
+    9 Dec, so December refunds total 70.00 and December closes at
+    12500 - 30000 + 7000 = -10500. The 20.00 refund is cancelled on
+    4 Jan by a payment noted "refund correction"; retyping it by card
+    dated 9 Dec (naming the rental the original omitted) must refuse,
+    or December refunds would read 90.00 and close at -8500. The
+    replacement on the cancellation day, or --separate for a genuinely
+    separate refund, records it."""
+    ok = _world(db, capsys)  # type: ignore[operator]
+    pay = ("rental", "pay", "--customer", "CUST-1")
+    ok(*pay, "--amount", "300.00", "--method", "cash", "--at", "2026-12-01T09:00:00Z")
+    ok(
+        *pay,
+        "--amount",
+        "50.00",
+        "--kind",
+        "refund",
+        "--method",
+        "cash",
+        "--at",
+        "2026-12-02T09:00:00Z",
+    )
+    ok(
+        *pay,
+        "--amount",
+        "20.00",
+        "--kind",
+        "refund",
+        "--method",
+        "cash",
+        "--at",
+        "2026-12-09T09:00:00Z",
+        "--note",
+        "overcharge back",
+    )
+    december = ok("report", "statement", "CUST-1", *DEC)
+    assert december["closing_balance_cents"] == -10500
+    ok(
+        *pay,
+        "--amount",
+        "20.00",
+        "--method",
+        "cash",
+        "--at",
+        "2027-01-04T09:00:00Z",
+        "--note",
+        "refund correction",
+    )
+
+    rewrite = (
+        *pay,
+        "--amount",
+        "20.00",
+        "--kind",
+        "refund",
+        "--rental",
+        "1",
+        "--method",
+        "card",
+        "--at",
+        "2026-12-09T09:00:00Z",
+        "--note",
+        "overcharge back",
+    )
+    code, document = run_cli_json(db, capsys, *rewrite)
+    assert code != 0
+    assert document["error"] == "backdated_rewrite"
+    message = document["message"]
+    assert (
+        "rental pay --customer CUST-1 --amount 20.00 --kind refund "
+        "--rental 1 --method card --at 2027-01-04T09:00:00Z "
+        "--note 'overcharge back'"
+    ) in message
+    assert (
+        "rental pay --customer CUST-1 --amount 20.00 --kind refund "
+        "--rental 1 --method card --at 2026-12-09T09:00:00Z "
+        "--note 'overcharge back' --separate"
+    ) in message
+
+    # Nothing was written: December refunds still total 70.00.
+    december = ok("report", "statement", "CUST-1", *DEC)
+    assert december["closing_balance_cents"] == -10500
+
+    if separate:
+        ok(*rewrite, "--separate")
+        december = ok("report", "statement", "CUST-1", *DEC)
+        assert december["closing_balance_cents"] == -8500
+    else:
+        ok(*rewrite[:-2], "--at", "2027-01-04T09:00:00Z", "--note", "overcharge back")
+        december = ok("report", "statement", "CUST-1", *DEC)
+        assert december["closing_balance_cents"] == -10500

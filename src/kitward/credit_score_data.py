@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from kitward.ledger_rows import account_sales_by_customer, stamp_tax_by_rental
 from kitward.store import Store
 
 
 def _obligations(store: Store, as_of_text: str) -> list[dict[str, Any]]:
     """Net charges per rental checked out by ``as_of``, oldest due first."""
-    return store.fetch_all(
+    rows = store.fetch_all(
         "SELECT res.customer_id AS customer_id, rt.id AS rental_id, rt.due_at, "
         "rt.checked_out_at, rt.deposit_held_cents, COALESCE(SUM(CASE WHEN "
         "ch.created_at <= ? THEN ch.amount_cents END), 0) AS charges_cents "
@@ -22,6 +23,24 @@ def _obligations(store: Store, as_of_text: str) -> list[dict[str, Any]]:
         "GROUP BY res.customer_id, rt.id ORDER BY res.customer_id, rt.due_at, rt.id",
         (as_of_text, as_of_text),
     )
+    stamp_tax_by_rental(store, rows, as_of_text)
+    account = account_sales_by_customer(store, as_of_text)
+    # Account sales ride on the customer's first obligation row; a
+    # customer with none gets a synthetic row carrying them alone.
+    for row in rows:
+        row["account_sales_cents"] = account.pop(int(row["customer_id"]), 0)
+    for cid, amount in account.items():
+        if amount:
+            rows.append(
+                dict.fromkeys(("rental_id", "deposit_held_cents", "charges_cents", "tax_cents"), 0)
+                | {
+                    "customer_id": cid,
+                    "due_at": as_of_text,
+                    "checked_out_at": as_of_text,
+                    "account_sales_cents": amount,
+                }
+            )
+    return rows
 
 
 def _settlements(store: Store, as_of_text: str) -> list[dict[str, Any]]:

@@ -14,6 +14,7 @@ from typing import Any
 from kitward.asset_report_support import DAY_SECONDS as _SECONDS_PER_DAY
 from kitward.credit_score_allocation import Episode as _Episode
 from kitward.credit_score_allocation import allocate as _allocate
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.timeparse import parse_instant
 from kitward.trend_support import rounded_places as two_decimals
 from kitward.trend_support import threshold_band
@@ -44,13 +45,19 @@ def score_row(
     moment: datetime,
     terms_days: int,
 ) -> dict[str, Any]:
-    episodes = [_Episode(row, terms_days) for row in rental_rows if int(row["charges_cents"]) > 0]
+    episodes = [
+        _Episode(row, terms_days)
+        for row in rental_rows
+        if int(row["charges_cents"]) + owed_extra_cents(row) > 0
+    ]
     episodes.sort(key=lambda episode: (episode.deadline, episode.rental_id))
     credit_cents, unallocated_refunds = _allocate(episodes, events)
 
     charges_cents = sum(int(row["charges_cents"]) for row in rental_rows)
     settlements_cents = sum(int(event["signed_cents"]) for event in events)
-    balance_cents = charges_cents - settlements_cents
+    balance_cents = owed_outstanding(
+        charges_cents, sum(owed_extra_cents(r) for r in rental_rows), settlements_cents
+    )
     deposit_held_cents = sum(int(r["deposit_held_cents"]) for r in rental_rows)
     deposit_held_cents -= deposit_refunded_cents
     obligations_cents = sum(episode.obligation_cents for episode in episodes)

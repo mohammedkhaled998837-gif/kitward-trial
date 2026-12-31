@@ -11,13 +11,14 @@ cents on confirmed reservations starting at or after the end.
 
 from __future__ import annotations
 
+from kitward.ledger_rows import owed_extra_by_customer
 from kitward.store import Store
 
 
 def balances(store: Store, end_text: str) -> dict[str, int]:
     """Settlement balance per customer code from records before end."""
     rows = store.fetch_all(
-        "SELECT cu.code AS code, "
+        "SELECT cu.id AS id, cu.code AS code, "
         "COALESCE((SELECT SUM(ch.amount_cents) FROM charges ch "
         "JOIN rentals rt ON rt.id = ch.rental_id "
         "JOIN reservations res ON res.id = rt.reservation_id "
@@ -31,7 +32,8 @@ def balances(store: Store, end_text: str) -> dict[str, int]:
         "FROM customers cu",
         (end_text, end_text),
     )
-    return {str(row["code"]): int(row["balance"]) for row in rows}
+    extra = owed_extra_by_customer(store, end_text, before=True)
+    return {str(row["code"]): int(row["balance"]) + extra.get(int(row["id"]), 0) for row in rows}
 
 
 def custody(store: Store, end_text: str) -> tuple[dict[str, int], int]:

@@ -35,11 +35,16 @@ from typing import Any
 from kitward.errors import ValidationError
 from kitward.invoices_render import render_invoice_csv, render_invoice_text
 from kitward.ledger import CHARGE_KINDS, rental_statement
+from kitward.ledger_rows import (
+    frozen_rental_identity,
+    frozen_rental_tax_percent,
+    frozen_rental_terms_days,
+)
 from kitward.money import percent_of
 from kitward.store import Store, utc_now
 from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant, parse_instant
-from kitward.validation import require_aware
+from kitward.validation import checked_id, require_aware
 
 __all__ = ["build_invoice", "render_invoice_csv", "render_invoice_text"]
 
@@ -146,19 +151,18 @@ def build_invoice(
 ) -> dict[str, Any]:
     """Build the invoice document for one rental; writes nothing.
 
-    Tax percent and payment terms have no default: ``tax_percent``
-    (a whole percent from 0 to 100, applied to a positive subtotal
-    with half-away-from-zero rounding; see
-    :func:`kitward.money.percent_of`) is the shop's country's rate,
-    entered by the shop, and ``payment_terms_days`` is the shop's own
-    terms, setting the due date that many days after the rental's
-    due instant. Until the shop enters them both read as not set
-    (``None``): no tax figure is presented as the shop's rate,
-    ``tax_cents`` and ``due_date`` are ``None``, and the total is the
-    subtotal before any tax. Unknown rentals are refused by the
-    ledger statement lookup.
+    Tax percent, payment terms, shop name and timezone come from
+    the figures frozen with the rental at checkout, the same ones
+    the screen reads: with no ``tax_percent`` given the frozen rate
+    is the invoice's rate, and a ``tax_percent`` different from the
+    frozen rate is refused naming the frozen rate, so the command
+    can never reprint the document at another rate. Only a rental
+    with nothing frozen reads as not set (``None``): no tax figure
+    is presented as the shop's rate, ``tax_cents`` and ``due_date``
+    are ``None``, and the total is the subtotal before any tax.
+    Unknown rentals are refused by the ledger statement lookup.
     """
-    rental_id = _checked_int(rental_id, field="rental_id", minimum=1)
+    rental_id = checked_id(rental_id, field="rental_id")
     if tax_percent is not None:
         tax_percent = _checked_int(tax_percent, field="tax_percent", minimum=0, maximum=100)
     if payment_terms_days is not None:
@@ -166,6 +170,18 @@ def build_invoice(
             payment_terms_days, field="payment_terms_days", minimum=0, maximum=365
         )
     issued = _require_aware(issued_at, field="issued_at") if issued_at is not None else utc_now()
+    frozen_tax = frozen_rental_tax_percent(store, rental_id)
+    if tax_percent is not None and frozen_tax is not None and tax_percent != frozen_tax:
+        raise ValidationError(
+            f"tax percent {tax_percent} differs from the {frozen_tax}% frozen "
+            "with this rental; the invoice carries the frozen rate",
+            code="tax_percent_frozen",
+        )
+    if tax_percent is None:
+        tax_percent = frozen_tax
+    if payment_terms_days is None:
+        payment_terms_days = frozen_rental_terms_days(store, rental_id)
+    shop_name, shop_timezone = frozen_rental_identity(store, rental_id)
 
     statement = rental_statement(store, rental_id, as_of=issued if issued_at is not None else None)
     lines = _grouped_lines(statement["charges"])
@@ -206,6 +222,8 @@ def build_invoice(
         "due_date": due_date_text,
         "payment_terms_days": payment_terms_days,
         "payment_terms_status": "not set" if payment_terms_days is None else "set",
+        "shop_name": shop_name,
+        "shop_timezone": shop_timezone,
         "checked_out_at": statement["checked_out_at"],
         "rental_due_at": statement["due_at"],
         "returned_at": statement["returned_at"],

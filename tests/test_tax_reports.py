@@ -319,3 +319,44 @@ def test_bad_window_and_naive_instants_refused(seeded: Store) -> None:
 def test_csv_rows_refuses_foreign_mapping() -> None:
     with raises_code(ValidationError, "bad_summary"):
         tax_csv_rows({"by_kind": []})
+
+
+def test_differing_frozen_rates_named_tax_unchanged(store: Store) -> None:
+    # Hand: Jan charges 300.00 (rental 1 frozen 10%) + 100.00 (rental 2
+    # frozen 20%); report at single 10% models tax 40.00 either way,
+    # and the note names both frozen rates. Feb has rental 1 only.
+    seed(store)
+    with store.transaction() as conn:
+        conn.execute(
+            "INSERT INTO reservations(id, customer_id, starts_at, ends_at, status, "
+            "created_at) VALUES (2, 1, ?, ?, 'fulfilled', ?)",
+            (START, "2026-01-05T00:00:00Z", START),
+        )
+        conn.execute(
+            "INSERT INTO rentals(id, reservation_id, checked_out_at, due_at, status, "
+            "created_at) VALUES (2, 2, ?, ?, 'returned', ?)",
+            (START, "2026-01-05T00:00:00Z", START),
+        )
+        conn.execute(
+            "INSERT INTO rental_tax(rental_id, tax_percent, frozen_at) VALUES (1, 10, ?)",
+            (START,),
+        )
+        conn.execute(
+            "INSERT INTO rental_tax(rental_id, tax_percent, frozen_at) VALUES (2, 20, ?)",
+            (START,),
+        )
+        conn.execute(
+            "INSERT INTO charges(rental_id, kind, amount_cents, created_at) "
+            "VALUES (2, 'rental', 10000, '2026-01-10T09:00:00Z')"
+        )
+    add_charge(store, "rental", 30000, "2026-01-10T09:00:00Z")
+    add_charge(store, "rental", 5000, "2026-02-03T09:00:00Z")
+    summary = tax_summary(store, START, "2026-03-01T00:00:00Z", 10)
+    assert summary["tax_cents"] == 4500  # 10% of (30000 + 10000 + 5000)
+    assert summary["rate_note"] is not None
+    assert "10%" in summary["rate_note"] and "20%" in summary["rate_note"]
+    january, february = summary["monthly_breakdown"]
+    assert january["tax_cents"] == 4000
+    assert january["rate_note"] == summary["rate_note"]
+    assert february["tax_cents"] == 500
+    assert february["rate_note"] is None

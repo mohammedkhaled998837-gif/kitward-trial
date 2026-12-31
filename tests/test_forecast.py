@@ -12,6 +12,7 @@ from datetime import datetime
 
 import pytest
 
+from analytics_seeders import seed_single_registry
 from conftest import (
     UTC,
     audit_count,
@@ -214,10 +215,7 @@ def test_shortage_and_tight_risk_against_fleet(store: Store) -> None:
 
 
 def test_hire_spanning_weeks_is_clipped_and_touching_weeks_excluded(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", depot, power)
+    _, _, gen1, (customer,) = seed_single_registry(store, 1)
     with store.transaction():
         # Sunday to Tuesday across the 2026-02-23 boundary: one clipped
         # asset-day in each of the two trailing weeks.

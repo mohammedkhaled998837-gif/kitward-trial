@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.discount_effectiveness_scoring import percent as _percent
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.pricing import GRACE
 from kitward.store import Store
 from kitward.timeparse import billable_days, parse_instant
@@ -73,6 +74,7 @@ def entry(
 
     billed, realized = cents("billed_cents"), cents("rental_cents")
     cash, writeoff = cents("cash_cents"), cents("writeoff_cents")
+    tax = owed_extra_cents(own) if own else 0
     shaped: dict[str, Any] = dict(reservation_id=reservation_id, status=status, outcome=outcome)
     shaped.update(customer_code=str(row["customer_code"]), created_at=str(row["created_at"]))
     ever = reservation_id in confirmed or status in ("confirmed", "fulfilled") or has_rental
@@ -86,8 +88,8 @@ def entry(
     shaped.update(list_cents=list_cents, quoted_cents=quoted, discount_cents=discount)
     shaped.update(discount_percent=_percent(discount, list_cents), band=_band(list_cents, discount))
     shaped.update(realized_cents=realized, other_charges_cents=billed - realized)
-    shaped.update(billed_cents=billed, cash_cents=cash, writeoff_cents=writeoff)
-    shaped.update(outstanding_cents=billed - cash - writeoff)
+    shaped.update(tax_cents=tax, billed_cents=billed, cash_cents=cash, writeoff_cents=writeoff)
+    shaped.update(outstanding_cents=owed_outstanding(billed, tax, cash + writeoff))
     return shaped
 
 

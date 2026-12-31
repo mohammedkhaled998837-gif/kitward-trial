@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from kitward.ledger_rows import owed_extra_cents
 from kitward.timeparse import parse_instant
 
 
@@ -18,7 +19,7 @@ class Episode:
 
     def __init__(self, row: dict[str, Any], terms_days: int) -> None:
         self.rental_id = int(row["rental_id"])
-        self.obligation_cents = int(row["charges_cents"])
+        self.obligation_cents = int(row["charges_cents"]) + owed_extra_cents(row)
         self.deadline = parse_instant(str(row["due_at"]), field="due_at") + timedelta(
             days=terms_days
         )

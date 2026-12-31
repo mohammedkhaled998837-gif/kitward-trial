@@ -7,16 +7,14 @@ from typing import Any
 
 import pytest
 
-from analytics_seeders import seed_pair_registry, seed_reservations
+from analytics_seeders import seed_pair_registry, seed_reservations, seed_single_registry
 from conftest import (
     UTC,
     OffsetlessTz,
     assert_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_customer,
-    insert_depot,
     raises_code,
     unchanged,
 )
@@ -224,10 +222,7 @@ def test_filters_limit_and_single_category(store: Store) -> None:
 
 
 def test_partial_window_clipping_and_coverage(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
+    _north, _power, gen, (customer,) = seed_single_registry(store, 1)
     # Straddles the window start and the January/February boundary.
     seed_reservations(
         store,
@@ -252,10 +247,7 @@ def test_partial_window_clipping_and_coverage(store: Store) -> None:
 
 
 def test_flat_demand_band_and_ratio(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
+    _, _, gen, (customer,) = seed_single_registry(store, 1)
     # Five demand days in every month of 2026: near-flat profile.
     seed_reservations(
         store,

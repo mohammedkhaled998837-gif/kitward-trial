@@ -6,15 +6,13 @@ from datetime import datetime, timezone
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     assert_refusals,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_customer,
-    insert_depot,
     rental_row,
     reservation_row,
     unchanged,
@@ -495,10 +493,7 @@ def test_filters_single_customer_and_offset(store: Store) -> None:
 
 
 def test_inconsistent_rows_are_counted_not_repaired(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", north, power)
-    cust = insert_customer(store, "CUST-1")
+    _, _, gen, (cust,) = seed_single_registry(store, 1)
     # Cancelled on paper, but a returned rental exists: rental wins.
     odd = _reservation(
         store,

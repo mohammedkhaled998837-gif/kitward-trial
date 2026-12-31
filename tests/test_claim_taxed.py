@@ -6,9 +6,13 @@ compensation 100.00 untaxed. The insurer settles the 100.00 damage.
 - Settled ``--taxed no`` (mirroring the untaxed damage): charges
   200 + 100 - 100 = 200.00, taxable base 200.00, tax 20.00,
   invoice total 220.00.
-- Settled ``--taxed yes``: the credit shrinks the taxable base to
-  100.00, tax 10.00, invoice total 210.00 -- the wrong answer for
-  untaxed damage, which is why the question is asked, never assumed.
+- Settled ``--taxed yes`` against that untaxed damage is refused:
+  it would shrink the taxable base to 100.00, tax 10.00, total
+  210.00. Taxed damage settled ``--taxed no`` is refused the other
+  way (230.00). The matching answer gives 220.00 both ways.
+- Mixed damage, 60.00 taxed and 40.00 untaxed, under one 100.00
+  claim is refused either way; one claim per type (60.00 taxed,
+  40.00 untaxed) settles to the same 220.00.
 """
 
 from __future__ import annotations
@@ -26,19 +30,26 @@ from cli_drivers import (
 )
 from conftest import charges_for, raises_code
 from kitward.claims import approve_claim, assess_claim, get_claim, open_claim, settle_claim
-from kitward.errors import ValidationError
+from kitward.errors import ConflictError, ValidationError
 from kitward.invoices import build_invoice
 from kitward.ledger import add_charge
 from kitward.store import Store
 from test_claims import seed_rental
 
 
-def approved_damage_claim(store: Store, actor: str, rental_id: int) -> int:
-    """Rent 200.00 taxed, damage 100.00 untaxed, claim assessed 100.00."""
+def approved_damage_claim(
+    store: Store,
+    actor: str,
+    rental_id: int,
+    damage: list[tuple[int, bool]] | None = None,
+    assessed: int = 10_000,
+) -> int:
+    """Rent 200.00 taxed, the given damage lines, one approved claim."""
     add_charge(store, actor, rental_id, "rental", 20_000, taxable=True)
-    add_charge(store, actor, rental_id, "damage", 10_000, taxable=False)
-    claim = open_claim(store, actor, rental_id, "GEN-1", 10_000, insurer="Acme Mutual")
-    assess_claim(store, actor, int(claim["id"]), 10_000)
+    for amount, taxable in damage if damage is not None else [(10_000, False)]:
+        add_charge(store, actor, rental_id, "damage", amount, taxable=taxable)
+    claim = open_claim(store, actor, rental_id, "GEN-1", assessed, insurer="Acme Mutual")
+    assess_claim(store, actor, int(claim["id"]), assessed)
     approve_claim(store, actor, int(claim["id"]))
     return int(claim["id"])
 
@@ -60,20 +71,61 @@ def test_untaxed_settlement_keeps_tax_on_the_rent(store: Store, actor: str) -> N
     assert detail is not None and "taxed no" in str(detail["detail"])
 
 
-def test_taxed_settlement_shrinks_the_tax_base(store: Store, actor: str) -> None:
+def test_opposite_answer_refused_untaxed_damage(store: Store, actor: str) -> None:
     rental_id = seed_rental(store, "A", ("GEN-1",))
     claim_id = approved_damage_claim(store, actor, rental_id)
+    with raises_code(ConflictError, "claim_tax_mismatch") as caught:
+        settle_claim(store, actor, claim_id, taxable=True)
+    assert "--taxed no" in str(caught.value)
+    assert get_claim(store, claim_id)["status"] == "approved"
+    assert len(charges_for(store, rental_id)) == 2
+    settle_claim(store, actor, claim_id, taxable=False)
+    assert build_invoice(store, rental_id, tax_percent=10)["total_cents"] == 22_000
+
+
+def test_opposite_answer_refused_taxed_damage(store: Store, actor: str) -> None:
+    rental_id = seed_rental(store, "A", ("GEN-1",))
+    claim_id = approved_damage_claim(store, actor, rental_id, damage=[(10_000, True)])
+    with raises_code(ConflictError, "claim_tax_mismatch") as caught:
+        settle_claim(store, actor, claim_id, taxable=False)
+    assert "--taxed yes" in str(caught.value)
+    assert get_claim(store, claim_id)["status"] == "approved"
+    assert len(charges_for(store, rental_id)) == 2
     settled = settle_claim(store, actor, claim_id, taxable=True)
     assert settled["settlement_charge"]["taxable"] == 1
     invoice = build_invoice(store, rental_id, tax_percent=10)
     assert invoice["subtotal_cents"] == 20_000
-    assert invoice["tax_cents"] == 1_000
-    assert invoice["total_cents"] == 21_000
-    detail = store.fetch_one(
-        "SELECT detail FROM audit_log WHERE action = 'claim.settle' AND entity_id = ?",
-        (claim_id,),
+    assert invoice["tax_cents"] == 2_000
+    assert invoice["total_cents"] == 22_000
+
+
+@pytest.mark.parametrize("taxable", [True, False])
+def test_mixed_damage_one_claim_refused(store: Store, actor: str, taxable: bool) -> None:
+    rental_id = seed_rental(store, "A", ("GEN-1",))
+    claim_id = approved_damage_claim(
+        store, actor, rental_id, damage=[(6_000, True), (4_000, False)]
     )
-    assert detail is not None and "taxed yes" in str(detail["detail"])
+    with raises_code(ConflictError, "claim_tax_mismatch") as caught:
+        settle_claim(store, actor, claim_id, taxable=taxable)
+    assert "one claim per type" in str(caught.value)
+    assert get_claim(store, claim_id)["status"] == "approved"
+    assert len(charges_for(store, rental_id)) == 3
+
+
+def test_mixed_damage_one_claim_per_type_settles_220(store: Store, actor: str) -> None:
+    rental_id = seed_rental(store, "A", ("GEN-1",))
+    taxed_claim = approved_damage_claim(
+        store, actor, rental_id, damage=[(6_000, True), (4_000, False)], assessed=6_000
+    )
+    settle_claim(store, actor, taxed_claim, taxable=True)
+    untaxed = open_claim(store, actor, rental_id, "GEN-1", 4_000, insurer="Acme Mutual")
+    assess_claim(store, actor, int(untaxed["id"]), 4_000)
+    approve_claim(store, actor, int(untaxed["id"]))
+    settle_claim(store, actor, int(untaxed["id"]), taxable=False)
+    invoice = build_invoice(store, rental_id, tax_percent=10)
+    assert invoice["subtotal_cents"] == 20_000
+    assert invoice["tax_cents"] == 2_000
+    assert invoice["total_cents"] == 22_000
 
 
 @pytest.mark.parametrize("bad", [None, "yes", "no", 1, 0])

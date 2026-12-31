@@ -351,6 +351,8 @@ def test_statements_reconcile_with_balances_and_revenue(world: Store) -> None:
         "payments_cents": 66_000,
         "balance_cents": 66_279,
         "deposit_held_cents": 40_000,
+        "tax_cents": 0,
+        "tax_status": "before tax",
     }
     assert balances["BETA"]["charges_cents"] == 49_888
     assert balances["BETA"]["payments_cents"] == 41_000

@@ -9,6 +9,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 import pytest
+from analytics_seeders import seed_single_registry
 from conftest import (
     BrokenTz, OffsetlessTz, WideTz, insert_asset, insert_category, insert_charge,
     insert_customer, insert_depot, insert_reservation, insert_returned_rental,
@@ -198,10 +199,7 @@ def test_seeded_sweep_exact_model(store: Store) -> None:
     assert seen["negative_revenue"] >= 3 and seen["zero_booked"] >= 3 and seen["index_none"] >= 50
     assert _audit(store) == audit
 def test_boundaries_ties_and_negative_totals(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen = insert_asset(store, "GEN-1", north, power)
+    _, _, gen, (customer,) = seed_single_registry(store, 1)
     # Full January and February at equal daily rate; one March hour is the trough.
     insert_reservation(store, customer, [(gen, 100)], starts_at="2026-01-01T00:00:00Z",
                        ends_at="2026-03-01T00:00:00Z", quoted_cents=1)

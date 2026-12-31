@@ -11,6 +11,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.store import Store
 from kitward.timeparse import parse_instant
 from kitward.trend_support import booking_cohort
@@ -129,6 +130,7 @@ def _entry(
 
     quoted = int(row["quoted_cents"])
     billed, cash, writeoff = cents("billed_cents"), cents("cash_cents"), cents("writeoff_cents")
+    tax = owed_extra_cents(own) if own else 0
     friction = max(0, cents("damage_cents") + cents("cleaning_cents"))
     checkout_delay = int((checked_out - starts).total_seconds()) if checked_out else None
     return_late = int((returned_at - due).total_seconds()) if returned_at and due else None
@@ -145,8 +147,8 @@ def _entry(
         else:
             earned["condition"] = Fraction(20 if friction == 0 else 0)
         if billed > 0:
-            cash_ratio = min(Fraction(1), Fraction(max(0, cash), billed))
-            writeoff_ratio = min(Fraction(1), Fraction(writeoff, billed))
+            cash_ratio = min(Fraction(1), Fraction(max(0, cash), billed + tax))
+            writeoff_ratio = min(Fraction(1), Fraction(writeoff, billed + tax))
             earned["settlement"] = 20 * cash_ratio * (1 - writeoff_ratio)
     if has_rental and quoted > 0:
         variance = abs(cents("rental_cents") - quoted)
@@ -156,7 +158,7 @@ def _entry(
     total_earned: Fraction = sum((earned[name] or Fraction(0) for name in applicable), Fraction(0))
     score: Fraction = 100 * total_earned / sum(maxima[name] for name in applicable)
 
-    outstanding = billed - cash - writeoff
+    outstanding = owed_outstanding(billed, tax, cash + writeoff)
     deposit_held = int(row["deposit_held_cents"] or 0)
     deposit_refunded = cents("deposit_refunded_cents")
     confirmed = status in ("confirmed", "fulfilled") or has_rental
@@ -192,7 +194,7 @@ def _entry(
     entry.update(lead_seconds=int((starts - created).total_seconds()))
     entry.update(checkout_delay_seconds=checkout_delay, return_late_seconds=return_late)
     entry.update(quoted_cents=quoted, deposit_cents=int(row["deposit_cents"]))
-    entry.update(billed_cents=billed, rental_cents=cents("rental_cents"))
+    entry.update(tax_cents=tax, billed_cents=billed, rental_cents=cents("rental_cents"))
     entry.update(damage_cents=cents("damage_cents"), cleaning_cents=cents("cleaning_cents"))
     entry.update(late_cents=cents("late_cents"), cash_cents=cash)
     entry.update(writeoff_cents=writeoff, outstanding_cents=outstanding)

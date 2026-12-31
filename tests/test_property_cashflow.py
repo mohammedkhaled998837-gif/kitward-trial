@@ -96,7 +96,7 @@ class World:
         blank = {"payments_in_cents": 0, "deposits_in_cents": 0, "refunds_out_cents": 0,
                  "deposit_refunds_out_cents": 0, "writeoff_cents": 0,
                  "billed_gross_cents": 0, "billed_credits_cents": 0,
-                 "payment_count": 0, "charge_count": 0}
+                 "payment_count": 0, "charge_count": 0, "tax_cents": 0}
         weeks = [dict(blank) for _ in starts]
         def bucket(at: datetime) -> dict[str, int]:
             return weeks[(at - first).days // 7]
@@ -140,12 +140,15 @@ class World:
                     "writeoff_cents": raw["writeoff_cents"],
                     "billed_gross_cents": raw["billed_gross_cents"],
                     "billed_credits_cents": raw["billed_credits_cents"],
-                    "billed_net_cents": billed_net,
-                    "receivables_change_cents": billed_net - raw["payments_in_cents"]
-                        + raw["refunds_out_cents"] - raw["writeoff_cents"],
+                    "billed_net_cents": billed_net, "tax_cents": raw["tax_cents"],
+                    "receivables_change_cents": billed_net + raw["tax_cents"]
+                        - raw["payments_in_cents"] + raw["refunds_out_cents"]
+                        - raw["writeoff_cents"],
                     "custody_change_cents": raw["deposits_in_cents"]
                         - raw["deposit_refunds_out_cents"],
-                    "collection_percent": _percent(raw["payments_in_cents"], billed_net),
+                    "collection_percent": _percent(
+                        raw["payments_in_cents"], billed_net + raw["tax_cents"]),
+
                     "payment_count": raw["payment_count"],
                     "charge_count": raw["charge_count"]}
         entries, cumulative = [], 0

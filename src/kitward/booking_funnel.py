@@ -27,6 +27,7 @@ from typing import Any
 
 from kitward.booking_funnel_cohort import STAGES as _STAGES
 from kitward.booking_funnel_cohort import Instant, cohort
+from kitward.ledger_rows import owed_outstanding
 from kitward.scoped_trend_support import ordered_window as _ordered_window
 from kitward.store import Store
 from kitward.timeparse import format_instant
@@ -162,7 +163,7 @@ def funnel_report(call: TrendCall) -> dict[str, Any]:
         deposit_cents=_sum(entries, "deposit_cents"),
         billed_cents=billed,
         settled_cents=settled,
-        outstanding_linked_cents=billed - settled,
+        outstanding_linked_cents=owed_outstanding(billed, _sum(entries, "tax_cents"), settled),
         deposit_held_cents=_sum(entries, "deposit_held_cents"),
         deposit_refunded_cents=_sum(entries, "deposit_refunded_cents"),
         missing_confirmation_audit_count=_count(entries, "missing_confirmation_audit"),

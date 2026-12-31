@@ -6,16 +6,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     audit_row,
     insert_asset,
-    insert_category,
     insert_customer,
-    insert_depot,
     raises_code,
     rental_row,
     reservation_row,
@@ -332,10 +330,7 @@ def test_validation_matrix(store: Store) -> None:
 
 @pytest.mark.parametrize("delay_hours,expected", [(2, 10.0), (48, 0.0)])
 def test_punctuality_boundaries(store: Store, delay_hours: int, expected: float) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
-    customer = insert_customer(store, "CUST-1")
+    _, _, asset, (customer,) = seed_single_registry(store, 1)
     checkout = datetime(2026, 2, 3, 9, tzinfo=timezone.utc) + timedelta(hours=delay_hours)
     reservation = _reservation(
         store, customer, [asset], status="fulfilled", quoted_cents=10000, confirmed_audit=True

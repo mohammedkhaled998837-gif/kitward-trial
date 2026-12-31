@@ -59,11 +59,19 @@ def run_cli(db: str, *args: str) -> int:
     return cli_main(_argv(db, CLI_ACTOR, args))
 
 
-def run_cli_json(db: str, capsys: Capsys, *args: str, actor: str = CLI_ACTOR) -> tuple[int, Any]:
-    """Run one CLI command with --json; return (exit status, document)."""
+def run_cli_json_raw(
+    db: str, capsys: Capsys, *args: str, actor: str = CLI_ACTOR
+) -> tuple[int, str, str]:
+    """Run one CLI command with --json; return (exit status, out, err)."""
     code = cli_main(_argv(db, actor, args, json_output=True))
     captured = capsys.readouterr()
-    text = captured.out if captured.out.strip() else captured.err
+    return code, captured.out, captured.err
+
+
+def run_cli_json(db: str, capsys: Capsys, *args: str, actor: str = CLI_ACTOR) -> tuple[int, Any]:
+    """Run one CLI command with --json; return (exit status, document)."""
+    code, out, err = run_cli_json_raw(db, capsys, *args, actor=actor)
+    text = out if out.strip() else err
     return code, json.loads(text) if text.strip() else None
 
 
@@ -122,6 +130,35 @@ def assign_customer_group_cli(
 ) -> Any:
     """Assign one customer to a group through the CLI."""
     return cli_ok(db, capsys, "customer-group", "assign", customer_code, group_code)
+
+
+def shop_set_cli(
+    db: str,
+    capsys: Capsys,
+    *,
+    name: str = "Shop",
+    timezone: str = "UTC",
+    currency: str = "EGP",
+    tax_percent: str = "10",
+    terms_days: str = "14",
+) -> Any:
+    """Set the shop figures by command, as a CLI-only shop does."""
+    return cli_ok(
+        db,
+        capsys,
+        "shop",
+        "set",
+        "--name",
+        name,
+        "--timezone",
+        timezone,
+        "--currency",
+        currency,
+        "--tax-percent",
+        tax_percent,
+        "--terms-days",
+        terms_days,
+    )
 
 
 def seed_cli(
@@ -346,12 +383,13 @@ def pay_rental_cli(
     *,
     kind: str | None = None,
     note: str | None = None,
+    at: str | None = None,
 ) -> Any:
     """Pay against one rental through the CLI."""
     args = ["rental", "pay", "--customer", customer_code, "--amount", amount]
     _with_option(args, "--kind", kind)
     args += ["--rental", rental_id]
-    options = [("--method", method), ("--note", note)]
+    options = [("--method", method), ("--note", note), ("--at", at)]
     return _run_with_options(db, capsys, args, options)
 
 

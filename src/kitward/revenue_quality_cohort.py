@@ -23,6 +23,7 @@ from typing import Any
 
 from kitward.ledger_rows import CHARGE_KINDS as KINDS
 from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
+from kitward.ledger_rows import tax_from_charge_rows
 from kitward.store import Store
 
 CORE_KINDS = ("rental", "delivery")
@@ -118,6 +119,7 @@ def load_cohort(
                 "core_net_cents": 0,
                 "friction_net_cents": 0,
                 "cash_collected_cents": 0,
+                "tax_cents": 0,
                 "writeoff_cents": 0,
                 "deposit_refunds_cents": 0,
                 "charge_count": 0,
@@ -163,4 +165,20 @@ def load_cohort(
         elif kind == "deposit":
             deposit_memo_cents += amount
 
+    # Frozen-rate tax on the window charges only: net revenue stays
+    # before tax, outstanding carries the tax.
+    window_rows = store.fetch_all(
+        "SELECT ch.rental_id AS rental_id, res.customer_id AS customer_id, "
+        "ch.amount_cents AS amount_cents, ch.taxable AS taxable FROM charges ch "
+        "JOIN rentals r ON r.id = ch.rental_id "
+        "JOIN reservations res ON res.id = r.reservation_id "
+        "WHERE ch.created_at >= ? AND ch.created_at < ? AND ch.created_at <= ? "
+        "AND (? IS NULL OR res.customer_id = ?)",
+        (start_text, end_text, moment_text, *customer_params),
+    )
+    owner = {int(r["rental_id"]): int(r["customer_id"]) for r in window_rows}
+    for rid, tax in tax_from_charge_rows(store, window_rows)[2].items():
+        found = customers.get(owner[rid])
+        if found is not None:
+            found["tax_cents"] += tax
     return customers, kinds, deposit_memo_cents, registered_count

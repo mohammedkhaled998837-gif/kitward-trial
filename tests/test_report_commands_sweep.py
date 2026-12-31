@@ -27,8 +27,7 @@ from typing import Any
 
 import pytest
 
-from conftest import Capsys, seed_cli
-from kitward.cli import main
+from conftest import Capsys, run_cli_json_raw, seed_cli
 from kitward.cli_parser import build_parser
 from kitward.cli_parser_support import add_options
 from kitward.operator_report_commands import REPORT_READ_ACTIONS
@@ -75,8 +74,14 @@ _EXTRA_ARGS = {
 }
 
 
-def _required_args(name: str, parser: argparse.ArgumentParser, files: dict[str, str]) -> list[str]:
+def _required_args(
+    name: str,
+    parser: argparse.ArgumentParser,
+    files: dict[str, str],
+    values: dict[str, str] | None = None,
+) -> list[str]:
     """One value for every required argument the command declares."""
+    values = _VALUES if values is None else values
     args: list[str] = list(_EXTRA_ARGS.get(name, []))
     for action in parser._actions:
         positional = not action.option_strings
@@ -90,7 +95,7 @@ def _required_args(name: str, parser: argparse.ArgumentParser, files: dict[str, 
         elif action.dest == "limits_file":
             value = files["limits"]
         else:
-            value = _VALUES[action.dest]
+            value = values[action.dest]
         if positional:
             args.append(value)
         else:
@@ -98,21 +103,8 @@ def _required_args(name: str, parser: argparse.ArgumentParser, files: dict[str, 
     return args
 
 
-def _run(db: str, capsys: Capsys, *args: str) -> tuple[int, str, str]:
-    code = main(["--db", db, "--actor", "sweep", "--json", *args])
-    captured = capsys.readouterr()
-    return code, captured.out, captured.err
-
-
-def test_report_commands_match_the_read_classification() -> None:
-    commands = _report_parsers()
-    assert len(commands) == 192
-    assert set(commands) == set(REPORT_READ_ACTIONS)
-
-
-def test_every_report_command_answers_json(tmp_path: Path, capsys: Capsys) -> None:
-    db = str(tmp_path / "kitward.db")
-    seed_cli(db, capsys)
+def _fixture_files(tmp_path: Path) -> dict[str, str]:
+    """The budget/limit files report commands read, written once."""
     files = {
         "budgets": str(tmp_path / "budgets.json"),
         "maintenance_budgets": str(tmp_path / "maintenance-budgets.json"),
@@ -124,6 +116,19 @@ def test_every_report_command_answers_json(tmp_path: Path, capsys: Capsys) -> No
         encoding="utf-8",
     )
     Path(files["limits"]).write_text(json.dumps({"MAIN": {"TOOLS": 5}}), encoding="utf-8")
+    return files
+
+
+def test_report_commands_match_the_read_classification() -> None:
+    commands = _report_parsers()
+    assert len(commands) == 192
+    assert set(commands) == set(REPORT_READ_ACTIONS)
+
+
+def test_every_report_command_answers_json(tmp_path: Path, capsys: Capsys) -> None:
+    db = str(tmp_path / "kitward.db")
+    seed_cli(db, capsys)
+    files = _fixture_files(tmp_path)
 
     failures: list[str] = []
     for name, parser in sorted(_report_parsers().items()):
@@ -133,7 +138,7 @@ def test_every_report_command_answers_json(tmp_path: Path, capsys: Capsys) -> No
             failures.append(f"{name}: no fixture value for required {missing}")
             continue
         try:
-            code, out, err = _run(db, capsys, "report", name, *args)
+            code, out, err = run_cli_json_raw(db, capsys, "report", name, *args)
         except Exception as exc:  # collected, not raised: report them all
             failures.append(f"{name}: raised {type(exc).__name__}: {exc}")
             continue
@@ -179,7 +184,7 @@ def test_operator_activity_filters_keep_the_command_and_actor(
     assert parsed.entity == "asset"
 
     def activity(*filters: str) -> dict[str, Any]:
-        code, out, err = _run(db, capsys, "report", "operator-activity", *filters)
+        code, out, err = run_cli_json_raw(db, capsys, "report", "operator-activity", *filters)
         assert code == 0, err
         result: dict[str, Any] = json.loads(out)
         return result
@@ -203,7 +208,7 @@ def test_operator_activity_filters_keep_the_command_and_actor(
     combined = activity("--actor", "tester", "--action", "asset.create", "--entity", "asset")
     assert combined["totals"]["event_count"] == 1
 
-    code, out, err = _run(
+    code, out, err = run_cli_json_raw(
         db, capsys, "report", "operator-activity-rows", "--action", "asset.create"
     )
     assert code == 0, err

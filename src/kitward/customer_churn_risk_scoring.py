@@ -14,6 +14,7 @@ from typing import Any
 from kitward.asset_report_support import DAY_SECONDS as SECONDS_PER_DAY
 from kitward.customer_churn_entry import customer_head
 from kitward.customer_churn_entry import median_gap_seconds as median_gap_seconds
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.trend_support import rounded as two_decimals
 from kitward.trend_support import threshold_band
 
@@ -42,7 +43,7 @@ def row(
     spend = int(history["spend_cents"])
     gross = int(history["gross_cents"])
     friction = int(history["friction_cents"])
-    balance = spend - int(history["settled_cents"])
+    balance = owed_outstanding(spend, owed_extra_cents(history), int(history["settled_cents"]))
     trailing = int(history["spend_trailing_cents"])
     last_returned = returns[-1] if returns else None
     recency_seconds = (

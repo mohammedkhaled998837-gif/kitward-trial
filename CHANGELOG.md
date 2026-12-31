@@ -2,6 +2,20 @@
 
 ## 0.32.1
 
+- Every report reads the same owed figure, tax included, from one
+  calculation; revenue and profit stay before tax. Invoice show,
+  text and csv read the rate, terms, name and timezone frozen with
+  the rental, and a different `--tax-percent` refuses naming the
+  frozen rate.
+- A damage claim settlement whose taxed answer does not mirror the
+  damage refuses before any write, naming the answer that settles
+  it; mixed taxed and untaxed damage settles as two claims.
+- A cancelled refund cannot be retyped back into its month either;
+  `--separate` records a genuinely separate refund.
+- Money recorded after an invoice was issued is named item by item
+  with its tax on the invoice page.
+- The tax report names the frozen rates in a month when they
+  differ, while its calculation stays at the one rate it states.
 - One balance meaning everywhere: what a customer owes includes
   the tax each rental carries at the rate frozen at checkout, on
   its taxable lines only. Checkout from any door freezes the shop

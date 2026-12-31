@@ -5,7 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from kitward.store import Store
-from seeders import insert_category, insert_depot, insert_reservation, insert_returned_rental
+from seeders import (
+    insert_asset,
+    insert_category,
+    insert_customer,
+    insert_depot,
+    insert_reservation,
+    insert_returned_rental,
+)
 
 
 def seed_pair_registry(
@@ -33,6 +40,15 @@ def seed_pair_registry(
     if empty:
         insert_category(store, "EMPTY")
     return north, south, power, second, east_id
+
+
+def seed_single_registry(store: Store, customers: int) -> tuple[int, int, int, tuple[int, ...]]:
+    """NORTH depot, POWER category, GEN-1 asset and CUST-1..N, in order."""
+    depot = insert_depot(store, "NORTH")
+    category = insert_category(store, "POWER")
+    asset = insert_asset(store, "GEN-1", depot, category)
+    seeded = tuple(insert_customer(store, f"CUST-{number}") for number in range(1, customers + 1))
+    return depot, category, asset, seeded
 
 
 def seed_returned_rentals(

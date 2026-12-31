@@ -6,7 +6,7 @@ import calendar
 from datetime import datetime
 from typing import Any
 
-from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
+from kitward.ledger_rows import is_deposit_refund, payment_balance_effect, tax_deltas
 from kitward.store import Store
 from kitward.timeparse import UTC as UTC
 from kitward.timeparse import format_instant, parse_instant
@@ -52,29 +52,39 @@ def events(store: Store, as_of: datetime) -> list[tuple[datetime, int, str, int]
         instant = parse_instant(str(at), field="created_at")
         movements.append((instant, int(str(customer_id)), kind, int(str(cents))))
 
+    # Charges plus the frozen-rate tax they carry, as tax events at
+    # each charge: cumulative tax per rental, so a snapshot between
+    # charges carries exactly the tax of the charges it has seen.
+    charge_rows = store.fetch_all(
+        "SELECT r.customer_id, c.rental_id, c.amount_cents, c.taxable, c.created_at "
+        "FROM charges c JOIN rentals rt ON rt.id = c.rental_id "
+        "JOIN reservations r ON r.id = rt.reservation_id WHERE c.created_at <= ? "
+        "ORDER BY c.created_at, c.id",
+        (bound,),
+    )
+    for row, delta in tax_deltas(store, charge_rows):
+        add(row["created_at"], row["customer_id"], "balance", row["amount_cents"])
+        if delta:
+            add(row["created_at"], row["customer_id"], "balance", delta)
     for row in store.fetch_all(
-        "SELECT r.customer_id, c.amount_cents, c.created_at FROM charges c "
-        "JOIN rentals rt ON rt.id = c.rental_id "
-        "JOIN reservations r ON r.id = rt.reservation_id WHERE c.created_at <= ?",
+        "SELECT customer_id, total_cents, created_at FROM consumable_sales "
+        "WHERE settlement = 'account' AND charge_id IS NULL AND created_at <= ?",
         (bound,),
     ):
-        add(row["created_at"], row["customer_id"], "balance", row["amount_cents"])
+        add(row["created_at"], row["customer_id"], "balance", row["total_cents"])
     for row in store.fetch_all(
         "SELECT customer_id, kind, amount_cents, note, created_at "
         "FROM payments WHERE created_at <= ?",
         (bound,),
     ):
-        kind = str(row["kind"])
-        amount = int(row["amount_cents"])
+        kind, amount = str(row["kind"]), int(row["amount_cents"])
         if kind == "deposit":
             continue
-        if kind == "refund" and str(row["note"]).lower().startswith(DEPOSIT_REFUND_MARKER):
-            movement = ("custody", -amount)
-        elif kind == "refund":
-            movement = ("balance", amount)
-        else:  # payment or writeoff settles charges
-            movement = ("balance", -amount)
-        add(row["created_at"], row["customer_id"], movement[0], movement[1])
+        if kind == "refund" and is_deposit_refund(row["note"]):
+            add(row["created_at"], row["customer_id"], "custody", -amount)
+        else:
+            effect = payment_balance_effect(kind, row["note"], amount)
+            add(row["created_at"], row["customer_id"], "balance", effect)
     for row in store.fetch_all(
         "SELECT r.customer_id, rt.deposit_held_cents, rt.checked_out_at "
         "FROM rentals rt JOIN reservations r ON r.id = rt.reservation_id "

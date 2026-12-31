@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from analytics_seeders import seed_returned_rentals
+from analytics_seeders import seed_returned_rentals, seed_single_registry
 from conftest import OffsetlessTz as _Offsetless
 from conftest import (
     assert_validation_refusals,
@@ -192,10 +192,7 @@ def test_empty_store_unrated(store: Store) -> None:
 
 
 def test_negative_billing_no_invented_legs(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
-    cust = insert_customer(store, "CUST-1")
+    _, _, asset, (cust,) = seed_single_registry(store, 1)
     insert_returned_rental(
         store,
         1,

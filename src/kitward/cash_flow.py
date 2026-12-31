@@ -60,6 +60,7 @@ from kitward.cash_flow_support import WEEK as _WEEK
 from kitward.cash_flow_support import Instant, cash_movements, is_internal_deposit
 from kitward.cash_flow_support import Week as _Week
 from kitward.cash_flow_support import week_starts as _week_starts
+from kitward.ledger_rows import tax_deltas
 from kitward.reports_support import checked_window_pair
 from kitward.store import Store, coded_id
 from kitward.timeparse import format_instant
@@ -130,17 +131,24 @@ def cash_flow(
             week.refunds_out_cents += amount
 
     charge_sql = (
-        "SELECT ch.amount_cents, ch.created_at FROM charges ch "
+        "SELECT ch.rental_id, ch.amount_cents, ch.taxable, ch.created_at FROM charges ch "
         "JOIN rentals rt ON rt.id = ch.rental_id "
         "JOIN reservations r ON r.id = rt.reservation_id "
-        "WHERE ch.created_at >= ? AND ch.created_at < ?"
+        "WHERE ch.created_at < ? ORDER BY ch.created_at, ch.id"
     )
-    charge_params: list[Any] = [format_instant(start), format_instant(end)]
+    charge_params: list[Any] = [format_instant(end)]
     if customer_id is not None:
-        charge_sql += " AND r.customer_id = ?"
+        charge_sql = charge_sql.replace(
+            "WHERE ch.created_at < ?", "WHERE ch.created_at < ? AND r.customer_id = ?"
+        )
         charge_params.append(customer_id)
-    for row in store.fetch_all(charge_sql, tuple(charge_params)):
+    # Frozen-rate tax moves receivables with its charge: cumulative
+    # tax per rental, the week's delta beside billed net (before tax).
+    for row, delta in tax_deltas(store, store.fetch_all(charge_sql, tuple(charge_params))):
+        if str(row["created_at"]) < format_instant(start):
+            continue
         week = bucket(str(row["created_at"]))
+        week.tax_cents += delta
         amount = int(row["amount_cents"])
         week.charge_count += 1
         if amount > 0:
@@ -164,15 +172,7 @@ def cash_flow(
 
     totals_week = _Week()
     for week in weeks:
-        totals_week.payments_in_cents += week.payments_in_cents
-        totals_week.deposits_in_cents += week.deposits_in_cents
-        totals_week.refunds_out_cents += week.refunds_out_cents
-        totals_week.deposit_refunds_out_cents += week.deposit_refunds_out_cents
-        totals_week.writeoff_cents += week.writeoff_cents
-        totals_week.billed_gross_cents += week.billed_gross_cents
-        totals_week.billed_credits_cents += week.billed_credits_cents
-        totals_week.payment_count += week.payment_count
-        totals_week.charge_count += week.charge_count
+        totals_week.add(week)
     totals = totals_week.figures()
     totals["week_count"] = len(entries)
     totals["positive_weeks"] = sum(1 for week in weeks if week.net_cash_cents > 0)

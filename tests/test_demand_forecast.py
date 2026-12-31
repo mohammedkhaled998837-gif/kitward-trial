@@ -12,7 +12,7 @@ from datetime import datetime
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     UTC,
     audit_count,
@@ -202,10 +202,7 @@ def test_trend_and_backtest_exact(store: Store) -> None:
     2 + h/13. The backtest fits the constant first week, forecasts 1
     against an actual 2 every day: MAE 1, MAPE 50, bias +1.
     """
-    depot = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", depot, power)
+    depot, power, gen1, (customer,) = seed_single_registry(store, 1)
     gen2 = insert_asset(store, "GEN-2", depot, power)
     insert_asset(store, "GEN-3", depot, power)
     with store.transaction():

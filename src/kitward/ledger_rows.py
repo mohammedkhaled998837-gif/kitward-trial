@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from kitward.errors import ConflictError, NotFoundError, ValidationError
+from kitward.errors import ConflictError, EnvironmentError_, NotFoundError, ValidationError
 from kitward.money import format_money, percent_of, require_cents
 from kitward.store import Store, coded_row, refuse_future_money_event, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
@@ -366,11 +367,17 @@ def shop_tax_percent(store: Store) -> int | None:
     return int(row["tax_percent"]) if row is not None else None
 
 
+def _freeze(store: Store, sql: str, params: tuple[Any, ...]) -> None:
+    """Pin a frozen figure with a rental; the first pin wins."""
+    store.connection.execute(sql, (*params, format_instant(utc_now())))
+
+
 def freeze_rental_tax(store: Store, rental_id: int, tax_percent: int) -> None:
     """Pin a rental to a tax rate; the first pin wins."""
-    store.connection.execute(
+    _freeze(
+        store,
         "INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at) VALUES (?, ?, ?)",
-        (rental_id, tax_percent, format_instant(utc_now())),
+        (rental_id, tax_percent),
     )
 
 
@@ -391,10 +398,9 @@ def rental_tax(
     outweigh them, exactly as the invoice computes it.
     """
     rental_id = checked_id(rental_id, field="rental_id")
-    row = store.fetch_one("SELECT tax_percent FROM rental_tax WHERE rental_id = ?", (rental_id,))
-    if row is None:
+    percent = frozen_rental_tax_percent(store, rental_id)
+    if percent is None:
         return {"tax_percent": None, "tax_cents": 0, "tax_status": "before tax"}
-    percent = int(row["tax_percent"])
     if charges is None:
         charges = store.fetch_all(
             "SELECT amount_cents, taxable FROM charges WHERE rental_id = ? "
@@ -409,59 +415,202 @@ def rental_tax(
     }
 
 
-def customer_balance_detail(store: Store, customer_id: int) -> dict[str, Any]:
-    """The one customer balance every surface reads, tax included.
+def frozen_rental_tax_percent(store: Store, rental_id: int) -> int | None:
+    """The tax rate frozen with a rental, or None if none was pinned."""
+    row = store.fetch_one("SELECT tax_percent FROM rental_tax WHERE rental_id = ?", (rental_id,))
+    return int(row["tax_percent"]) if row is not None else None
 
-    ``balance_cents`` is charges plus the tax each rental carries at
-    its stored rate, less payments and writeoffs, plus ordinary
-    refunds. ``tax_cents`` is that tax part and ``tax_status`` says
-    whether the balance is ``incl. tax`` or still ``before tax``
-    (a rental with no stored rate, or an account sale with no
-    rental, carries no tax figure yet). Deposits held and deposit
-    refunds are excluded: custody money neither settles charges
-    when taken nor un-settles them when handed back.
-    """
-    customer_id = checked_id(customer_id, field="customer_id")
-    # An unknown customer must not read as a customer who owes nothing.
-    if store.fetch_one("SELECT id FROM customers WHERE id = ?", (customer_id,)) is None:
-        raise NotFoundError(f"customer {customer_id} does not exist", code="not_found")
-    # Python sums, never SQL SUM: a long ledger's total can pass
-    # SQLite's signed 64-bit sum and raise a raw overflow instead.
-    charge_rows = store.fetch_all(
-        "SELECT ch.rental_id AS rental_id, ch.amount_cents AS amount_cents, "
-        "ch.taxable AS taxable FROM charges ch "
-        "JOIN rentals rt ON rt.id = ch.rental_id "
-        "JOIN reservations r ON r.id = rt.reservation_id WHERE r.customer_id = ?",
-        (customer_id,),
+
+def freeze_rental_terms(store: Store, rental_id: int, terms_days: int) -> None:
+    """Pin a rental's invoice to payment terms; the first pin wins."""
+    _freeze(
+        store,
+        "INSERT OR IGNORE INTO rental_terms(rental_id, terms_days, frozen_at) VALUES (?, ?, ?)",
+        (rental_id, terms_days),
     )
-    charges_cents = sum(int(row["amount_cents"]) for row in charge_rows)
+
+
+def frozen_rental_terms_days(
+    store: Store, rental_id: int, fallback: int | None = None
+) -> int | None:
+    """The terms frozen with a rental, else ``fallback``.
+
+    A frozen row that is not whole days is a read error by name:
+    int() would truncate a restored 14.5 to terms nobody froze.
+    """
+    row = store.fetch_one("SELECT terms_days FROM rental_terms WHERE rental_id = ?", (rental_id,))
+    if row is None:
+        return fallback
+    value = row["terms_days"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 365:
+        raise EnvironmentError_(
+            "stored terms_days is not a whole number the shop can read; "
+            "this is a read error, not an empty shop",
+            code="terms_read_failed",
+        )
+    return value
+
+
+def freeze_rental_identity(store: Store, rental_id: int, shop_name: str, tz_name: str) -> None:
+    """Pin a rental's invoice to a shop identity; the first pin wins."""
+    _freeze(
+        store,
+        "INSERT OR IGNORE INTO rental_identity(rental_id, shop_name, timezone, "
+        "frozen_at) VALUES (?, ?, ?, ?)",
+        (rental_id, shop_name, tz_name),
+    )
+
+
+def frozen_rental_identity(
+    store: Store,
+    rental_id: int,
+    fallback_name: str | None = None,
+    fallback_tz: str | None = None,
+) -> tuple[str | None, str | None]:
+    """The shop name/timezone frozen with a rental, else the fallbacks."""
+    row = store.fetch_one(
+        "SELECT shop_name, timezone FROM rental_identity WHERE rental_id = ?",
+        (rental_id,),
+    )
+    if row is None:
+        return fallback_name, fallback_tz
+    shop_name, tz_name = str(row["shop_name"]), str(row["timezone"])
+    try:
+        ZoneInfo(tz_name)
+        readable = bool(shop_name.strip())
+    except (KeyError, ValueError):
+        readable = False
+    if not readable:
+        raise EnvironmentError_(
+            "stored rental identity is not a shop name and timezone "
+            "the shop can read; this is a read error, not an empty shop",
+            code="identity_read_failed",
+        )
+    return shop_name, tz_name
+
+
+def _scoped(
+    sql: str,
+    customer_column: str,
+    rental_column: str,
+    at_column: str,
+    customer_id: int | None,
+    rental_id: int | None,
+    as_of: str | None,
+    before: bool,
+) -> tuple[str, tuple[Any, ...]]:
+    """Append the owed scope filters shared by charges and payments."""
+    params: list[Any] = []
+    for column, value in ((customer_column, customer_id), (rental_column, rental_id)):
+        if value is not None:
+            sql += f" AND {column} = ?"
+            params.append(value)
+    if as_of is not None:
+        sql += f" AND {at_column} {'<' if before else '<='} ?"
+        params.append(as_of)
+    return sql, tuple(params)
+
+
+def _owed_charge_rows(
+    store: Store,
+    customer_id: int | None,
+    rental_id: int | None,
+    as_of: str | None,
+    before: bool,
+) -> list[dict[str, Any]]:
+    sql, params = _scoped(
+        "SELECT ch.rental_id AS rental_id, r.customer_id AS customer_id, "
+        "ch.amount_cents AS amount_cents, ch.taxable AS taxable FROM charges ch "
+        "JOIN rentals rt ON rt.id = ch.rental_id "
+        "JOIN reservations r ON r.id = rt.reservation_id WHERE 1 = 1",
+        "r.customer_id",
+        "ch.rental_id",
+        "ch.created_at",
+        customer_id,
+        rental_id,
+        as_of,
+        before,
+    )
+    return store.fetch_all(sql, params)
+
+
+def tax_from_charge_rows(
+    store: Store, charge_rows: list[dict[str, Any]]
+) -> tuple[int, bool, dict[int, int]]:
+    """Tax per rental from charge rows, at each rental's frozen rate."""
     by_rental: dict[int, list[dict[str, Any]]] = {}
     for row in charge_rows:
         by_rental.setdefault(int(row["rental_id"]), []).append(row)
     tax_cents = 0
     before_tax = not by_rental
-    for rental_id, rows in by_rental.items():
-        tax = rental_tax(store, rental_id, rows)
-        tax_cents += int(tax["tax_cents"])
+    per_rental: dict[int, int] = {}
+    for rid, rows in by_rental.items():
+        tax = rental_tax(store, rid, rows)
+        per_rental[rid] = int(tax["tax_cents"])
+        tax_cents += per_rental[rid]
         before_tax = before_tax or tax["tax_status"] != "incl. tax"
-    # Counter sales on account with no rental are receivables of
-    # their own, before tax; ones tied to a rental already sit in
-    # the charge total above.
-    account_rows = store.fetch_all(
-        "SELECT total_cents FROM consumable_sales "
-        "WHERE customer_id = ? AND settlement = 'account' AND charge_id IS NULL",
-        (customer_id,),
-    )
-    charges_cents += sum(int(row["total_cents"]) for row in account_rows)
-    before_tax = before_tax or bool(account_rows)
-    payments = store.fetch_all(
+    return tax_cents, before_tax, per_rental
+
+
+def owed_detail(
+    store: Store,
+    *,
+    customer_id: int | None = None,
+    rental_id: int | None = None,
+    as_of: str | None = None,
+    before: bool = False,
+) -> dict[str, Any]:
+    """The one owed figure, tax included, for a customer or a rental.
+
+    ``balance_cents`` is charges plus the tax each rental carries at
+    its frozen rate, less payments and writeoffs, plus ordinary
+    refunds. ``as_of`` is a stored-instant text bound (``before``
+    makes it exclusive, for window reports ending at that instant):
+    charges, account sales and payments after it do not count, so a
+    report at a past instant keeps its figures. Revenue and profit
+    stay before tax and never read this; owed, overdue, remaining
+    and customer credit always do. Deposits held and deposit
+    refunds are excluded: custody money neither settles charges
+    when taken nor un-settles them when handed back.
+    """
+    if (customer_id is None) == (rental_id is None):
+        raise ValidationError("owed needs exactly one of customer_id, rental_id", code="bad_owed")
+    if customer_id is not None:
+        customer_id = checked_id(customer_id, field="customer_id")
+        if store.fetch_one("SELECT id FROM customers WHERE id = ?", (customer_id,)) is None:
+            raise NotFoundError(f"customer {customer_id} does not exist", code="not_found")
+    if rental_id is not None:
+        rental_id = checked_id(rental_id, field="rental_id")
+    charge_rows = _owed_charge_rows(store, customer_id, rental_id, as_of, before)
+    charges_cents = sum(int(row["amount_cents"]) for row in charge_rows)
+    tax_cents, before_tax, _ = tax_from_charge_rows(store, charge_rows)
+    if customer_id is not None:
+        bound = "<" if before else "<="
+        account_sql = (
+            "SELECT total_cents FROM consumable_sales WHERE customer_id = ? "
+            "AND settlement = 'account' AND charge_id IS NULL"
+        )
+        params: tuple[Any, ...] = (customer_id,)
+        if as_of is not None:
+            account_sql += f" AND created_at {bound} ?"
+            params = (customer_id, as_of)
+        account_rows = store.fetch_all(account_sql, params)
+        charges_cents += sum(int(row["total_cents"]) for row in account_rows)
+        before_tax = before_tax or bool(account_rows)
+    pay_sql, pay_params = _scoped(
         "SELECT kind, note, amount_cents FROM payments "
-        "WHERE customer_id = ? AND kind IN ('payment', 'writeoff', 'refund')",
-        (customer_id,),
+        "WHERE kind IN ('payment', 'writeoff', 'refund')",
+        "customer_id",
+        "rental_id",
+        "created_at",
+        customer_id,
+        rental_id,
+        as_of,
+        before,
     )
+    payments = store.fetch_all(pay_sql, pay_params)
     payments_cents = -sum(
-        payment_balance_effect(payment["kind"], payment["note"], int(payment["amount_cents"]))
-        for payment in payments
+        payment_balance_effect(p["kind"], p["note"], int(p["amount_cents"])) for p in payments
     )
     return {
         "charges_cents": charges_cents,
@@ -472,9 +621,74 @@ def customer_balance_detail(store: Store, customer_id: int) -> dict[str, Any]:
     }
 
 
+def owed_cents(
+    store: Store,
+    *,
+    customer_id: int | None = None,
+    rental_id: int | None = None,
+    as_of: str | None = None,
+    before: bool = False,
+) -> int:
+    """What is owed, tax included: see :func:`owed_detail`."""
+    return int(
+        owed_detail(
+            store, customer_id=customer_id, rental_id=rental_id, as_of=as_of, before=before
+        )["balance_cents"]
+    )
+
+
+def owed_outstanding(billed_cents: int, extra_cents: int, settled_cents: int) -> int:
+    """Outstanding on billed charges: billed plus tax/account, less settled."""
+    return billed_cents + extra_cents - settled_cents
+
+
+def owed_extra_cents(row: dict[str, Any]) -> int:
+    """Tax plus account sales a report row carries beside its charges.
+
+    The one addition every owed figure makes to its before-tax
+    charges, so reports cannot drift on what owed includes.
+    """
+    return int(row.get("tax_cents", 0)) + int(row.get("account_sales_cents", 0))
+
+
+def _sum_by(pairs: Any) -> dict[int, int]:
+    out: dict[int, int] = {}
+    for key, cents in pairs:
+        out[key] = out.get(key, 0) + cents
+    return out
+
+
+def tax_cents_by_customer(
+    store: Store, as_of: str | None = None, *, before: bool = False
+) -> dict[int, int]:
+    """Frozen-rate tax per customer id, from the same owed rows.
+
+    Window and cohort reports that already sum charges and payments
+    add this tax part to their owed/outstanding/credit figure only;
+    their revenue and profit figures stay before tax.
+    """
+    rows = _owed_charge_rows(store, None, None, as_of, before)
+    _, _, per_rental = tax_from_charge_rows(store, rows)
+    owner = {int(r["rental_id"]): int(r["customer_id"]) for r in rows}
+    return _sum_by((owner[rid], tax) for rid, tax in per_rental.items())
+
+
+def tax_cents_by_rental(
+    store: Store, as_of: str | None = None, *, before: bool = False
+) -> dict[int, int]:
+    """Frozen-rate tax per rental id, from the same owed rows."""
+    rows = _owed_charge_rows(store, None, None, as_of, before)
+    return tax_from_charge_rows(store, rows)[2]
+
+
+def customer_balance_detail(store: Store, customer_id: int) -> dict[str, Any]:
+    """The one customer balance every surface reads, tax included."""
+    return owed_detail(store, customer_id=customer_id)
+
+
 def balance_for_customer_id(store: Store, customer_id: int) -> int:
     """What the customer owes, tax included: see the detail above."""
-    return int(customer_balance_detail(store, customer_id)["balance_cents"])
+    return owed_cents(store, customer_id=customer_id)
 
 
 def deposit_refunded_cents(store: Store, rental_id: int, as_of: str | None = None) -> int:
@@ -488,3 +702,105 @@ def deposit_refunded_cents(store: Store, rental_id: int, as_of: str | None = Non
         (rental_id, as_of, as_of),
     )
     return sum(int(row["amount_cents"]) for row in rows if is_deposit_refund(row["note"]))
+
+
+def account_sales_by_customer(
+    store: Store, as_of: str | None = None, *, before: bool = False
+) -> dict[int, int]:
+    """Account-sale receivables per customer id, from the owed rows.
+
+    Counter sales on account with no rental are receivables before
+    tax; reports whose balance sums only rental charges add this
+    beside the tax part so their balance is the owed balance.
+    """
+    sql = (
+        "SELECT customer_id, total_cents FROM consumable_sales "
+        "WHERE settlement = 'account' AND charge_id IS NULL AND customer_id IS NOT NULL"
+    )
+    params: tuple[Any, ...] = ()
+    if as_of is not None:
+        sql += f" AND created_at {'<' if before else '<='} ?"
+        params = (as_of,)
+    return _sum_by(
+        (int(row["customer_id"]), int(row["total_cents"])) for row in store.fetch_all(sql, params)
+    )
+
+
+def owed_extra_by_customer(
+    store: Store, as_of: str | None = None, *, before: bool = False
+) -> dict[int, int]:
+    """Tax plus account sales per customer id, from the owed rows."""
+    return _sum_by(
+        [
+            *tax_cents_by_customer(store, as_of, before=before).items(),
+            *account_sales_by_customer(store, as_of, before=before).items(),
+        ]
+    )
+
+
+def merge_owed_extra(
+    store: Store, rows: list[dict[str, Any]], as_of: str | None = None, *, before: bool = False
+) -> list[dict[str, Any]]:
+    """Stamp tax/account-sales fields on customer rows for owed sums."""
+    tax = tax_cents_by_customer(store, as_of, before=before)
+    account = account_sales_by_customer(store, as_of, before=before)
+    for row in rows:
+        cid = int(row["customer_id"])
+        row["tax_cents"] = tax.get(cid, 0)
+        row["account_sales_cents"] = account.get(cid, 0)
+    return rows
+
+
+def tax_deltas(store: Store, charge_rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
+    """Each charge with the frozen-rate tax movement it causes.
+
+    Cumulative tax per rental in row order, so a snapshot between
+    charges carries exactly the tax of the charges it has seen and
+    the deltas sum to the rental's tax.
+    """
+    taxable_by_rental: dict[int, list[dict[str, Any]]] = {}
+    tax_seen: dict[int, int] = {}
+    out: list[tuple[dict[str, Any], int]] = []
+    for row in charge_rows:
+        rental_id = int(row["rental_id"])
+        rows = taxable_by_rental.setdefault(rental_id, [])
+        rows.append({"amount_cents": row["amount_cents"], "taxable": row["taxable"]})
+        tax_now = int(rental_tax(store, rental_id, rows)["tax_cents"])
+        out.append((row, tax_now - tax_seen.get(rental_id, 0)))
+        tax_seen[rental_id] = tax_now
+    return out
+
+
+def stamp_tax_by_reservation(
+    store: Store, money_by: dict[int, dict[str, Any]], reservation_ids: list[int]
+) -> None:
+    """Stamp frozen-rate tax on reservation money rows, from owed rows.
+
+    Billed stays before tax; the stamped ``tax_cents`` is what each
+    reservation's outstanding figure adds.
+    """
+    if not reservation_ids:
+        return
+    marks = ", ".join("?" for _ in reservation_ids)
+    rentals = store.fetch_all(
+        "SELECT id AS rental_id, reservation_id FROM rentals "  # noqa: S608
+        f"WHERE reservation_id IN ({marks})",
+        tuple(reservation_ids),
+    )
+    per_reservation = _sum_by(
+        (int(r["reservation_id"]), int(r["tax_cents"])) for r in stamp_tax_by_rental(store, rentals)
+    )
+    for reservation_id, tax in per_reservation.items():
+        row = money_by.get(reservation_id)
+        if row is not None:
+            row["tax_cents"] = int(row.get("tax_cents", 0)) + tax
+
+
+def stamp_tax_by_rental(
+    store: Store, rows: list[dict[str, Any]], as_of: str | None = None
+) -> list[dict[str, Any]]:
+    """Stamp frozen-rate tax on rental rows for owed sums."""
+    tax = tax_cents_by_rental(store, as_of)
+    for row in rows:
+        row["tax_cents"] = tax.get(int(row["rental_id"]), 0)
+    return rows

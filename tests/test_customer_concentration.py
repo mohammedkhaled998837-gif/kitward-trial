@@ -6,16 +6,14 @@ from datetime import datetime, timezone
 
 import pytest
 
-from analytics_seeders import seed_reservations, seed_returned_rentals
+from analytics_seeders import seed_reservations, seed_returned_rentals, seed_single_registry
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
     insert_payment,
     insert_returned_rental,
     raises_code,
@@ -32,9 +30,7 @@ MAR = "2026-03-01T00:00:00Z"
 
 
 def _seed(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", depot, category)
+    depot, category, gen, _ = seed_single_registry(store, 0)
     saw = insert_asset(store, "SAW-1", depot, category)
     acme = insert_customer(store, "ACME", blocked=1)
     beta = insert_customer(store, "BETA")
@@ -189,9 +185,7 @@ def test_limit_single_and_rows(store: Store) -> None:
 
 
 def test_over_refunded_custody_floored(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", depot, category)
+    _, _, gen, _ = seed_single_registry(store, 0)
     acme = insert_customer(store, "ACME")
     insert_returned_rental(
         store,

@@ -15,6 +15,7 @@ from kitward.customer_value_matrix_support import (
     trend,
 )
 from kitward.customer_value_matrix_support import band as value_band
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.timeparse import parse_instant
 from kitward.trend_support import rounded as two_decimals
 
@@ -50,7 +51,7 @@ def customer_rows(history: list[dict[str, Any]], moment: datetime) -> list[dict[
             "friction_percent": percent(friction, gross),
             "cash_collected_cents": cash,
             "writeoff_cents": writeoffs,
-            "balance_cents": value - cash - writeoffs,
+            "balance_cents": owed_outstanding(value, owed_extra_cents(row), cash + writeoffs),
         }
         if completed > 0:
             first = parse_instant(str(row["first_completed_checkout_at"]), field="checked_out_at")

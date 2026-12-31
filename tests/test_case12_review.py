@@ -133,7 +133,7 @@ def test_review_extension_and_late_keep_booked_rate(tmp_path: Path) -> None:
         ("rental", 10000),
         ("late", 10000),
     ]
-    assert "Balance due 500.00 EGP" in _invoice(screen, base)
+    assert "balance due now 500.00 EGP" in _invoice(screen, base)
 
 
 def test_review_deposit_plan_money_follows_the_move(tmp_path: Path) -> None:

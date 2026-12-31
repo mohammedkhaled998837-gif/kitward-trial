@@ -14,6 +14,7 @@ from typing import Any
 
 from kitward.discount_codes import DISCOUNT_ACTION
 from kitward.discount_codes_usage import DETAIL as DETAIL
+from kitward.ledger_rows import owed_extra_cents
 from kitward.store import Store
 from kitward.timeparse import format_instant
 from kitward.trend_support import percent as percent
@@ -65,7 +66,11 @@ def summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
     s.update(discount_per_line_day_cents=per_day(discount, line_days))
     s.update(return_on_discount_percent=percent(realized, gross_discount))
     s.update(other_charges_cents=sum(int(e["other_charges_cents"]) for e in entries))
-    s.update(billed_cents=billed, cash_cents=cash, collection_percent=percent(cash, billed))
+    s.update(
+        billed_cents=billed,
+        cash_cents=cash,
+        collection_percent=percent(cash, billed + sum(owed_extra_cents(e) for e in entries)),
+    )
     s.update(writeoff_cents=sum(int(e["writeoff_cents"]) for e in entries))
     s.update(outstanding_cents=sum(int(e["outstanding_cents"]) for e in entries))
     return s
@@ -83,7 +88,7 @@ def exact_rate(entries: list[dict[str, Any]], kind: str) -> Fraction | None:
         )
         return Fraction(hits * 100, len(entries))
     if kind == "collection":
-        billed = sum(int(e["billed_cents"]) for e in entries)
+        billed = sum(int(e["billed_cents"]) + owed_extra_cents(e) for e in entries)
         cash = sum(int(e["cash_cents"]) for e in entries)
         return None if billed <= 0 else Fraction(cash * 100, billed)
     line_days = sum(int(e["line_days"]) for e in entries)

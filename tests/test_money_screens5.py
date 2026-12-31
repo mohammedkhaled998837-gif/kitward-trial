@@ -75,8 +75,8 @@ def test_partial_deposit_settlement_cannot_spend_custody_twice(tmp_path: Path) -
     pay(screen, base1, "30.00", "cash")
     invoice1 = invoice_text(screen, base1)
     assert "Total 130.00 EGP" in invoice1
-    assert "Paid 130.00 EGP" in invoice1
-    assert "Balance due 0.00 EGP" in invoice1
+    assert "paid 130.00 EGP in all" in invoice1
+    assert "balance due now 0.00 EGP" in invoice1
 
     # Case 1: the applied 100.00 cannot also be refunded. The form is
     # gone from the page, and posting it anyway is refused, zero rows.

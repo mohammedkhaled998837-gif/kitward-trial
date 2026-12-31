@@ -109,19 +109,29 @@ class Week:
         "payment_count",
         "payments_in_cents",
         "refunds_out_cents",
+        "tax_cents",
         "writeoff_cents",
     )
 
+    billed_credits_cents: int
+    billed_gross_cents: int
+    charge_count: int
+    deposit_refunds_out_cents: int
+    deposits_in_cents: int
+    payment_count: int
+    payments_in_cents: int
+    refunds_out_cents: int
+    tax_cents: int
+    writeoff_cents: int
+
     def __init__(self) -> None:
-        self.payments_in_cents = 0
-        self.deposits_in_cents = 0
-        self.refunds_out_cents = 0
-        self.deposit_refunds_out_cents = 0
-        self.writeoff_cents = 0
-        self.billed_gross_cents = 0
-        self.billed_credits_cents = 0
-        self.payment_count = 0
-        self.charge_count = 0
+        for field in self.__slots__:
+            setattr(self, field, 0)
+
+    def add(self, other: Week) -> None:
+        """Fold another week's figures into this one, field by field."""
+        for field in self.__slots__:
+            setattr(self, field, getattr(self, field) + getattr(other, field))
 
     @property
     def cash_in_cents(self) -> int:
@@ -143,6 +153,7 @@ class Week:
     def receivables_change_cents(self) -> int:
         return (
             self.billed_net_cents
+            + self.tax_cents
             - self.payments_in_cents
             + self.refunds_out_cents
             - self.writeoff_cents
@@ -153,24 +164,29 @@ class Week:
         return self.deposits_in_cents - self.deposit_refunds_out_cents
 
     def figures(self) -> dict[str, Any]:
-        return {
-            "payments_in_cents": self.payments_in_cents,
-            "deposits_in_cents": self.deposits_in_cents,
-            "cash_in_cents": self.cash_in_cents,
-            "refunds_out_cents": self.refunds_out_cents,
-            "deposit_refunds_out_cents": self.deposit_refunds_out_cents,
-            "cash_out_cents": self.cash_out_cents,
-            "net_cash_cents": self.net_cash_cents,
-            "writeoff_cents": self.writeoff_cents,
-            "billed_gross_cents": self.billed_gross_cents,
-            "billed_credits_cents": self.billed_credits_cents,
-            "billed_net_cents": self.billed_net_cents,
-            "receivables_change_cents": self.receivables_change_cents,
-            "custody_change_cents": self.custody_change_cents,
-            "collection_percent": percent(self.payments_in_cents, self.billed_net_cents),
-            "payment_count": self.payment_count,
-            "charge_count": self.charge_count,
-        }
+        order = (
+            "payments_in_cents",
+            "deposits_in_cents",
+            "cash_in_cents",
+            "refunds_out_cents",
+            "deposit_refunds_out_cents",
+            "cash_out_cents",
+            "net_cash_cents",
+            "writeoff_cents",
+            "billed_gross_cents",
+            "billed_credits_cents",
+            "billed_net_cents",
+            "tax_cents",
+            "receivables_change_cents",
+            "custody_change_cents",
+        )
+        figures = {field: getattr(self, field) for field in order}
+        figures["collection_percent"] = percent(
+            self.payments_in_cents, self.billed_net_cents + self.tax_cents
+        )
+        figures["payment_count"] = self.payment_count
+        figures["charge_count"] = self.charge_count
+        return figures
 
 
 def week_starts(start: datetime, end: datetime) -> list[datetime]:

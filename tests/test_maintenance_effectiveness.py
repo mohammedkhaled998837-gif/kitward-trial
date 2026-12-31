@@ -5,14 +5,12 @@ from functools import partial
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     OffsetlessTz,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
-    insert_depot,
     order_row,
     raises_code,
     report_by_code,
@@ -225,9 +223,7 @@ def test_filters_limit_single_and_rows(store: Store) -> None:
 
 
 def test_repeat_boundary_and_censoring(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _depot, _category, asset, _ = seed_single_registry(store, 0)
     _plan(store, asset, "service")
     # Service ends Jan 31; breakdown starts exactly 30 days later:
     # boundary included, so not a first-time fix and a repeat.
@@ -247,9 +243,7 @@ def test_repeat_boundary_and_censoring(store: Store) -> None:
 
 
 def test_unjudged_score_renormalises(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _, _, asset, _ = seed_single_registry(store, 0)
     _plan(store, asset, "service")
     _order(store, asset, "service", "2026-03-20T00:00:00Z", "2026-03-21T00:00:00Z", "done", 1_000)
     entry = maintenance_effectiveness_report(store, START, END)["assets"][0]

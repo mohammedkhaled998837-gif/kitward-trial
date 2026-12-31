@@ -35,6 +35,7 @@ from kitward.claims_support import claim_row as _claim_row
 from kitward.claims_support import transition as _transition
 from kitward.errors import ConflictError, ValidationError
 from kitward.ledger import insert_charge, rental_row
+from kitward.money import format_money
 from kitward.store import Store, coded_id, refuse_future_money_event, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import optional_text, require_actor, require_code
@@ -226,6 +227,47 @@ def reject_claim(store: Store, actor: str, claim_id: int, reason: str = "") -> d
     )
 
 
+def _refuse_tax_mismatch(store: Store, rental_id: int, assessed_cents: int, taxable: bool) -> None:
+    """The settlement answer must mirror the damage it offsets.
+
+    Damage nets per tax type (legacy NULL reads taxed, as everywhere):
+    one type standing, the opposite answer is refused; both standing,
+    a claim larger than its own type is refused -- one claim per type
+    is the way through. No damage standing, nothing to mirror.
+    """
+    if assessed_cents <= 0:
+        return
+    nets = {True: 0, False: 0}
+    for row in store.fetch_all(
+        "SELECT amount_cents, taxable FROM charges WHERE rental_id = ? AND kind = 'damage'",
+        (rental_id,),
+    ):
+        nets[row["taxable"] is None or int(row["taxable"]) == 1] += int(row["amount_cents"])
+    standing = [kind for kind, net in nets.items() if net > 0]
+    if not standing:
+        return
+    if len(standing) == 1:
+        if taxable is not standing[0]:
+            kind = standing[0]
+            raise ConflictError(
+                f"damage on rental {rental_id} is {'taxed' if kind else 'untaxed'} "
+                f"({format_money(nets[kind])} standing); settle with "
+                f"--taxed {'yes' if kind else 'no'}, not --taxed "
+                f"{'yes' if taxable else 'no'}",
+                code="claim_tax_mismatch",
+            )
+        return
+    if assessed_cents > nets[taxable]:
+        raise ConflictError(
+            f"damage on rental {rental_id} is mixed: {format_money(nets[True])} taxed "
+            f"and {format_money(nets[False])} untaxed; one claim of "
+            f"{format_money(assessed_cents)} settled --taxed "
+            f"{'yes' if taxable else 'no'} would credit the wrong tax base; "
+            "open one claim per type",
+            code="claim_tax_mismatch",
+        )
+
+
 def settle_claim(
     store: Store,
     actor: str,
@@ -250,7 +292,11 @@ def settle_claim(
     shrink the tax base below the rent. Anything but ``True`` or
     ``False`` (including leaving it out) is refused ``bad_taxable``
     before anything is written, zero assessment included, and the
-    answer is recorded in the audit detail.
+    answer is recorded in the audit detail. The answer is also
+    checked against the damage standing on the rental: the opposite
+    of a single-type damage, or one claim spanning mixed taxed and
+    untaxed damage, is refused ``claim_tax_mismatch`` with nothing
+    written.
     """
     actor = require_actor(actor)
     claim_id = _checked_id(claim_id, field="claim_id")
@@ -275,6 +321,7 @@ def settle_claim(
     with store.transaction():
         claim = _transition(store, claim_id, allowed=("approved",), verb="settled")
         assessed_cents = int(claim["assessed_cents"] or 0)
+        _refuse_tax_mismatch(store, int(claim["rental_id"]), assessed_cents, taxable)
         charge = None
         if assessed_cents > 0:
             charge = insert_charge(

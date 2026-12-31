@@ -112,7 +112,7 @@ def expected_balances(world: dict[str, dict[str, Any]], group: str,
         rows.append({"customer_code": e["code"], "name": e["name"],
                      "blocked": bool(e["blocked"]),
                      "balance_cents": charges - settlements, "charges_cents": charges,
-                     "payments_cents": settlements, "deposit_held_cents": held,
+                     "payments_cents": settlements, "tax_cents": 0, "deposit_held_cents": held,
                      "credit_limit_cents": e["limit"]})
     total = lambda field: sum(row[field] for row in rows)  # noqa: E731
     return {"group_code": group, "member_count": len(rows), "members": rows,
@@ -120,7 +120,7 @@ def expected_balances(world: dict[str, dict[str, Any]], group: str,
             "total_owed_cents": sum(max(r["balance_cents"], 0) for r in rows),
             "total_in_credit_cents": sum(min(r["balance_cents"], 0) for r in rows),
             "total_charges_cents": total("charges_cents"),
-            "total_payments_cents": total("payments_cents"),
+            "total_payments_cents": total("payments_cents"), "total_tax_cents": 0,
             "total_deposit_held_cents": total("deposit_held_cents"),
             "unreadable_records": unreadable}
 def expected_exposure(world: dict[str, dict[str, Any]], group: str,

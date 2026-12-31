@@ -194,25 +194,28 @@ def _refuse_backdated_payment_rewrite(
     customer_id: int,
     customer_code: str,
     rental_id: int | None,
+    kind: str,
     amount_cents: int,
     method: str,
     note: str,
     event_at: Any,
 ) -> None:
-    """Refuse rewriting a corrected payment back before its correction.
+    """Refuse rewriting a corrected payment or refund before its correction.
 
-    The payment twin of :func:`_refuse_backdated_rewrite`: a payment
-    undone by an equal ordinary refund (a payment correction) and
-    written again dated any shop day before the correction makes the
-    earlier month count both payments. The replacement belongs on
-    the correction day; a genuinely separate payment of the same
-    amount is recorded with ``separate=True`` (``--separate``). The
-    scope is the customer, and the rental when both sides name one:
-    a payment recorded without a rental and rewritten with one (or
-    the other way round) is the same money, so either side naming no
-    rental stays in scope. Deposit custody rows are not corrections
-    and never trigger this.
+    The payment twin of :func:`_refuse_backdated_rewrite`, for both
+    directions: a payment undone by an equal ordinary refund (a
+    payment correction), or a refund undone by an equal payment (a
+    refund correction), and written again dated any shop day before
+    the correction makes the earlier month count both entries. The
+    replacement belongs on the correction day; a genuinely separate
+    entry of the same amount is recorded with ``separate=True``
+    (``--separate``). The scope is the customer, and the rental when
+    both sides name one: an entry recorded without a rental and
+    rewritten with one (or the other way round) is the same money, so
+    either side naming no rental stays in scope. Deposit custody rows
+    are not corrections and never trigger this.
     """
+    correction_kind = "refund" if kind == "payment" else "payment"
     if not isinstance(event_at, datetime) or event_at.tzinfo is None:
         return
     event_text = format_instant(event_at)
@@ -228,7 +231,7 @@ def _refuse_backdated_payment_rewrite(
 
     for correction in reversed(rows):
         if (
-            correction["kind"] != "refund"
+            correction["kind"] != correction_kind
             or int(correction["amount_cents"]) != amount_cents
             or _is_deposit_refund(correction["note"])
             or _is_deposit_method(correction["method"])
@@ -242,7 +245,8 @@ def _refuse_backdated_payment_rewrite(
             row
             for row in rows
             if int(row["id"]) < int(correction["id"])
-            and row["kind"] == "payment"
+            and row["kind"] == kind
+            and not _is_deposit_refund(row["note"])
             and int(row["amount_cents"]) == amount_cents
             and in_scope(row)
         ]
@@ -250,7 +254,7 @@ def _refuse_backdated_payment_rewrite(
             continue
         replaced = any(
             int(row["id"]) > int(correction["id"])
-            and row["kind"] == "payment"
+            and row["kind"] == kind
             and int(row["amount_cents"]) == amount_cents
             and in_scope(row)
             and str(row["created_at"]) >= corrected_at
@@ -261,21 +265,21 @@ def _refuse_backdated_payment_rewrite(
         original = originals[-1]
         command = (
             f"rental pay --customer {shlex.quote(customer_code)} "
-            f"--amount {format_money(amount_cents)} --kind payment"
+            f"--amount {format_money(amount_cents)} --kind {kind}"
         )
         if rental_id is not None:
             command += f" --rental {rental_id}"
         if method:
             command += f" --method {shlex.quote(method)}"
         raise ConflictError(
-            f"a payment of {format_money(amount_cents)} dated {event_text} "
-            f"would rewrite the payment dated {original['created_at']} "
+            f"a {kind} of {format_money(amount_cents)} dated {event_text} "
+            f"would rewrite the {kind} dated {original['created_at']} "
             f"that was corrected on {corrected_at}: that month's report "
-            "would count both payments. Record the replacement on the "
+            f"would count both {kind}s. Record the replacement on the "
             "correction day instead, so the difference shows only from "
             f"then: {command} --at {corrected_at} "
             f"--note {shlex.quote(note)}; or, if this is a genuinely "
-            f"separate payment, record it as one: {command} "
+            f"separate {kind}, record it as one: {command} "
             f"--at {event_text} --note {shlex.quote(note)} --separate; "
             "nothing was recorded",
             code="backdated_rewrite",
@@ -345,9 +349,9 @@ def record_payment(
 
     Deposits are not recorded here; they are taken at checkout and handed
     back through :func:`refund_deposit`. ``separate`` records a
-    genuinely separate payment of an amount a corrected payment also
-    carried, dated before the correction; without it that rewrite is
-    refused (see :func:`_refuse_backdated_payment_rewrite`) and the
+    genuinely separate payment or refund of an amount a corrected one
+    also carried, dated before the correction; without it that rewrite
+    is refused (see :func:`_refuse_backdated_payment_rewrite`) and the
     audit names it.
     """
     actor = require_actor(actor)
@@ -363,12 +367,13 @@ def record_payment(
         customer_id = int(customer["id"])
         if rental_id is not None:
             _require_rental_customer(store, rental_id, customer_id, customer["code"])
-        if kind == "payment" and not separate:
+        if kind in ("payment", "refund") and not separate:
             _refuse_backdated_payment_rewrite(
                 store,
                 customer_id,
                 str(customer["code"]),
                 rental_id,
+                kind,
                 amount_cents,
                 method,
                 note,

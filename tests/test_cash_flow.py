@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from analytics_seeders import seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
-    insert_asset,
-    insert_category,
     insert_charge,
-    insert_customer,
-    insert_depot,
     insert_payment,
     insert_returned_rental,
     raises_code,
@@ -26,11 +23,7 @@ END = "2026-02-25T00:00:00Z"
 
 
 def _seed(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
-    cust1 = insert_customer(store, "CUST-1")
-    cust2 = insert_customer(store, "CUST-2")
+    _, _, asset, (cust1, cust2) = seed_single_registry(store, 2)
     insert_returned_rental(
         store,
         1,

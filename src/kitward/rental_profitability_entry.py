@@ -13,6 +13,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.rental_profitability_cohort import CHARGE_KINDS
 from kitward.timeparse import parse_instant
 from kitward.trend_support import percent as percent
@@ -55,7 +56,7 @@ def rental_entry(
     profit = net - direct_costs
     deposit_held = int(row["deposit_held_cents"])
     deposit_refunded = int(row["deposit_refunded_cents"])
-    outstanding = net - cash + refunds - writeoff
+    outstanding = owed_outstanding(net, owed_extra_cents(row), cash - refunds + writeoff)
     flags: list[str] = []
     if still_out:
         flags.append("provisional")
@@ -96,7 +97,7 @@ def rental_entry(
         "ordinary_refunds_cents": refunds,
         "writeoff_cents": writeoff,
         "outstanding_cents": outstanding,
-        "collection_percent": percent(cash - refunds, net),
+        "collection_percent": percent(cash - refunds, net + owed_extra_cents(row)),
         "deposit_held_cents": deposit_held,
         "deposit_refunded_cents": deposit_refunded,
         "deposit_outstanding_cents": deposit_held - deposit_refunded,

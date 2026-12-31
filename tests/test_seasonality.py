@@ -7,16 +7,19 @@ from typing import Any
 
 import pytest
 
-from analytics_seeders import seed_pair_registry, seed_reservations, seed_returned_rentals
+from analytics_seeders import (
+    seed_pair_registry,
+    seed_reservations,
+    seed_returned_rentals,
+    seed_single_registry,
+)
 from conftest import (
     UTC,
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
     insert_returned_rental,
     raises_code,
     unchanged,
@@ -219,10 +222,7 @@ def test_filters_and_charge_splitting(store: Store) -> None:
 
 
 def test_clipping_overlap_and_partial_days(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", north, power)
+    _, _, gen1, (customer,) = seed_single_registry(store, 1)
     seed_reservations(
         store,
         [

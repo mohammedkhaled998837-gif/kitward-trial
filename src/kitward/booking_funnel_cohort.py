@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from kitward.ledger_rows import owed_extra_cents, stamp_tax_by_reservation
 from kitward.store import Store
 from kitward.timeparse import format_instant, parse_instant
 from kitward.trend_support import Instant as Instant
@@ -82,6 +83,7 @@ def cohort(store: Store, start: datetime, end: datetime) -> list[dict[str, Any]]
                 str(row["detail"]),
             )
     money_by = {int(row["reservation_id"]): row for row in money}
+    stamp_tax_by_reservation(store, money_by, ids)
 
     entries: list[dict[str, Any]] = []
     for row in reservations:
@@ -161,6 +163,7 @@ def cohort(store: Store, start: datetime, end: datetime) -> list[dict[str, Any]]
             quoted_cents=int(row["quoted_cents"]),
             deposit_cents=int(row["deposit_cents"]),
             billed_cents=int(own_money["billed_cents"]) if own_money else 0,
+            tax_cents=owed_extra_cents(own_money) if own_money else 0,
             settled_cents=int(own_money["settled_cents"]) if own_money else 0,
             deposit_held_cents=int(row["deposit_held_cents"] or 0),
             deposit_refunded_cents=int(own_money["deposit_refunded_cents"]) if own_money else 0,

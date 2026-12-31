@@ -163,6 +163,33 @@ def _payment_totals(store: Store, start_text: str, end_text: str) -> dict[str, A
     }
 
 
+def _frozen_rate_note(store: Store, start_text: str, end_text: str, tax_percent: int) -> str | None:
+    """Name differing frozen rental rates in the window, if any.
+
+    The report still models tax at the one caller-supplied rate; when
+    rentals charged in the window froze different rates at checkout,
+    the note says so and lists them, so the single-rate figure is
+    never read as each rental's own tax.
+    """
+    rows = store.fetch_all(
+        """
+        SELECT DISTINCT rt.tax_percent AS rate
+        FROM charges c JOIN rental_tax rt ON rt.rental_id = c.rental_id
+        WHERE c.created_at >= ? AND c.created_at < ?
+        ORDER BY rt.tax_percent
+        """,
+        (start_text, end_text),
+    )
+    rates = [int(row["rate"]) for row in rows]
+    if len(rates) < 2:
+        return None
+    listed = ", ".join(f"{rate}%" for rate in rates)
+    return (
+        f"Rentals charged in this period froze different tax rates ({listed}); "
+        f"this report still models tax at the single {tax_percent}% rate."
+    )
+
+
 def _period_metrics(
     store: Store, start_text: str, end_text: str, tax_percent: int
 ) -> dict[str, Any]:
@@ -191,6 +218,7 @@ def _period_metrics(
         "tax_percent": tax_percent,
         "tax_cents": tax_cents,
         "total_with_tax_cents": charges_total + tax_cents,
+        "rate_note": _frozen_rate_note(store, start_text, end_text, tax_percent),
     }
     metrics.update(_payment_totals(store, start_text, end_text))
     return metrics

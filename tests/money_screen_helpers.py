@@ -117,7 +117,12 @@ def book_reservation(
 
 
 def balance_due(screen: Screen, base: str) -> str:
-    match = re.search(r"Balance due ([^<]+)", screen.get(f"{base}/invoice").text)
+    text = screen.get(f"{base}/invoice").text
+    # Money recorded after the invoice was issued does not rewrite
+    # the sent document; today's balance is the Since issue line.
+    match = re.search(r"balance due now ([^<]+?)\.</p>", text) or re.search(
+        r"Balance due ([^<]+)", text
+    )
     assert match is not None
     return match.group(1)
 

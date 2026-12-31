@@ -6,14 +6,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from analytics_seeders import seed_returned_rentals
+from analytics_seeders import seed_returned_rentals, seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
-    insert_asset,
-    insert_category,
     insert_customer,
-    insert_depot,
     insert_returned_rental,
     payment_row,
     raises_code,
@@ -35,9 +32,7 @@ _event = payment_row
 
 
 def _seed(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", north, power)
+    _, _, gen, _ = seed_single_registry(store, 0)
     payer1 = insert_customer(store, "PAYER-1")
     payer2 = insert_customer(store, "PAYER-2")
     insert_customer(store, "QUIET-1")
@@ -256,9 +251,7 @@ def test_totals_methods_weekdays_months_exact(store: Store) -> None:
 
 
 def test_sporadic_band_and_slow_deposit_refund(store: Store) -> None:
-    north = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", north, power)
+    _, _, gen, _ = seed_single_registry(store, 0)
     slow = insert_customer(store, "SLOW-1")
     insert_returned_rental(
         store,

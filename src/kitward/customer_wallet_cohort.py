@@ -13,8 +13,9 @@ from datetime import datetime
 from typing import Any
 
 from kitward.ledger_rows import DEPOSIT_REFUND_MARKER as DEPOSIT_REFUND_MARKER
+from kitward.ledger_rows import owed_extra_by_customer, owed_outstanding
 from kitward.store import Store
-from kitward.timeparse import parse_instant
+from kitward.timeparse import format_instant, parse_instant
 
 
 def _is_deposit_refund(kind: str, note: str) -> bool:
@@ -26,6 +27,7 @@ class Wallet:
 
     def __init__(self) -> None:
         self.charges = 0
+        self.owed_extra = 0
         self.payments = 0
         self.refunds = 0
         self.writeoffs = 0
@@ -47,7 +49,9 @@ class Wallet:
 
     @property
     def balance(self) -> int:
-        return self.charges - self.payments - self.writeoffs + self.refunds
+        return owed_outstanding(
+            self.charges, self.owed_extra, self.payments + self.writeoffs - self.refunds
+        )
 
     @property
     def deposits_taken(self) -> int:
@@ -145,4 +149,8 @@ def load(
             wallet.writeoffs += amount
             if in_window:
                 wallet.window["writeoffs_cents"] += amount
+    moment_text = format_instant(moment)
+    for cid, extra in owed_extra_by_customer(store, moment_text).items():
+        if cid in by_id:
+            by_id[cid].owed_extra = extra
     return customers, wallets, excluded

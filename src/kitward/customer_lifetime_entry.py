@@ -6,6 +6,7 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.timeparse import parse_instant
 from kitward.trend_support import percent as percent
 from kitward.trend_support import rounded_cents as rounded_cents
@@ -114,7 +115,7 @@ def build_customer(row: dict[str, Any], as_of: datetime, total_net: int) -> dict
         "cash_collected_cents": cash_collected,
         "writeoff_cents": writeoffs,
         "settlement_cents": settlement,
-        "balance_cents": net - settlement,
+        "balance_cents": owed_outstanding(net, owed_extra_cents(row), settlement),
         "collection_percent": percent(cash_collected, net),
         "settlement_percent": percent(settlement, net),
         "deposit_held_cents": int(row["deposit_held_cents"]),

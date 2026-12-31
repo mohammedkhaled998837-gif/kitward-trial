@@ -1,6 +1,6 @@
 """Final batch, group A: the two return paths behave the same.
 
-Numbers are run by hand on 341bf4f: A and B out together,
+Hand numbers, run on 341bf4f: A and B out together,
 A back alone; waiver cap 100.00 with damage 150.00 then 80.00 totalling
 340.00 instead of 210.00; a rental closed by partial return leaving
 turnaround_queue empty.

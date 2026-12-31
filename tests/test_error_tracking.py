@@ -228,17 +228,8 @@ def test_init_error_tracking_refuses_missing_or_directory_secret_file(
     assert "init" not in calls
 
 
-@pytest.mark.skipif(
-    not hasattr(os, "geteuid"),
-    reason="Windows Python has no os.geteuid, so a secret file's owner "
-    "cannot be checked there and is left to the directory's access "
-    "controls; the simulated-Windows test below pins that behaviour",
-)
-def test_init_error_tracking_refuses_secret_file_owned_by_someone_else(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    calls = _fake_sentry(monkeypatch)
-    path = _secret_file(tmp_path, "https://otherkey@example.invalid/5\n")
+def _foreign_stat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every stat report a different owner than the reader."""
     real_stat = os.stat
 
     class ForeignStat:
@@ -252,6 +243,20 @@ def test_init_error_tracking_refuses_secret_file_owned_by_someone_else(
         return ForeignStat(real_stat(target, *args, **kwargs))  # type: ignore[arg-type]
 
     monkeypatch.setattr("kitward.secrets._stat", foreign_stat)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid"),
+    reason="Windows Python has no os.geteuid, so a secret file's owner "
+    "cannot be checked there and is left to the directory's access "
+    "controls; the simulated-Windows test below pins that behaviour",
+)
+def test_init_error_tracking_refuses_secret_file_owned_by_someone_else(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _fake_sentry(monkeypatch)
+    path = _secret_file(tmp_path, "https://otherkey@example.invalid/5\n")
+    _foreign_stat(monkeypatch)
     monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
     monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))
     with pytest.raises(ValidationError) as caught:
@@ -269,19 +274,7 @@ def test_secret_file_owner_not_checked_without_geteuid(
     # refuses on POSIX is read here, plainly by design.
     calls = _fake_sentry(monkeypatch)
     path = _secret_file(tmp_path, "https://otherkey@example.invalid/5\n")
-    real_stat = os.stat
-
-    class ForeignStat:
-        def __init__(self, info: os.stat_result) -> None:
-            self._info = info
-            self.st_mode = info.st_mode
-            self.st_uid = info.st_uid + 1
-            self.st_size = info.st_size
-
-    def foreign_stat(target: object, *args: object, **kwargs: object) -> ForeignStat:
-        return ForeignStat(real_stat(target, *args, **kwargs))  # type: ignore[arg-type]
-
-    monkeypatch.setattr("kitward.secrets._stat", foreign_stat)
+    _foreign_stat(monkeypatch)
     monkeypatch.delattr(os, "geteuid", raising=False)
     monkeypatch.delenv("KITWARD_SENTRY_DSN", raising=False)
     monkeypatch.setenv("KITWARD_SENTRY_DSN_FILE", str(path))

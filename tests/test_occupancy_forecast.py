@@ -22,14 +22,12 @@ from datetime import datetime
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     UTC,
     audit_count,
     insert_asset,
-    insert_category,
     insert_customer,
-    insert_depot,
     raises_code,
     unchanged,
 )
@@ -295,10 +293,7 @@ def test_rollups_reconcile_with_cells(store: Store) -> None:
 
 
 def test_tight_week_and_horizon_clipping(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    customer = insert_customer(store, "CUST-1")
-    gen1 = insert_asset(store, "GEN-1", depot, power)
+    depot, power, gen1, (customer,) = seed_single_registry(store, 1)
     gen2 = insert_asset(store, "GEN-2", depot, power)
     with store.transaction():
         # Six of seven days on one of two assets: 6/14 = 42.86% occupied

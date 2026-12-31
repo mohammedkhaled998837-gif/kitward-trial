@@ -88,9 +88,10 @@ def test_old_shop_upgrade(k):
     assert result["balance_cents"] == 11000
 
 
-def test_payment_retyped_with_the_hire(k):
+@pytest.mark.parametrize("rental_first", [True, False])
+def test_payment_retyped(k, rental_first):
     hire(k)
-    pay(k, "--at", "2026-11-12T10:00:00Z")
+    pay(k, "--at", "2026-11-12T10:00:00Z", rental=rental_first)
     pay(
         k,
         "--kind",
@@ -99,27 +100,14 @@ def test_payment_retyped_with_the_hire(k):
         "2026-12-10T10:00:00Z",
         "--note",
         "payment correction",
+        rental=rental_first,
     )
-    code, _ = pay(k, "--at", "2026-11-12T10:00:00Z", method="card", rental=True, raw=True)
-    assert code != 0
-
-
-def test_payment_retyped_without_the_hire(k):
-    hire(k)
-    pay(k, "--at", "2026-11-12T10:00:00Z", rental=True)
-    pay(
-        k,
-        "--kind",
-        "refund",
-        "--at",
-        "2026-12-10T10:00:00Z",
-        "--note",
-        "payment correction",
-        rental=True,
+    code, _ = pay(
+        k, "--at", "2026-11-12T10:00:00Z", method="card", rental=not rental_first, raw=True
     )
-    code, _ = pay(k, "--at", "2026-11-12T10:00:00Z", method="card", raw=True)
     assert code != 0
-    pay(k, "--at", "2026-11-12T10:00:00Z", "--separate", method="card")
+    if rental_first:
+        pay(k, "--at", "2026-11-12T10:00:00Z", "--separate", method="card")
 
 
 def test_export_to_a_missing_folder(k):

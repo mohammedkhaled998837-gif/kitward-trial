@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from kitward.ledger_rows import CHARGE_KINDS as CHARGE_KINDS
+from kitward.ledger_rows import stamp_tax_by_rental
 from kitward.store import Store
 from kitward.trend_support import grouped_rows
 
@@ -29,7 +30,7 @@ def cohort_rows(
         f"SUM(CASE WHEN kind = '{kind}' THEN amount_cents ELSE 0 END) AS {kind}_cents"
         for kind in CHARGE_KINDS
     )
-    return store.fetch_all(
+    rows = store.fetch_all(
         f"""
         SELECT rt.id AS rental_id, rt.reservation_id, rt.checked_out_at,
                rt.due_at, rt.returned_at, rt.status, rt.deposit_held_cents,
@@ -75,6 +76,8 @@ def cohort_rows(
         """,  # noqa: S608 - kind names are fixed literals above
         (start_text, end_text, rental_id),
     )
+
+    return stamp_tax_by_rental(store, rows)
 
 
 def line_rows(

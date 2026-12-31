@@ -14,6 +14,7 @@ from fractions import Fraction
 from typing import Any
 
 from kitward.asset_report_support import DAY_SECONDS as DAY_SECONDS
+from kitward.ledger_rows import owed_extra_by_customer
 from kitward.procurement_queries import COMMITTED as COMMITTED
 from kitward.scoped_trend_support import UTC as UTC
 from kitward.store import Store
@@ -107,6 +108,14 @@ def customer_figures(store: Store, start: datetime, end: datetime) -> dict[int, 
         else:
             item["collected_cents"] += amount
         item["closing_balance_cents"] += effect
+    # Owed balances carry frozen-rate tax and account sales; billed
+    # gross/credits stay before tax.
+    for bound_text, key in (
+        (start_text, "opening_balance_cents"),
+        (end_text, "closing_balance_cents"),
+    ):
+        for cid, extra in owed_extra_by_customer(store, bound_text, before=True).items():
+            entry(cid)[key] += extra
     return figures
 
 

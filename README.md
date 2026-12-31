@@ -599,8 +599,7 @@ while you work; stop it with Ctrl-C when the day is done.
    issues it: reopening it later shows the figures it was sent
    with, and money recorded since is named separately with
    today's balance due.
-6. **Take the payment and refund the deposit.** Pay 50.00 and refund
-5. **Take the payment and refund the deposit.** The balances section
+6. **Take the payment and refund the deposit.** The balances section
    also lists each customer with a form to edit their name, contact
    and credit limit (the code itself never changes) and a button to
    block or unblock them; blocking stops new bookings and checkouts

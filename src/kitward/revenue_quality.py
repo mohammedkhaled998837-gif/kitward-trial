@@ -55,6 +55,7 @@ from typing import Any
 from kitward import markers
 from kitward.errors import ValidationError
 from kitward.ledger_rows import CHARGE_KINDS as _KINDS
+from kitward.ledger_rows import owed_extra_cents, owed_outstanding
 from kitward.reports_support import checked_window_pair
 from kitward.revenue_quality_cohort import load_cohort
 from kitward.revenue_quality_support import Instant
@@ -135,6 +136,7 @@ def revenue_quality_report(
     core_total = sum(e["core_net_cents"] for e in customers.values())
     friction_total = sum(e["friction_net_cents"] for e in customers.values())
     cash_total = sum(e["cash_collected_cents"] for e in customers.values())
+    tax_total = sum(owed_extra_cents(e) for e in customers.values())
     writeoff_total = sum(e["writeoff_cents"] for e in customers.values())
     repeat_net = sum(e["net_cents"] for e in customers.values() if e["repeat_customer"])
     new_net = net_total - repeat_net
@@ -142,10 +144,14 @@ def revenue_quality_report(
     ranked = sorted(customers.values(), key=lambda e: (-e["net_cents"], e["customer_code"]))
     for position, entry in enumerate(ranked, start=1):
         entry["rank"] = position
-        entry["outstanding_cents"] = (
-            entry["net_cents"] - entry["cash_collected_cents"] - entry["writeoff_cents"]
+        entry["outstanding_cents"] = owed_outstanding(
+            entry["net_cents"],
+            owed_extra_cents(entry),
+            entry["cash_collected_cents"] + entry["writeoff_cents"],
         )
-        entry["collection_percent"] = _percent(entry["cash_collected_cents"], entry["net_cents"])
+        entry["collection_percent"] = _percent(
+            entry["cash_collected_cents"], entry["net_cents"] + owed_extra_cents(entry)
+        )
         entry["net_share_percent"] = _percent(entry["net_cents"], net_total)
         entry["credit_rate_percent"] = _percent(entry["credits_cents"], entry["gross_cents"])
 
@@ -160,7 +166,7 @@ def revenue_quality_report(
         leakage = 20 * max(Fraction(0), 1 - Fraction(credits_total + writeoff_total, gross_total))
         components["leakage_points"] = _rounded(leakage)
         if net_total > 0:
-            collection = 40 * _clamped_share(cash_total, net_total)
+            collection = 40 * _clamped_share(cash_total, net_total + tax_total)
             core = 20 * _clamped_share(core_total, net_total)
             repeat = 20 * _clamped_share(repeat_net, net_total)
             components["collection_points"] = _rounded(collection)
@@ -177,9 +183,9 @@ def revenue_quality_report(
         flags.append("high_credits")
     if writeoff_total > 0:
         flags.append("writeoffs_present")
-    if net_total > 0 and Fraction(cash_total, net_total) < Fraction(4, 5):
+    if net_total > 0 and Fraction(cash_total, net_total + tax_total) < Fraction(4, 5):
         flags.append("low_collection")
-    if net_total > 0 and cash_total > net_total:
+    if net_total > 0 and cash_total > net_total + tax_total:
         flags.append("over_collected")
     if net_total > 0 and Fraction(friction_total, net_total) > Fraction(3, 20):
         flags.append("friction_heavy")
@@ -215,7 +221,9 @@ def revenue_quality_report(
             "other_net_cents": net_total - core_total - friction_total,
             "cash_collected_cents": cash_total,
             "writeoff_cents": writeoff_total,
-            "outstanding_cents": net_total - cash_total - writeoff_total,
+            "outstanding_cents": owed_outstanding(
+                net_total, tax_total, cash_total + writeoff_total
+            ),
             "deposit_memo_cents": deposit_memo_cents,
             "repeat_net_cents": repeat_net,
             "new_net_cents": new_net,
@@ -229,7 +237,7 @@ def revenue_quality_report(
             "score": None if score is None else _rounded(score),
             "band": _band(score, gross_total, net_total),
             **components,
-            "collection_percent": _percent(cash_total, net_total),
+            "collection_percent": _percent(cash_total, net_total + tax_total),
             "core_share_percent": _percent(core_total, net_total),
             "friction_share_percent": _percent(friction_total, net_total),
             "credit_rate_percent": _percent(credits_total, gross_total),

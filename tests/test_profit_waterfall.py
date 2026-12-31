@@ -7,15 +7,13 @@ from typing import Any
 
 import pytest
 
-from analytics_seeders import seed_pair_registry
+from analytics_seeders import seed_pair_registry, seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
     insert_maintenance_order,
     insert_payment,
     insert_vendor,
@@ -302,9 +300,7 @@ def test_depot_waterfall_single_and_unknown(world: Store) -> None:
 
 
 def test_loss_break_even_and_credit_only(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _depot, _category, asset, _ = seed_single_registry(store, 0)
     alpha = insert_customer(store, "ALPHA")
     _rental(store, 1, alpha, [asset])
     insert_charge(store, 1, "rental", 10000, "2026-02-05T09:00:00Z")
@@ -331,9 +327,7 @@ def test_loss_break_even_and_credit_only(store: Store) -> None:
 
 
 def test_credit_only_window_margins_none(store: Store) -> None:
-    depot = insert_depot(store, "NORTH")
-    category = insert_category(store, "POWER")
-    asset = insert_asset(store, "GEN-1", depot, category)
+    _, _, asset, _ = seed_single_registry(store, 0)
     alpha = insert_customer(store, "ALPHA")
     _rental(store, 1, alpha, [asset])
     insert_charge(store, 1, "damage", -5000, "2026-02-06T09:00:00Z")

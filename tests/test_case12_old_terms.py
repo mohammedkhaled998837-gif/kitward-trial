@@ -120,7 +120,7 @@ def test_case12a_tax_change_and_word_correction_keep_invoice(tmp_path: Path) -> 
     assert "Tax 10%: 100.00 EGP" in after
     assert re.search(r"Balance due 1,?100\.00 EGP", after)
     assert_ok(screen.post(f"{base}/pay", {"amount": "1100.00", "method": "cash"}))
-    assert "Balance due 0.00 EGP" in _invoice(screen, base)
+    assert "balance due now 0.00 EGP" in _invoice(screen, base)
     assert_ok(screen.post(f"{base}/refund-deposit", {"amount": "200.00", "method": "cash"}))
 
 
@@ -177,7 +177,7 @@ def test_case12c_extension_and_late_fee_keep_booked_rate(tmp_path: Path) -> None
         "SELECT kind, amount_cents FROM charges ORDER BY id",
     )
     assert charges == [("rental", 20000), ("rental", 10000), ("late", 10000)]
-    assert "Balance due 400.00 EGP" in _invoice(screen, base)
+    assert "balance due now 400.00 EGP" in _invoice(screen, base)
 
 
 def test_case12c_discount_and_waiver_survive_the_move(tmp_path: Path) -> None:

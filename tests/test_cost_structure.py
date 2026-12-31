@@ -6,15 +6,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from analytics_seeders import seed_pair_registry, seed_returned_rentals
+from analytics_seeders import seed_pair_registry, seed_returned_rentals, seed_single_registry
 from conftest import (
     assert_validation_refusals,
     audit_count,
     insert_asset,
-    insert_category,
     insert_charge,
     insert_customer,
-    insert_depot,
     insert_payment,
     insert_returned_rental,
     insert_vendor,
@@ -235,9 +233,7 @@ def test_validation(store: Store) -> None:
     [(10000, "lean"), (30000, "moderate"), (60000, "heavy"), (90000, "critical")],
 )
 def test_bands(store: Store, maintenance: int, expected: str) -> None:
-    depot = insert_depot(store, "NORTH")
-    power = insert_category(store, "POWER")
-    gen = insert_asset(store, "GEN-1", depot, power)
+    _, _, gen, _ = seed_single_registry(store, 0)
     acme = insert_customer(store, "ACME")
     insert_returned_rental(
         store,
