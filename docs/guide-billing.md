@@ -425,7 +425,7 @@ kitward --db kitward.db --actor sam claim open --rental 7 \
     --policy-ref HM-2026-114
 kitward --db kitward.db --actor sam claim assess 1 --assessed 200.00
 kitward --db kitward.db --actor sam claim approve 1
-kitward --db kitward.db --actor sam claim settle 1
+kitward --db kitward.db --actor sam claim settle 1 --taxed yes
 kitward --db kitward.db claim summary
 ```
 
@@ -436,7 +436,10 @@ duplicate, not a second recovery. Nothing touches money until settlement,
 which posts the assessed amount back to the rental as a negative
 `damage` adjustment charge, exactly once: the insurer, not the customer,
 covers that part, and the statement shows both the original damage charge
-and the settlement credit. If the customer already paid the damage in
+and the settlement credit. Settling asks whether the credit carries tax
+(`--taxed yes|no`, required): answer as the damage charge itself was
+taxed, so untaxed damage compensation settled `--taxed no` leaves the
+tax on the rent untouched. If the customer already paid the damage in
 full, the settlement leaves them in credit, to refund or carry forward
 like any other negative balance.
 

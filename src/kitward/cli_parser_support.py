@@ -56,8 +56,15 @@ def add_options(
     store-true form; and ``(name, "choices", choices)`` or with a
     fourth item its default, a choice option (required when no
     default item is given).
+
+    Any name may carry ``>dest`` (``"action>action_filter"``) to
+    store the value under another attribute. A dest of ``action``
+    or ``command`` is refused: those attributes carry the chosen
+    subcommand, and an option writing over them (the report
+    ``--action`` filter did) loses the command being run.
     """
     for option in options:
+        _guard_dest(option)
         if not isinstance(option, str):
             _add_tuple_option(parser, option, money)
         elif option == "window":
@@ -78,9 +85,11 @@ def add_options(
         elif isinstance(option, str) and option.startswith("@"):
             _add_positional(parser, option[1:])
         elif isinstance(option, str) and option.startswith("flag:"):
-            parser.add_argument(f"--{option[5:]}", action="store_true")
+            name, _, dest = option[5:].partition(">")
+            parser.add_argument(f"--{name}", action="store_true", dest=dest or None)
         elif isinstance(option, str) and option.endswith("+!"):
-            parser.add_argument(f"--{option[:-2]}", nargs="+", required=True)
+            name, _, dest = option[:-2].partition(">")
+            parser.add_argument(f"--{name}", nargs="+", required=True, dest=dest or None)
         elif isinstance(option, str) and "[]!:" in option:
             name, dest = option.split("[]!:", 1)
             parser.add_argument(f"--{name}", action="append", required=True, dest=dest)
@@ -91,11 +100,14 @@ def add_options(
             name, dest = option.split("[]:", 1)
             parser.add_argument(f"--{name}", action="append", default=[], dest=dest)
         elif isinstance(option, str) and option.endswith("!"):
-            parser.add_argument(f"--{option[:-1]}", required=True)
+            name, _, dest = option[:-1].partition(">")
+            parser.add_argument(f"--{name}", required=True, dest=dest or None)
         elif isinstance(option, str) and option.endswith("="):
-            parser.add_argument(f"--{option[:-1]}", default="")
+            name, _, dest = option[:-1].partition(">")
+            parser.add_argument(f"--{name}", default="", dest=dest or None)
         else:
-            parser.add_argument(f"--{option}")
+            name, _, dest = option.partition(">")
+            parser.add_argument(f"--{name}", dest=dest or None)
 
 
 def _add_positional(parser: argparse.ArgumentParser, spec: str) -> None:
@@ -113,33 +125,77 @@ def _add_tuple_option(
     parser: argparse.ArgumentParser, option: tuple[Any, ...], money: Callable[[str], int] | None
 ) -> None:
     name, shape = option[0], option[1]
+    name, _, dest = name.partition(">")
+    where: dict[str, Any] = {"dest": dest} if dest else {}
     if shape == "required":
-        parser.add_argument(f"--{name}", required=True)
+        parser.add_argument(f"--{name}", required=True, **where)
     elif shape == "required-int":
-        parser.add_argument(f"--{name}", required=True, type=int)
+        parser.add_argument(f"--{name}", required=True, type=int, **where)
     elif shape == "required-money":
         assert money is not None  # money specs are only passed with a parser
-        parser.add_argument(f"--{name}", required=True, type=money)
+        parser.add_argument(f"--{name}", required=True, type=money, **where)
     elif shape == "money":
         assert money is not None  # money specs are only passed with a parser
-        parser.add_argument(f"--{name}", type=money, default=option[2])
+        parser.add_argument(f"--{name}", type=money, default=option[2], **where)
     elif shape == "help":
-        parser.add_argument(f"--{name}", default=None, help=option[2])
+        parser.add_argument(f"--{name}", default=None, help=option[2], **where)
     elif shape == "required-help":
-        parser.add_argument(f"--{name}", required=True, help=option[2])
+        parser.add_argument(f"--{name}", required=True, help=option[2], **where)
     elif shape == "flag-help":
-        parser.add_argument(f"--{name}", action="store_true", help=option[2])
+        parser.add_argument(f"--{name}", action="store_true", help=option[2], **where)
     elif shape == "choices":
         if name.startswith("@"):
-            parser.add_argument(name[1:], choices=option[2])
+            parser.add_argument(dest or name[1:], choices=option[2])
         elif len(option) == 4:
-            parser.add_argument(f"--{name}", choices=option[2], default=option[3])
+            parser.add_argument(f"--{name}", choices=option[2], default=option[3], **where)
         else:
-            parser.add_argument(f"--{name}", required=True, choices=option[2])
+            parser.add_argument(f"--{name}", required=True, choices=option[2], **where)
     elif len(option) == 3:
-        parser.add_argument(f"--{name}", type=int, default=option[1], help=option[2])
+        parser.add_argument(f"--{name}", type=int, default=option[1], help=option[2], **where)
     else:
-        parser.add_argument(f"--{name}", type=int, default=option[1])
+        parser.add_argument(f"--{name}", type=int, default=option[1], **where)
+
+
+# Attributes carrying the chosen subcommand; no option may write
+# over them.
+_RESERVED_DESTS = frozenset({"action", "command"})
+
+
+def _option_dest(option: Option) -> str | None:
+    """The attribute an option spec stores into, when it names one."""
+    if not isinstance(option, str):
+        name = str(option[0]).lstrip("@")
+        base, _, dest = name.partition(">")
+        return dest or base.replace("-", "_")
+    if option in {"window", "window?", "at", "as-of", "limit"}:
+        return None
+    if option.startswith(("instant!:", "instant:")):
+        name, _, dest = option.split(":", 1)[1].partition(">")
+        return dest or name.replace("-", "_")
+    if option.startswith("@"):
+        spec = option[1:]
+        for suffix in (":int+", ":int", "+", "*", "?"):
+            if spec.endswith(suffix):
+                spec = spec[: -len(suffix)]
+                break
+        return spec
+    if option.startswith("flag:"):
+        name, _, dest = option[5:].partition(">")
+        return dest or name.replace("-", "_")
+    for marker in ("[]!:", "[]?:", "[]:"):
+        if marker in option:
+            return option.split(marker, 1)[1]
+    base = option[:-2] if option.endswith("+!") else option.rstrip("!=")
+    name, _, dest = base.partition(">")
+    return dest or name.replace("-", "_")
+
+
+def _guard_dest(option: Option) -> None:
+    dest = _option_dest(option)
+    if dest in _RESERVED_DESTS:
+        raise ValueError(
+            f"option {option!r} would overwrite the {dest} dest; store it elsewhere with name>dest"
+        )
 
 
 def add_group(sub: SubParsers, name: str, help_text: str) -> SubParsers:

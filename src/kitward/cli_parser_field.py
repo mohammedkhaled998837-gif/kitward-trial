@@ -31,7 +31,7 @@ def register_field(
     add(claim, "assess", "@id:int", ("assessed", "required-money"))
     add(claim, "approve", "@id:int")
     add(claim, "reject", "@id:int", "reason=")
-    add(claim, "settle", "@id:int", "at")
+    add(claim, "settle", "@id:int", ("taxed", "choices", ["yes", "no"]), "at")
     add(claim, "show", "@id:int")
     add(claim, "list", ("rental", None), "status")
     claim.add_parser("summary")

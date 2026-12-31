@@ -401,4 +401,38 @@ LATER_MIGRATIONS: tuple[tuple[int, str], ...] = (
             CHECK (taxable IN (0, 1));
         """,
     ),
+    (
+        24,
+        """
+        CREATE TABLE IF NOT EXISTS rental_terms (
+            rental_id INTEGER PRIMARY KEY REFERENCES rentals(id),
+            terms_days INTEGER NOT NULL CHECK (terms_days BETWEEN 0 AND 365),
+            frozen_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS rental_identity (
+            rental_id INTEGER PRIMARY KEY REFERENCES rentals(id),
+            shop_name TEXT NOT NULL, timezone TEXT NOT NULL,
+            frozen_at TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at)
+            SELECT r.id, s.tax_percent, s.updated_at
+            FROM rentals r CROSS JOIN shop_settings s;
+        INSERT OR IGNORE INTO rental_terms(rental_id, terms_days, frozen_at)
+            SELECT r.id, s.terms_days, s.updated_at
+            FROM rentals r CROSS JOIN shop_settings s;
+        INSERT OR IGNORE INTO rental_identity(
+            rental_id, shop_name, timezone, frozen_at)
+            SELECT r.id, s.name, s.timezone, s.updated_at
+            FROM rentals r CROSS JOIN shop_settings s;
+        """,
+    ),
+    (
+        25,
+        """
+        CREATE TABLE IF NOT EXISTS rental_invoice_issued (
+            rental_id INTEGER PRIMARY KEY REFERENCES rentals(id),
+            issued_at TEXT NOT NULL
+        );
+        """,
+    ),
 )

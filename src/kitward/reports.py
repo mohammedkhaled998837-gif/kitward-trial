@@ -18,6 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from kitward.deposit_balance import customer_deposit_held
+from kitward.ledger_rows import customer_balance_detail
 from kitward.reports_money import depot_profit, revenue
 from kitward.reports_support import Instant
 from kitward.reports_support import instant_text as _instant_text
@@ -93,103 +94,34 @@ def utilization(store: Store, starts_at: Instant, ends_at: Instant) -> list[dict
 def customer_balances(store: Store, only_outstanding: bool = False) -> list[dict[str, Any]]:
     """What each customer has been charged, has settled and still owes.
 
-    ``payments_cents`` counts settlements against charges only: payments and
-    write-offs add, ordinary refunds subtract. Deposit money is not
-    settlement, so ``deposit`` payments and deposit refunds (refunds whose
-    note begins ``deposit refund``) are both excluded there; handing a
-    deposit back never changes what the customer owes. Deposits are
-    reported separately as ``deposit_held_cents``: the deposits recorded
-    as held on the customer's rentals, less those deposit refunds and
-    less any deposit kept against the balance (a correction that
-    released applied deposit counts as held again).
-    ``balance_cents`` is charges minus settlements; a negative balance is
-    credit in the customer's favour. With ``only_outstanding`` only
-    customers who owe money (positive balance) are returned.
+    Every figure is the one balance detail the customer command,
+    credit control, reminders, groups and the doctor read:
+    ``balance_cents`` is charges plus the tax each rental carries
+    at its stored rate (``tax_cents``, named ``incl. tax`` or
+    ``before tax`` by ``tax_status``), less settlements. Payments
+    and write-offs settle, ordinary refunds reopen; deposit money
+    is custody, reported separately as ``deposit_held_cents`` from
+    the one deposit balance, and never changes what is owed. A
+    negative balance is credit in the customer's favour. With
+    ``only_outstanding`` only customers who owe money (positive
+    balance) are returned.
     """
-    rows = store.fetch_all(
-        """
-        WITH charges_by_customer AS (
-            SELECT customer_id, SUM(total) AS total FROM (
-                SELECT r.customer_id AS customer_id, c.amount_cents AS total
-                FROM charges c
-                JOIN rentals rt ON rt.id = c.rental_id
-                JOIN reservations r ON r.id = rt.reservation_id
-                UNION ALL
-                -- Account counter sales with no rental; rental sales
-                -- already sit in the charge total above.
-                SELECT customer_id, total_cents
-                FROM consumable_sales
-                WHERE settlement = 'account' AND charge_id IS NULL
-                  AND customer_id IS NOT NULL
-            )
-            GROUP BY customer_id
-        ),
-        classified_payments AS (
-            SELECT customer_id,
-                   kind,
-                   amount_cents,
-                   kind = 'refund'
-                       AND lower(note) LIKE 'deposit refund%'
-                       AS is_deposit_refund
-            FROM payments
-        ),
-        settlements AS (
-            SELECT customer_id,
-                   SUM(CASE
-                           WHEN is_deposit_refund THEN 0
-                           WHEN kind IN ('payment', 'writeoff')
-                               THEN amount_cents
-                           WHEN kind = 'refund' THEN -amount_cents
-                           ELSE 0 END) AS total
-            FROM classified_payments
-            GROUP BY customer_id
-        ),
-        deposits_held AS (
-            SELECT r.customer_id AS customer_id,
-                   SUM(rt.deposit_held_cents) AS total
-            FROM rentals rt
-            JOIN reservations r ON r.id = rt.reservation_id
-            GROUP BY r.customer_id
-        ),
-        deposit_refunds AS (
-            SELECT customer_id, SUM(amount_cents) AS total
-            FROM classified_payments
-            WHERE is_deposit_refund
-            GROUP BY customer_id
+    rows = store.fetch_all("SELECT id, code, name FROM customers ORDER BY code")
+    balances = []
+    for row in rows:
+        detail = customer_balance_detail(store, int(row["id"]))
+        balances.append(
+            {
+                "customer_code": row["code"],
+                "name": row["name"],
+                "charges_cents": detail["charges_cents"],
+                "tax_cents": detail["tax_cents"],
+                "tax_status": detail["tax_status"],
+                "payments_cents": detail["payments_cents"],
+                "balance_cents": detail["balance_cents"],
+                "deposit_held_cents": customer_deposit_held(store, int(row["id"])),
+            }
         )
-        SELECT cu.id AS customer_id,
-               cu.code AS customer_code,
-               cu.name AS name,
-               COALESCE(ch.total, 0) AS charges_cents,
-               COALESCE(st.total, 0) AS payments_cents,
-               COALESCE(ch.total, 0) - COALESCE(st.total, 0) AS balance_cents,
-               COALESCE(dh.total, 0) - COALESCE(dr.total, 0) AS deposit_held_cents
-        FROM customers cu
-        LEFT JOIN charges_by_customer ch ON ch.customer_id = cu.id
-        LEFT JOIN settlements st ON st.customer_id = cu.id
-        LEFT JOIN deposits_held dh ON dh.customer_id = cu.id
-        LEFT JOIN deposit_refunds dr ON dr.customer_id = cu.id
-        ORDER BY cu.code
-        """
-    )
-    # Held deposit per customer comes from the one deposit balance,
-    # including deposit refunds recorded with no rental linked, so
-    # this report can never disagree with the statement or refund cap.
-    held_by_customer = {
-        int(row["customer_id"]): customer_deposit_held(store, int(row["customer_id"]))
-        for row in rows
-    }
-    balances = [
-        {
-            "customer_code": row["customer_code"],
-            "name": row["name"],
-            "charges_cents": int(row["charges_cents"]),
-            "payments_cents": int(row["payments_cents"]),
-            "balance_cents": int(row["balance_cents"]),
-            "deposit_held_cents": held_by_customer.get(int(row["customer_id"]), 0),
-        }
-        for row in rows
-    ]
     if only_outstanding:
         balances = [row for row in balances if row["balance_cents"] > 0]
     return balances

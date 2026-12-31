@@ -67,7 +67,15 @@ def test_case4_odd_cent_tax_settles_in_parts_and_refunds_the_rest(
     home = screen.get()
     assert "balance due including tax 36.99 EGP" in home.text
     pay(screen, base, "36.99", "deposit")
-    assert_invoice(screen, base, "Paid 56.99 EGP", "Balance due 0.00 EGP")
+    # The sent invoice keeps its issued figures (paid 0.00, due
+    # 56.99); payments since issue are named separately.
+    assert_invoice(
+        screen,
+        base,
+        "Paid 0.00 EGP",
+        "Balance due 56.99 EGP",
+        "paid 56.99 EGP in all, balance due now 0.00 EGP",
+    )
     home = screen.get()
     assert "applied to balance 36.99 EGP, remaining 63.01 EGP" in home.text
 
@@ -114,7 +122,9 @@ def test_case6_case_variant_codes_record_nothing_spaces_attach_to_stored(
     assert "CUST-2" not in invoice
     assert "Delta Fitout" not in invoice
     assert "Total 50.00 EGP" in invoice
-    assert "Balance due 0.00 EGP" in invoice
+    # Sent invoice due 50.00; paid since issue, balance now 0.00.
+    assert "Balance due 50.00 EGP" in invoice
+    assert "balance due now 0.00 EGP" in invoice
 
 
 def test_case5_shortened_booking_quotes_once_cancelled_stays_dead(
@@ -149,7 +159,15 @@ def test_case5_shortened_booking_quotes_once_cancelled_stays_dead(
     hire_and_return(screen, base, "2026-12-20T09:00", "2026-12-21T09:00", "0.00")
     assert_charges(screen, ("rental", 2500))
     pay_and_refund(screen, base, pay_amount="25.00", due=None)
-    assert_invoice(screen, base, "Total 25.00 EGP", "Paid 25.00 EGP", "Balance due 0.00 EGP")
+    # Sent invoice paid 0.00/due 25.00; since issue paid in full.
+    assert_invoice(
+        screen,
+        base,
+        "Total 25.00 EGP",
+        "Paid 0.00 EGP",
+        "Balance due 25.00 EGP",
+        "paid 25.00 EGP in all, balance due now 0.00 EGP",
+    )
     assert_payments(
         screen, ("deposit", "", 10000), ("payment", "cash", 2500), ("refund", "cash", 10000)
     )

@@ -201,6 +201,57 @@ def create_cross_hire(
         return _present(store, _row(store, int(cursor.lastrowid or 0)))
 
 
+def transfer_cross_hires(
+    store: Store,
+    reservation_id: int,
+    new_reservation_id: int,
+    starts_at: datetime,
+    ends_at: datetime,
+) -> None:
+    """Move a booking's live cross-hires to its replacement booking.
+
+    Moving a booking cancels the old reservation and confirms a new
+    one; a planned or on-hire supplier asset covers the customer
+    booking, not the cancelled row, so it moves with the booking
+    instead of stranding the supplier cost there. The supplier
+    window is the agreed one and does not move: a replacement window
+    it no longer overlaps refuses by name, so the clerk renegotiates
+    with the supplier instead of the screen silently promising an
+    asset that will not be there. Returned and cancelled cross-hires
+    are history and stay on the old booking. Runs inside the move's
+    transaction, so a refusal rolls the whole move back.
+    """
+    reservation_id = _checked_id(reservation_id, field="reservation_id")
+    new_reservation_id = _checked_id(new_reservation_id, field="new_reservation_id")
+    start = aware_instant(starts_at, field="starts_at", fractional="refuse")
+    end = aware_instant(ends_at, field="ends_at", fractional="refuse")
+    rows = _fetch_all(
+        store,
+        "SELECT id, starts_at, supplier_return_due_at FROM cross_hires "
+        "WHERE reservation_id = ? AND status IN ('planned', 'on_hire') ORDER BY id",
+        (reservation_id,),
+    )
+    for row in rows:
+        try:
+            hired_from = parse_instant(str(row["starts_at"]), field="cross-hire starts_at")
+            due = parse_instant(str(row["supplier_return_due_at"]), field="supplier_return_due_at")
+        except ValidationError as exc:
+            raise _read_failed(exc) from exc
+        if not (hired_from < end and start < due):
+            raise ConflictError(
+                f"cross-hire {row['id']} covers {row['starts_at']} to "
+                f"{row['supplier_return_due_at']} and does not cover the moved "
+                "booking window; nothing was moved — renegotiate the supplier "
+                "window or cancel the cross-hire first",
+                code="cross_hire_window",
+            )
+    store.connection.execute(
+        "UPDATE cross_hires SET reservation_id = ? "
+        "WHERE reservation_id = ? AND status IN ('planned', 'on_hire')",
+        (new_reservation_id, reservation_id),
+    )
+
+
 def get_cross_hire(
     store: Store, cross_hire_id: int, as_of: datetime | None = None
 ) -> dict[str, Any]:
@@ -326,4 +377,5 @@ __all__ = [
     "list_cross_hires",
     "receive_cross_hire",
     "return_cross_hire",
+    "transfer_cross_hires",
 ]

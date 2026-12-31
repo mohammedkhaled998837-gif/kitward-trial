@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from kitward import damage_waiver, pricing, selection
+from kitward import cross_hire, damage_waiver, pricing, selection
 from kitward.booking_checks import MAX_SELECTION as _MAX_SELECTION
 from kitward.booking_checks import MAX_STORED_INT as _MAX_STORED_INT
 from kitward.booking_checks import RESERVATION_STATUSES as RESERVATION_STATUSES
@@ -303,7 +303,8 @@ def move_reservation(
     keeps its percent. Shortening a 10-day booking at 100.00 a day
     to 9 days after the catalogue rate became 130.00 therefore
     quotes 900.00, not 1,170.00. A deposit instalment plan and the
-    money paid on it follow the booking. The old booking is cancelled and
+    money paid on it follow the booking, and so does a live supplier
+    cross-hire covering it. The old booking is cancelled and
     the replacement confirmed in one transaction, so a clash on the
     new days rolls the whole move back and the customer keeps the
     booking they already had.
@@ -406,6 +407,10 @@ def move_reservation(
             "UPDATE deposit_instalment_plans SET reservation_id = ? WHERE reservation_id = ?",
             (new_id, checked_id),
         )
+        # A live supplier cross-hire covers this booking too: it
+        # moves to the replacement, or the move refuses by name
+        # when the supplier window no longer covers it.
+        cross_hire.transfer_cross_hires(store, checked_id, new_id, starts_at, ends_at)
         store.audit(
             checked_actor,
             "reservation.moved",

@@ -26,8 +26,8 @@ from kitward.ledger import (
     rental_row,
     reservation_lines,
 )
-from kitward.ledger_rows import is_deposit_method
-from kitward.money import format_money
+from kitward.ledger_rows import freeze_rental_tax, is_deposit_method, shop_tax_percent
+from kitward.money import format_money, percent_of
 from kitward.rentals_availability import require_assets_available as _require_assets_available
 from kitward.rentals_availability import (
     require_early_checkout_clear as _require_early_checkout_clear,
@@ -154,11 +154,21 @@ def checkout(
                     code="deposit_exceeds_agreed",
                 )
         held_total = instalments_paid + deposit_held_cents
+        # Checkout from any door freezes the shop rate in force now
+        # into the rental; the balance then carries that tax, so the
+        # credit projection includes it on the quoted rent.
+        tax_percent = shop_tax_percent(store)
+        quoted_tax = (
+            percent_of(int(reservation["quoted_cents"]), tax_percent)
+            if tax_percent is not None and int(reservation["quoted_cents"]) > 0
+            else 0
+        )
         credit_limit = int(reservation["credit_limit_cents"])
         if credit_limit > 0:
             projected = (
                 balance_for_customer_id(store, int(reservation["customer_id"]))
                 + int(reservation["quoted_cents"])
+                + quoted_tax
                 + waiver["fee_cents"]
                 - held_total
             )
@@ -181,6 +191,8 @@ def checkout(
             ),
         )
         rental_id = int(cursor.lastrowid or 0)
+        if tax_percent is not None:
+            freeze_rental_tax(store, rental_id, tax_percent)
         insert_charge(
             store,
             rental_id,

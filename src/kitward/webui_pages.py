@@ -29,9 +29,11 @@ from kitward.deposit_balance import checkout_deposit_position, deposit_balance
 from kitward.errors import EnvironmentError_, KitwardError
 from kitward.invoices import build_invoice
 from kitward.ledger import deposit_applied_positions
-from kitward.money import format_money, percent_of
+from kitward.ledger_rows import rental_tax as _rental_tax
+from kitward.money import format_money
 from kitward.store import Store
 from kitward.timeparse import parse_instant
+from kitward.turnaround import list_turnaround
 
 __all__ = ["read_or_refuse", "render_day", "shop_time_text"]
 
@@ -779,6 +781,7 @@ def _ledger_maps(store: Store) -> dict[str, dict[int, int]]:
         for name in (
             "charges_rental",
             "charges_customer",
+            "taxable_rental",
             "paid_rental",
             "paid_customer",
             "refunded_rental",
@@ -787,16 +790,39 @@ def _ledger_maps(store: Store) -> dict[str, dict[int, int]]:
             "applied_rental",
             "deposit_adjustment_rental",
             "deposit_adjustment_customer",
+            "tax_rental",
+            "tax_customer",
         )
     }
-    for row in store.fetch_all(
+    charge_rows = store.fetch_all(
         "SELECT r.customer_id AS customer_id, ch.rental_id AS rental_id, "
-        "ch.amount_cents AS amount_cents FROM charges ch "
+        "ch.amount_cents AS amount_cents, ch.taxable AS taxable FROM charges ch "
         "JOIN rentals rt ON rt.id = ch.rental_id "
         "JOIN reservations r ON r.id = rt.reservation_id"
-    ):
+    )
+    for row in charge_rows:
         _add_pair(
             maps, "charges", int(row["customer_id"]), row["rental_id"], int(row["amount_cents"])
+        )
+        # Taxable-only per rental, as build_invoice sums it: a charge
+        # recorded untaxed carries no tax, a legacy row with no flag
+        # is taxable; tax itself comes from the one balance rule below.
+        if row["taxable"] is None or int(row["taxable"]) == 1:
+            _add(maps["taxable_rental"], int(row["rental_id"]), int(row["amount_cents"]))
+    # Tax from the one balance rule: each rental at its stored
+    # rate, on its taxable lines only, never today's shop rate.
+    by_rental: dict[int, list[dict[str, Any]]] = {}
+    customer_of: dict[int, int] = {}
+    for row in charge_rows:
+        by_rental.setdefault(int(row["rental_id"]), []).append(row)
+        customer_of[int(row["rental_id"])] = int(row["customer_id"])
+    for rental_id, rows in by_rental.items():
+        _add_pair(
+            maps,
+            "tax",
+            customer_of[rental_id],
+            rental_id,
+            int(_rental_tax(store, rental_id, rows)["tax_cents"]),
         )
     # Account counter sales with no rental are owed like charges, as
     # customer_balances counts them; rental sales sit in charges above.
@@ -842,13 +868,6 @@ def _ledger_maps(store: Store) -> dict[str, dict[int, int]]:
     return maps
 
 
-def _tax_cents(charges_cents: int, tax_percent: int | None) -> int:
-    """Tax on one rental's charges, as its invoice computes it."""
-    if tax_percent is None or charges_cents <= 0:
-        return 0
-    return percent_of(charges_cents, tax_percent)
-
-
 def _frozen_tax(store: Store) -> dict[int, int]:
     """Tax rate each rental's invoice was issued at, by rental id.
 
@@ -860,6 +879,12 @@ def _frozen_tax(store: Store) -> dict[int, int]:
     # as a read error, not as "nothing pinned" taxed at today's rate.
     rows = store.fetch_all("SELECT rental_id, tax_percent FROM rental_tax")
     return {int(row["rental_id"]): int(row["tax_percent"]) for row in rows}
+
+
+def _frozen_terms(store: Store) -> dict[int, int]:
+    """Payment terms each rental's invoice was issued under, by rental id."""
+    rows = store.fetch_all("SELECT rental_id, terms_days FROM rental_terms")
+    return {int(row["rental_id"]): int(row["terms_days"]) for row in rows}
 
 
 def _return_day(ends_at: object, tz_name: str = "") -> str:
@@ -911,6 +936,7 @@ def _reservation_actions(
     row: dict[str, Any],
     *,
     tax_percent: int | None,
+    terms_days: int | None,
     balance_cents: int,
     paid_cents: int,
     deposit_remaining: int,
@@ -992,13 +1018,13 @@ def _reservation_actions(
         )
     due_cents = balance_cents
     if rental_id is not None:
-        if tax_percent is not None and day.terms_days is not None:
+        if tax_percent is not None and terms_days is not None:
             try:
                 invoice = build_invoice(
                     day.store,
                     int(rental_id),
                     tax_percent=tax_percent,
-                    payment_terms_days=day.terms_days,
+                    payment_terms_days=terms_days,
                 )
             except (KitwardError, ValueError, OverflowError) as error:
                 # An unreadable invoice is shown as an error, never
@@ -1029,7 +1055,7 @@ def _reservation_actions(
                     f"{day.money(int(invoice['payments_applied_cents']))}, "
                     "balance due including tax "
                     f"{day.money(int(invoice['balance_due_cents']))}. "
-                    f"Payment terms: {_esc(day.terms_days)} days "
+                    f"Payment terms: {_esc(terms_days)} days "
                     f"(due {_esc(day.shop_time(invoice['due_date']))}).</p>"
                 )
             parts.append(invoice_chunk)
@@ -1105,6 +1131,7 @@ def _reservations_section(day: _Day) -> str:
             f"{line['code']} ({line['name']})"
         )
     frozen = _frozen_tax(day.store)
+    frozen_terms = _frozen_terms(day.store)
     parts: list[str] = []
     if not rows:
         parts.append(
@@ -1127,15 +1154,18 @@ def _reservations_section(day: _Day) -> str:
         if row["note"]:
             head += f"<p>Note: {_esc(row['note'])}</p>"
         balance_cents = paid_cents = deposit_remaining = 0
-        # This rental's invoice keeps the rate it was issued at; only
-        # a rental never pinned follows the shop's current rate.
-        rental_tax = day.tax_percent
+        # The balance carries tax at the rental's stored rate
+        # only; an unpinned rental is before tax, never taxed at
+        # today's shop rate by fallback. Terms are the rental's
+        # frozen terms, else the shop's current terms.
+        rental_tax = frozen.get(int(rental_id)) if rental_id is not None else None
+        rental_terms = day.terms_days
         if rental_id is not None:
-            rental_tax = frozen.get(int(rental_id), rental_tax)
+            rental_terms = frozen_terms.get(int(rental_id), rental_terms)
             charges = day.maps["charges_rental"].get(int(rental_id), 0)
             paid = paid_cents = day.maps["paid_rental"].get(int(rental_id), 0)
-            balance_cents = charges - paid
-            due_cents = balance_cents + _tax_cents(charges, rental_tax)
+            balance_cents = charges + day.maps["tax_rental"].get(int(rental_id), 0) - paid
+            due_cents = balance_cents
             held = int(row["deposit_held_cents"] or 0)
             balance = deposit_balance(day.store, int(rental_id))
             cash_refunded = int(balance["cash_refunded_cents"])
@@ -1192,6 +1222,7 @@ def _reservations_section(day: _Day) -> str:
             day,
             row,
             tax_percent=rental_tax,
+            terms_days=rental_terms,
             balance_cents=balance_cents,
             paid_cents=paid_cents,
             deposit_remaining=deposit_remaining,
@@ -1248,6 +1279,46 @@ def _customer_article(day: _Day, customer: dict[str, Any], typed: Mapping[str, s
     )
 
 
+def _turnaround_section(day: _Day) -> str:
+    """Returned assets awaiting cleaning/inspection, with the ready form.
+
+    A return queues the asset and booking/checkout refuse it until a
+    named operator marks it ready; without this form a screen-only
+    shop could never rent a returned asset again. An unreadable
+    queue is a read error on the page, never an empty section.
+    """
+    try:
+        queue = list_turnaround(day.store, timezone_name=day.tz_name or "UTC")
+    except KitwardError as error:
+        return (
+            "<section><h2>Turnaround: returned assets not ready yet</h2>"
+            f'<p class="error" role="alert">{_esc(error.message)}</p></section>'
+        )
+    if not queue:
+        return ""
+    parts = [
+        "<section><h2>Turnaround: returned assets not ready yet</h2>"
+        "<p>These assets came back and are awaiting cleaning/inspection; "
+        "booking and checkout refuse them until they are marked ready.</p>"
+    ]
+    for row in queue:
+        code = str(row["asset_code"])
+        parts.append(
+            f"<article><h3>{_esc(code)} ({_esc(row['asset_name'])})</h3>"
+            f"<p>In turnaround since {_esc(row['queued_at_local'])} "
+            f"at {_esc(row['depot_code'])}.</p>"
+            + _form(f"/assets/{code}/ready", day.token)
+            + _input(
+                "at",
+                f"Ready at ({_shop_time_label(day.tz_name)})",
+                kind="datetime-local",
+            )
+            + '<button type="submit">Mark ready for rent</button></form></article>'
+        )
+    parts.append("</section>")
+    return "".join(parts)
+
+
 def _balances_section(
     day: _Day,
     customer_values: Mapping[str, str] | None = None,
@@ -1266,26 +1337,9 @@ def _balances_section(
         "customer_read_failed",
         failures=(sqlite3.Error, TypeError, ValueError),
     )
-    # Tax is charged per rental invoice, so sum it rental by rental;
-    # the balance owed is what the customer still has to hand over,
-    # tax included, matching each invoice's balance due.
-    tax_customer: dict[int, int] = {}
-    if day.tax_percent is not None:
-        frozen = _frozen_tax(day.store)
-        for row in day.store.fetch_all(
-            "SELECT r.customer_id AS customer_id, rt.id AS rental_id "
-            "FROM rentals rt JOIN reservations r ON r.id = rt.reservation_id"
-        ):
-            # Each rental at the rate its invoice was issued at, so a
-            # shop rate change cannot move a settled balance.
-            _add(
-                tax_customer,
-                int(row["customer_id"]),
-                _tax_cents(
-                    day.maps["charges_rental"].get(int(row["rental_id"]), 0),
-                    frozen.get(int(row["rental_id"]), day.tax_percent),
-                ),
-            )
+    # Tax is the one balance rule's tax part, per stored rental
+    # rate on taxable lines; the balance owed includes it once.
+    tax_customer = day.maps["tax_customer"]
     if customers:
         rows = ""
         for customer in customers:
@@ -1406,6 +1460,7 @@ def render_day(
             ),
             _booking_section(day, booking_values),
             _reservations_section(day),
+            _turnaround_section(day),
             _balances_section(day, customer_values),
             "</body></html>",
         ]

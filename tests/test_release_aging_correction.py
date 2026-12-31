@@ -1,6 +1,6 @@
 """Case 9: correcting an old debt must not make it younger.
 
-Hand numbers (Shaaban's review of bundle 883c5ea5): a 300.00 debt due
+Hand numbers (review of bundle 883c5ea5): a 300.00 debt due
 2025-12-01, corrected on 2026-03-10 to 290.00 (-300.00 then +290.00 on
 the same rental), read on 2026-03-15. Before the correction the aging
 report shows 300.00 over 90 days; after it, the 290.00 stays over 90

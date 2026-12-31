@@ -125,7 +125,8 @@ def test_deposit_refund_method_spellings_and_correction(tmp_path: Path, capsys: 
 
     refund(screen, base, "25.00")
     pay(screen, base, "65.00", "cash")
-    assert_invoice(screen, base, "Balance due 0.00 EGP")
+    # Sent invoice due 90.00; since issue paid in full.
+    assert_invoice(screen, base, "Balance due 90.00 EGP", "balance due now 0.00 EGP")
     assert rows(
         screen.db_path,
         "SELECT method, amount_cents FROM payments "

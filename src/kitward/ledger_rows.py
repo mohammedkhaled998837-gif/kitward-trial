@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from kitward.errors import ConflictError, NotFoundError, ValidationError
-from kitward.money import format_money, require_cents
+from kitward.money import format_money, percent_of, require_cents
 from kitward.store import Store, coded_row, refuse_future_money_event, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import MAX_ID as MAX_ID
@@ -351,55 +351,130 @@ def insert_payment_row(
     )
 
 
-def _sum_cents(store: Store, query: str, customer_id: int, column: str) -> int:
-    """One customer's rows summed in Python, never SQL SUM.
+def taxable_cents(charges: list[dict[str, Any]]) -> int:
+    """Taxable part of charge rows: taxed lines and legacy NULL rows."""
+    return sum(
+        int(charge["amount_cents"])
+        for charge in charges
+        if charge.get("taxable") is None or int(charge["taxable"]) == 1
+    )
 
-    Each amount is within the storable bound, but a long ledger's
-    total can pass SQLite's signed 64-bit sum and raise a raw
-    integer-overflow error instead of answering.
+
+def shop_tax_percent(store: Store) -> int | None:
+    """The shop tax rate in force now, or None before setup."""
+    row = store.fetch_one("SELECT tax_percent FROM shop_settings WHERE id = 1")
+    return int(row["tax_percent"]) if row is not None else None
+
+
+def freeze_rental_tax(store: Store, rental_id: int, tax_percent: int) -> None:
+    """Pin a rental to a tax rate; the first pin wins."""
+    store.connection.execute(
+        "INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at) VALUES (?, ?, ?)",
+        (rental_id, tax_percent, format_instant(utc_now())),
+    )
+
+
+def rental_tax(
+    store: Store,
+    rental_id: int,
+    charges: list[dict[str, Any]] | None = None,
+    *,
+    as_of: str | None = None,
+) -> dict[str, Any]:
+    """Tax one rental carries at its stored rate, and that rate.
+
+    The rate frozen in ``rental_tax`` at checkout is the only rate a
+    balance ever reads: today's shop rate never rewrites a rental
+    already out, and a rental with no stored rate is before tax
+    (``tax_cents`` zero, named so) rather than taxed by guess. Tax
+    falls on the taxable lines only, floored at zero when credits
+    outweigh them, exactly as the invoice computes it.
     """
-    rows = store.fetch_all(query, (customer_id,))
-    return sum(int(row[column]) for row in rows)
+    rental_id = checked_id(rental_id, field="rental_id")
+    row = store.fetch_one("SELECT tax_percent FROM rental_tax WHERE rental_id = ?", (rental_id,))
+    if row is None:
+        return {"tax_percent": None, "tax_cents": 0, "tax_status": "before tax"}
+    percent = int(row["tax_percent"])
+    if charges is None:
+        charges = store.fetch_all(
+            "SELECT amount_cents, taxable FROM charges WHERE rental_id = ? "
+            "AND (? IS NULL OR created_at <= ?)",
+            (rental_id, as_of, as_of),
+        )
+    taxable = taxable_cents(charges)
+    return {
+        "tax_percent": percent,
+        "tax_cents": percent_of(taxable, percent) if taxable > 0 else 0,
+        "tax_status": "incl. tax",
+    }
 
 
-def balance_for_customer_id(store: Store, customer_id: int) -> int:
-    """Charges minus payments and writeoffs, plus ordinary refunds.
+def customer_balance_detail(store: Store, customer_id: int) -> dict[str, Any]:
+    """The one customer balance every surface reads, tax included.
 
-    Deposits held and deposit refunds are both excluded: custody money
-    neither settles charges when taken nor un-settles them when handed
-    back, so refunding a deposit never changes what the customer owes.
+    ``balance_cents`` is charges plus the tax each rental carries at
+    its stored rate, less payments and writeoffs, plus ordinary
+    refunds. ``tax_cents`` is that tax part and ``tax_status`` says
+    whether the balance is ``incl. tax`` or still ``before tax``
+    (a rental with no stored rate, or an account sale with no
+    rental, carries no tax figure yet). Deposits held and deposit
+    refunds are excluded: custody money neither settles charges
+    when taken nor un-settles them when handed back.
     """
     customer_id = checked_id(customer_id, field="customer_id")
     # An unknown customer must not read as a customer who owes nothing.
     if store.fetch_one("SELECT id FROM customers WHERE id = ?", (customer_id,)) is None:
         raise NotFoundError(f"customer {customer_id} does not exist", code="not_found")
-    total = _sum_cents(
-        store,
-        "SELECT ch.amount_cents AS amount_cents FROM charges ch "
+    # Python sums, never SQL SUM: a long ledger's total can pass
+    # SQLite's signed 64-bit sum and raise a raw overflow instead.
+    charge_rows = store.fetch_all(
+        "SELECT ch.rental_id AS rental_id, ch.amount_cents AS amount_cents, "
+        "ch.taxable AS taxable FROM charges ch "
         "JOIN rentals rt ON rt.id = ch.rental_id "
         "JOIN reservations r ON r.id = rt.reservation_id WHERE r.customer_id = ?",
-        customer_id,
-        "amount_cents",
+        (customer_id,),
     )
-    # Counter sales on account with no rental are receivables of their
-    # own; ones tied to a rental already sit in the charge total.
-    total += _sum_cents(
-        store,
+    charges_cents = sum(int(row["amount_cents"]) for row in charge_rows)
+    by_rental: dict[int, list[dict[str, Any]]] = {}
+    for row in charge_rows:
+        by_rental.setdefault(int(row["rental_id"]), []).append(row)
+    tax_cents = 0
+    before_tax = not by_rental
+    for rental_id, rows in by_rental.items():
+        tax = rental_tax(store, rental_id, rows)
+        tax_cents += int(tax["tax_cents"])
+        before_tax = before_tax or tax["tax_status"] != "incl. tax"
+    # Counter sales on account with no rental are receivables of
+    # their own, before tax; ones tied to a rental already sit in
+    # the charge total above.
+    account_rows = store.fetch_all(
         "SELECT total_cents FROM consumable_sales "
         "WHERE customer_id = ? AND settlement = 'account' AND charge_id IS NULL",
-        customer_id,
-        "total_cents",
+        (customer_id,),
     )
+    charges_cents += sum(int(row["total_cents"]) for row in account_rows)
+    before_tax = before_tax or bool(account_rows)
     payments = store.fetch_all(
         "SELECT kind, note, amount_cents FROM payments "
         "WHERE customer_id = ? AND kind IN ('payment', 'writeoff', 'refund')",
         (customer_id,),
     )
-    total += sum(
+    payments_cents = -sum(
         payment_balance_effect(payment["kind"], payment["note"], int(payment["amount_cents"]))
         for payment in payments
     )
-    return total
+    return {
+        "charges_cents": charges_cents,
+        "tax_cents": tax_cents,
+        "tax_status": "before tax" if before_tax else "incl. tax",
+        "payments_cents": payments_cents,
+        "balance_cents": charges_cents + tax_cents - payments_cents,
+    }
+
+
+def balance_for_customer_id(store: Store, customer_id: int) -> int:
+    """What the customer owes, tax included: see the detail above."""
+    return int(customer_balance_detail(store, customer_id)["balance_cents"])
 
 
 def deposit_refunded_cents(store: Store, rental_id: int, as_of: str | None = None) -> int:

@@ -23,6 +23,15 @@ refused. Times are ISO-8601 with an explicit offset
 ## Setup, health and registry
 
 - `init` — create or migrate the database.
+- `shop set --name NAME --timezone ZONE --currency CODE --tax-percent N
+  --terms-days N` — save the shop setup, the same writer and rules as
+  the counter screen. Every value is required and none is defaulted:
+  the tax rate and payment terms are the shop's own. Changing the rate
+  or terms pins the old ones onto rentals already out, so an issued
+  invoice never moves; timezone and currency lock once recorded money
+  exists under them.
+- `shop show` — the saved shop setup; refuses `shop_not_setup` until
+  `shop set` has run.
 - `health` — integrity, foreign-key and schema checks with entity counts
   and operational warnings; exits 1 when the status is not `ok`.
 - `metrics` — asset, reservation and rental counts by status, plus charge,
@@ -200,16 +209,22 @@ Rental days bill in whole days with a two-hour grace on the last day.
   broken asset goes into maintenance on a breakdown order.
 - `rental list [--status out|returned] [--overdue-as-of TIME]`
 - `rental charge ID --kind rental|late|damage|cleaning|delivery|other
-  --amount 10.00 --taxed yes|no [--at TIME] [--note ...]` — negative
+  --amount 10.00 --taxed yes|no [--at TIME] [--note ...] [--separate]` — negative
   amounts are explicit adjustments; `--taxed` is asked every time and
   recorded with the charge, so an addition carries its tax (or a late
   fee stays untaxed) the same way on the invoice and in the tax report,
   dated the day it happened; `--at` dates the charge when it happened
   (a correction recorded in April belongs to April, not to the
-  recording day).
+  recording day). A charge equal to one cancelled on a later day,
+  dated before that cancellation, is refused with both commands that
+  fix it — the replacement on the cancellation day, or the same
+  charge with `--separate` when it is a genuinely separate purchase.
 - `rental pay --customer CODE --amount 50.00
   [--kind payment|refund|writeoff] [--rental ID] [--method ...] [--at TIME]
-  [--note ...]` — `--at` dates the movement when it happened.
+  [--note ...] [--separate]` — `--at` dates the movement when it happened.
+  A payment equal to one corrected by an equal refund on a later day,
+  dated before that correction, is refused the same way, with
+  `--separate` for a genuinely separate payment.
 - `rental refund-deposit ID --amount 100.00 [--method ...]` — after return,
   never more than the deposit held.
 - `invoice show RENTAL_ID [--tax-percent N] [--at TIME] [--terms-days N]` —
@@ -256,14 +271,15 @@ A claim follows damage to one asset on one rental from `open` through
 `assessed`. Only one claim per rental and asset may be open or assessed at
 a time. Settling posts the assessed amount back to the rental as a
 negative `damage` adjustment — the insurer covers that part — exactly
-once.
+once. Settling states whether the credit carries tax (`--taxed yes|no`,
+required, never assumed), mirroring the damage charge it offsets.
 
 - `claim open --rental ID --asset CODE --claimed 250.00
   [--insurer ...] [--policy-ref ...] [--note ...]`
 - `claim assess ID --assessed 200.00`
 - `claim approve ID`
 - `claim reject ID [--reason ...]`
-- `claim settle ID [--at TIME]`
+- `claim settle ID --taxed yes|no [--at TIME]`
 - `claim show ID`
 - `claim list [--rental ID] [--status STATUS]`
 - `claim summary` — counts and claimed/assessed/settled totals by status.
@@ -910,10 +926,12 @@ cancelled only before any goods arrive. Receiving creates real assets,
 
 ## Data movement
 
-- `export TABLE [--format csv|json] [--out FILE]` — tables: depots,
-  customers, categories, assets, kits, reservations, rentals, charges,
-  payments, maintenance_orders, inspections, transfers, audit_log,
-  waitlist_entries, notifications.
+- `export TABLE [--format csv|json] [--out FILE] [--overwrite]` — tables:
+  depots, customers, categories, assets, kits, reservations, rentals,
+  charges, payments, maintenance_orders, inspections, transfers,
+  audit_log, waitlist_entries, notifications. An existing `--out` file
+  is refused unless `--overwrite` replaces it deliberately, and the
+  live database file is refused either way.
 - `import TABLE FILE [--format csv|json] [--dry-run]` — depots, customers,
   categories and assets only. Good rows commit; bad rows are reported by
   spreadsheet row number (the header is row 1) with an error code and

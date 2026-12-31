@@ -115,12 +115,12 @@ def test_settlement_tomorrow_refuses_and_today_credits(store: Store, actor: str)
         unchanged(store, all_tables_snapshot),
         raises_code(ValidationError, "future_money_event") as caught,
     ):
-        claims.settle_claim(store, actor, claim["id"], settled_at=TOMORROW)
+        claims.settle_claim(store, actor, claim["id"], settled_at=TOMORROW, taxable=True)
     assert "2026-02-03" in str(caught.value)
     assert "2026-02-02" in str(caught.value)
     assert ledger.customer_balance_cents(store, "CUST-1") == 20_000
 
-    settled = claims.settle_claim(store, actor, claim["id"], settled_at=START)
+    settled = claims.settle_claim(store, actor, claim["id"], settled_at=START, taxable=True)
     assert settled["settlement_charge"]["amount_cents"] == -3_000
     assert ledger.customer_balance_cents(store, "CUST-1") == 17_000
 

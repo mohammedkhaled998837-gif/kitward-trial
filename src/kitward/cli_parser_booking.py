@@ -157,6 +157,7 @@ def register_booking(
         ("taxed", "choices", ["yes", "no"]),
         "instant:at",
         "note=",
+        "flag:separate",
     )
     add(
         rental,
@@ -168,6 +169,7 @@ def register_booking(
         "method=",
         "instant:at",
         "note=",
+        "flag:separate",
     )
     add(rental, "refund-deposit", "@id:int", ("amount", "required-money"), "method=")
     handover = add(rental, "handover", "@id:int")

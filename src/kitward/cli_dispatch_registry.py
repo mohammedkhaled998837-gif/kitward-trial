@@ -143,11 +143,8 @@ _CUSTOMERS: dict[str, Command] = {
         "!authorized",
     ),
     "balance": (
-        ledger.customer_balance_cents,
-        lambda store, args: {
-            "customer_code": args.code,
-            "balance_cents": ledger.customer_balance_cents(store, args.code),
-        },
+        ledger.customer_balance_detail_by_code,
+        lambda store, args: ledger.customer_balance_detail_by_code(store, args.code),
     ),
     "trade-apply": (
         trade_accounts.apply_trade_account,

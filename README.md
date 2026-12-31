@@ -145,7 +145,9 @@ the counter (kind, amount, method label, note) and keeps the ledger straight.
   paid instalments convert into deposit held.
 - **Damage claims** — damage followed from open through assessment and
   approval to an insurer settlement posted back to the rental as a
-  negative damage adjustment, exactly once.
+  negative damage adjustment, exactly once; settling states whether
+  the credit carries tax (`claim settle ID --taxed yes|no`), mirroring
+  the damage charge it offsets.
 - **Damage waiver (LDW)** — opt in per reservation with
   `reservation create --damage-waiver-percent 10`: the fee is that whole
   percent of the quoted rental (rounded half away from zero to the
@@ -324,6 +326,8 @@ time.
 
 ```sh
 kitward --db kitward.db init
+kitward --db kitward.db shop set --name "Harbor Hire" --timezone Africa/Cairo \
+    --currency EGP --tax-percent 10 --terms-days 14
 kitward --db kitward.db depot add --code MAIN --name "Main depot"
 kitward --db kitward.db category add --code TOOLS --name "Power tools"
 kitward --db kitward.db asset add --code DRILL-1 --name "Rotary drill" \
@@ -339,12 +343,19 @@ kitward --db kitward.db rental return 1 --at 2026-01-07T09:00:00Z
 kitward --db kitward.db report balances
 ```
 
-That books the drill for two days at 25.00 a day, so the reservation quotes
-50.00 plus a 100.00 deposit. Checkout charges the 50.00 and records the
-100.00 deposit as held; the on-time return adds no charges. The balances
-report therefore shows 50.00 owed and 100.00 of deposit still held — the
+The shop setup comes first and every value is your own: name, timezone,
+currency, tax percent and payment terms are all required, none is
+defaulted, and `shop show` reads the saved setup back. That books the
+drill for two days at 25.00 a day, so the reservation quotes 50.00 plus
+a 100.00 deposit. Checkout charges the 50.00 and records the 100.00
+deposit as held; the on-time return adds no charges. The balances
+report therefore shows 55.00 owed — the 50.00 rent plus 5.00 tax at
+the 10% frozen at checkout — and 100.00 of deposit still held — the
 deposit is the customer's money in your custody, not a payment, so it never
-reduces the balance until you refund it or record it as a payment.
+reduces the balance until you refund it or record it as a payment. A
+balance includes the tax each rental carries at the rate frozen at
+checkout, on its taxable lines only; a shop that never set its tax up
+reads before tax, named so in the report.
 
 Add `--json` before the command for machine-readable output, and
 `--actor NAME` to attribute mutations in the audit trail:
@@ -584,7 +595,10 @@ while you work; stop it with Ctrl-C when the day is done.
    not the UTC evening before it.
    Returned on the morning of the 29th, the
    hire is on time and the invoice on the page totals **50.00**
-   (2 days × 25.00, tax 0%).
+   (2 days × 25.00, tax 0%). Opening the invoice after the return
+   issues it: reopening it later shows the figures it was sent
+   with, and money recorded since is named separately with
+   today's balance due.
 6. **Take the payment and refund the deposit.** Pay 50.00 and refund
 5. **Take the payment and refund the deposit.** The balances section
    also lists each customer with a form to edit their name, contact

@@ -9,7 +9,9 @@ entry point, shared helpers, and infrastructure commands.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -197,6 +199,57 @@ def _pricing_rule(args: argparse.Namespace) -> pricing.PricingRule | None:
     )
 
 
+def _write_export(store: Store, destination: str, text: str, *, overwrite: bool) -> int:
+    """Write an export file without destroying what it names.
+
+    The destination is a path the clerk typed, so it can name the
+    live database itself: writing the CSV there replaced the whole
+    shop with the export and still exited 0. The live database and
+    its sidecars are refused outright, as with backup; any other
+    existing file is refused unless --overwrite makes replacing it
+    deliberate, as with backup and restore beside it. The write
+    lands through a temporary file in the same directory, so a
+    failure mid-write never leaves a truncated file where the old
+    export (or anything else) stood.
+    """
+    target = Path(destination)
+    live = store.path.resolve()
+    sidecars = {Path(f"{live}{suffix}") for suffix in ("-wal", "-shm", "-journal")}
+    if target.resolve() in {live, *sidecars}:
+        raise ValidationError(
+            f"export destination {destination} is the live database file or "
+            "one of its sidecars; choose a different file — nothing was written",
+            code="bad_destination",
+        )
+    if target.is_dir():
+        raise ValidationError(
+            f"export destination {destination} is a directory; choose a file "
+            "inside it — nothing was written",
+            code="bad_destination",
+        )
+    if os.path.lexists(target) and not overwrite:
+        raise ValidationError(
+            f"export destination {destination} already exists; choose a new "
+            "file, or pass --overwrite to replace it deliberately — "
+            "nothing was written",
+            code="destination_exists",
+        )
+    data = text.encode()
+    temporary: str | None = None
+    try:
+        handle, temporary = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        os.replace(temporary, target)
+    except OSError as exc:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
+        raise ValidationError(f"cannot write {destination}: {exc}", code="bad_destination") from exc
+    return len(data)
+
+
 def _dispatch(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     """Run one command; returns (result, exit_status)."""
     actor: str = args.actor
@@ -302,6 +355,36 @@ def _dispatch(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
         return dispatch_payment_reminder(store, actor, args)
     if command == "contract-rate":
         return dispatch_contract_rate(store, actor, args)
+    if command == "shop":
+        # The screen's own writer, not a second copy: same required
+        # values, same locked-setting refusals, same pinning of the
+        # old rate and terms onto rentals already out.
+        from kitward import webui
+        from kitward.errors import StateError
+
+        if args.action == "show":
+            settings = webui.shop_settings(store)
+            if settings is None:
+                raise StateError(
+                    "set up the shop first: name, timezone, currency, "
+                    "tax percent and payment terms are all needed before trading",
+                    code="shop_not_setup",
+                )
+            return settings, 0
+        return (
+            webui.save_shop_settings(
+                store,
+                actor,
+                {
+                    "name": args.name,
+                    "timezone": args.timezone,
+                    "currency": args.currency,
+                    "tax_percent": args.tax_percent,
+                    "terms_days": args.terms_days,
+                },
+            ),
+            0,
+        )
     if command == "doctor":
         result = doctor.doctor(store, now=args.at)
         return result, 0 if result["status"] == "ok" else 1
@@ -312,13 +395,8 @@ def _dispatch(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
             else transfer_io.export_json(store, args.table)
         )
         if args.out:
-            try:
-                Path(args.out).write_text(text, encoding="utf-8")
-            except OSError as exc:
-                raise ValidationError(
-                    f"cannot write {args.out}: {exc}", code="bad_destination"
-                ) from exc
-            return {"table": args.table, "written": args.out, "bytes": len(text.encode())}, 0
+            written = _write_export(store, args.out, text, overwrite=args.overwrite)
+            return {"table": args.table, "written": args.out, "bytes": written}, 0
         return text, 0
     if command == "import":
         source = Path(args.file)

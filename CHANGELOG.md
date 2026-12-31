@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.32.1
+
+- One balance meaning everywhere: what a customer owes includes
+  the tax each rental carries at the rate frozen at checkout, on
+  its taxable lines only. Checkout from any door freezes the shop
+  rate; a rental with no stored rate reads before tax, named so,
+  and no surface adds tax a second time. The counter screen reads
+  the same balance, so its tax is never added twice.
+- A shop upgrading from the previous version keeps its tax: the
+  upgrade freezes the stored shop tax rate, payment terms, name
+  and timezone onto every rental that has none. With no shop
+  settings stored, nothing is invented.
+- A cancelled charge or corrected payment cannot be written back
+  into its original month under other wording, another kind or an
+  earlier day, whether or not the replacement names its rental;
+  `--separate` records a genuinely separate operation, and the
+  refusal gives both complete commands.
+- Settling a damage claim states whether the settlement credit carries
+  tax: `claim settle ID --taxed yes|no [--at TIME]`, required and never
+  assumed, mirroring the damage charge it offsets. Untaxed damage
+  compensation settled `--taxed no` no longer shrinks the tax base.
+- Every report command runs: `report operator-activity` no longer
+  collides with its own filter names, and a sweep test covers all
+  report commands.
+- Export refuses the live database and any existing file unless
+  `--overwrite` is given for an ordinary file; a destination in a
+  folder that does not exist refuses as `bad_destination` instead
+  of crashing.
+- The screen covers the whole rental day: return, turnaround,
+  marking an asset ready for rent again, and renting it out, all
+  from the day page.
+- An issued invoice keeps the tax rate, payment terms and shop
+  identity it was sent with, even after the shop settings change;
+  issuing pins them, a preview pins nothing. The invoice page
+  keeps the figures the invoice was issued with: money recorded
+  after issue is named separately with today's balance due,
+  instead of rewriting the sent document.
+- Moving a booking keeps its cross-hire with it, and a move
+  outside the supplier window refuses with nothing changed.
+- A local time that does not exist, or happens twice, in the shop
+  timezone refuses instead of being guessed; a time with an
+  explicit offset is accepted as written.
+- A shop that works by command alone can set itself up:
+  `kitward shop set --name --timezone --currency --tax-percent
+  --terms-days` and `kitward shop show`, through the same writer
+  and rules as the screen, with no default value assumed.
+
 ## 0.32.0
 
 Money

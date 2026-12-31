@@ -76,7 +76,15 @@ def test_case1_correction_by_deposit_cannot_invent_custody(tmp_path: Path) -> No
     )
     assert "deposit" in refused.text.lower()
     assert_payments(screen, ("deposit", "", 10000), ("payment", "cash", 5000))
-    assert_invoice(screen, base, "Paid 50.00 EGP", "Balance due 0.00 EGP")
+    # Sent invoice (issued on return) paid 0.00/due 50.00; the
+    # payment since issue brings today's balance to 0.00.
+    assert_invoice(
+        screen,
+        base,
+        "Paid 0.00 EGP",
+        "Balance due 50.00 EGP",
+        "paid 50.00 EGP in all, balance due now 0.00 EGP",
+    )
 
     # The honest correction hands the cash back; the deposit then
     # refunds exactly once, never 150.00 out of 100.00 held.
@@ -136,7 +144,16 @@ def test_case7_multi_asset_late_backup_restore_exact(tmp_path: Path) -> None:
 
     pay(screen, base, "195.00", "cash")
     refund_once(screen, base, "160.00", stale_amount=None)
-    assert_invoice(screen, base, "Paid 195.00 EGP", "Balance due 0.00 EGP")
+    # The sent invoice keeps its issued figures (paid 0.00, due
+    # 195.00); the payment since issue is named separately and
+    # today's balance is 0.00, as balance_of below confirms.
+    assert_invoice(
+        screen,
+        base,
+        "Paid 0.00 EGP",
+        "Balance due 195.00 EGP",
+        "paid 195.00 EGP in all, balance due now 0.00 EGP",
+    )
     assert balance_of(screen) == 0
     assert rows(
         screen.db_path,

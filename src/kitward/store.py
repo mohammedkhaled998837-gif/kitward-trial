@@ -339,6 +339,11 @@ def shop_today(store: Store) -> date:
     return utc_now().astimezone(_shop_zone(store)).date()
 
 
+def shop_date(store: Store, moment: datetime) -> date:
+    """The shop day a moment falls on, in the configured timezone."""
+    return moment.astimezone(_shop_zone(store)).date()
+
+
 def money_event_at_or_today(store: Store, event_at: datetime) -> datetime:
     """A scheduled money event's date: its own day, never after today.
 

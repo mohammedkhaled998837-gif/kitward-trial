@@ -152,3 +152,176 @@ def test_genuine_second_purchase_same_day_enters(db: str, capsys: Capsys) -> Non
     ok(*_charge("other", "100.00", "2026-11-20T10:00:00Z", "second purchase"))
     november = ok("report", "statement", "CUST-1", *NOV)
     assert november["closing_balance_cents"] == 22500
+
+
+def test_charge_rewrite_after_original_day_before_cancellation_refused(
+    db: str, capsys: Capsys
+) -> None:
+    """Hand: charge 10.00 dated 12 Nov, cancelled 4 Dec; rewriting it
+    dated 20 Nov (after the original, before the cancellation) under
+    another kind and taxed refuses, naming both complete commands.
+    Only --separate records it, as a genuinely separate purchase."""
+    ok = _world(db, capsys)  # type: ignore[operator]
+    ok(*_charge("other", "10.00", "2026-11-12T09:00:00Z", "toll"))
+    ok(*_charge("other", "-10.00", "2026-12-04T09:00:00Z", "cancelled toll"))
+
+    rewrite = (
+        "rental",
+        "charge",
+        "1",
+        "--kind",
+        "delivery",
+        "--amount",
+        "10.00",
+        "--taxed",
+        "yes",
+        "--at",
+        "2026-11-20T09:00:00Z",
+        "--note",
+        "road toll",
+    )
+    code, document = run_cli_json(db, capsys, *rewrite)
+    assert code != 0
+    assert document["error"] == "backdated_rewrite"
+    message = document["message"]
+    assert (
+        "rental charge 1 --kind delivery --amount 10.00 --taxed yes "
+        "--at 2026-12-04T09:00:00Z --note 'road toll'"
+    ) in message
+    assert (
+        "rental charge 1 --kind delivery --amount 10.00 --taxed yes "
+        "--at 2026-11-20T09:00:00Z --note 'road toll' --separate"
+    ) in message
+
+    # November: rent 2500 + fuel 10000 + toll 1000, counted once each.
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 13500
+
+    ok(*rewrite, "--separate")
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 14500
+
+    import sqlite3
+
+    rows = (
+        sqlite3.connect(db)
+        .execute("SELECT detail FROM audit_log WHERE action = 'rental.charge' ORDER BY id")
+        .fetchall()
+    )
+    assert rows[-1][0].endswith("separate")
+
+
+def test_payment_rewrite_before_correction_refused(db: str, capsys: Capsys) -> None:
+    """Hand: payment 20.00 dated 9 Dec, corrected by an equal refund
+    10 Dec; rewriting it dated 9 Dec refuses with both commands, and
+    only --separate records a genuinely separate payment."""
+    ok = _world(db, capsys)  # type: ignore[operator]
+    pay = (
+        "rental",
+        "pay",
+        "--customer",
+        "CUST-1",
+        "--amount",
+        "20.00",
+        "--rental",
+        "1",
+        "--method",
+        "cash",
+    )
+    ok(*pay, "--at", "2026-12-09T09:00:00Z", "--note", "part payment")
+    ok(
+        *pay,
+        "--kind",
+        "refund",
+        "--at",
+        "2026-12-10T09:00:00Z",
+        "--note",
+        "payment correction",
+    )
+
+    code, document = run_cli_json(
+        db, capsys, *pay, "--at", "2026-12-09T10:00:00Z", "--note", "part payment"
+    )
+    assert code != 0
+    assert document["error"] == "backdated_rewrite"
+    message = document["message"]
+    assert (
+        "rental pay --customer CUST-1 --amount 20.00 --kind payment "
+        "--rental 1 --method cash --at 2026-12-10T09:00:00Z "
+        "--note 'part payment'"
+    ) in message
+    assert (
+        "rental pay --customer CUST-1 --amount 20.00 --kind payment "
+        "--rental 1 --method cash --at 2026-12-09T10:00:00Z "
+        "--note 'part payment' --separate"
+    ) in message
+
+    # December payments net to zero: 2000 paid, 2000 corrected back,
+    # so December closes where November did, at 12500.
+    december = ok("report", "statement", "CUST-1", *DEC)
+    assert december["closing_balance_cents"] == 12500
+
+    ok(*pay, "--at", "2026-12-09T10:00:00Z", "--note", "part payment", "--separate")
+    december = ok("report", "statement", "CUST-1", *DEC)
+    assert december["closing_balance_cents"] == 10500
+
+    import sqlite3
+
+    rows = (
+        sqlite3.connect(db)
+        .execute("SELECT detail FROM audit_log WHERE action = 'payment.record' ORDER BY id")
+        .fetchall()
+    )
+    assert rows[-1][0].endswith("separate")
+
+
+@pytest.mark.parametrize("original_names_rental", [False, True])
+def test_payment_retyped_with_or_without_the_hire_refused(
+    db: str, capsys: Capsys, original_names_rental: bool
+) -> None:
+    """Hand: payment 20.00 dated 12 Nov, corrected 10 Dec, then retyped
+    dated 12 Nov naming the rental the original omitted, or omitting
+    the rental the original named. It is the same money either way, so
+    it refuses instead of counting twice; only --separate records a
+    genuinely separate payment."""
+    ok = _world(db, capsys)  # type: ignore[operator]
+    rental = ("--rental", "1") if original_names_rental else ()
+    pay = ("rental", "pay", "--customer", "CUST-1", *rental, "--amount", "20.00")
+    ok(*pay, "--method", "cash", "--at", "2026-11-12T10:00:00Z")
+    ok(
+        *pay,
+        "--method",
+        "cash",
+        "--kind",
+        "refund",
+        "--at",
+        "2026-12-10T10:00:00Z",
+        "--note",
+        "payment correction",
+    )
+
+    rewrite_rental = () if original_names_rental else ("--rental", "1")
+    rewrite = (
+        "rental",
+        "pay",
+        "--customer",
+        "CUST-1",
+        *rewrite_rental,
+        "--amount",
+        "20.00",
+        "--method",
+        "card",
+        "--at",
+        "2026-11-12T10:00:00Z",
+    )
+    code, document = run_cli_json(db, capsys, *rewrite)
+    assert code != 0
+    assert document["error"] == "backdated_rewrite"
+
+    # November still counts the payment once: 12500 owed, 2000 paid.
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 10500
+
+    ok(*rewrite, "--separate")
+    november = ok("report", "statement", "CUST-1", *NOV)
+    assert november["closing_balance_cents"] == 8500

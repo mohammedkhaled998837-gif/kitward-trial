@@ -169,7 +169,7 @@ def test_duplicate_active_claim_refused_until_finished(
 def test_full_lifecycle_settles_exact_credit(store: Store, actor: str, rental_id: int) -> None:
     claim_id = approved_claim(store, actor, rental_id, 62_500)
     settled = settle_claim(
-        store, actor, claim_id, settled_at=datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
+        store, actor, claim_id, settled_at=datetime(2026, 2, 1, 12, 0, tzinfo=UTC), taxable=True
     )
     assert settled["status"] == "settled"
     assert settled["settled_at"] == "2026-02-01T12:00:00Z"
@@ -190,7 +190,7 @@ def test_full_lifecycle_settles_exact_credit(store: Store, actor: str, rental_id
 
 def test_zero_assessment_settles_without_charge(store: Store, actor: str, rental_id: int) -> None:
     claim_id = approved_claim(store, actor, rental_id, 0)
-    settled = settle_claim(store, actor, claim_id)
+    settled = settle_claim(store, actor, claim_id, taxable=True)
     assert settled["status"] == "settled"
     assert settled["settlement_charge"] is None
     assert settled["settled_at"] is not None
@@ -240,14 +240,14 @@ def test_illegal_transitions_refused(
     if setup in ("approved", "settled"):
         approve_claim(store, actor, claim_id)
     if setup == "settled":
-        settle_claim(store, actor, claim_id)
+        settle_claim(store, actor, claim_id, taxable=True)
     if setup == "rejected":
         reject_claim(store, actor, claim_id)
     moves = {
         "assess": lambda: assess_claim(store, actor, claim_id, 1_000),
         "approve": lambda: approve_claim(store, actor, claim_id),
         "reject": lambda: reject_claim(store, actor, claim_id),
-        "settle": lambda: settle_claim(store, actor, claim_id),
+        "settle": lambda: settle_claim(store, actor, claim_id, taxable=True),
     }
     with raises_code(StateError, "bad_transition"):
         moves[action]()
@@ -263,7 +263,7 @@ def test_unknown_claim_refused_everywhere(store: Store, actor: str) -> None:
         lambda: assess_claim(store, actor, 999, 1_000),
         lambda: approve_claim(store, actor, 999),
         lambda: reject_claim(store, actor, 999),
-        lambda: settle_claim(store, actor, 999),
+        lambda: settle_claim(store, actor, 999, taxable=True),
     ):
         with pytest.raises(NotFoundError):
             move()
@@ -285,7 +285,7 @@ def test_bad_settled_at_refused_not_truncated(
             open_claim(store, "  ", rental_id, "GEN-1", 10_000)
     claim_id = approved_claim(store, actor, rental_id, amount)
     with raises_code(ValidationError, "bad_time"):
-        settle_claim(store, actor, claim_id, settled_at=settled_at)
+        settle_claim(store, actor, claim_id, settled_at=settled_at, taxable=True)
     assert get_claim(store, claim_id)["status"] == "approved"
     assert charges_for(store, rental_id) == []
 
@@ -313,7 +313,7 @@ def test_claim_summary_counts_and_amounts(store: Store, actor: str, rental_id: i
     assert empty["total_count"] == 0
     assert empty["by_status"]["open"] == {"count": 0, "claimed_cents": 0, "assessed_cents": 0}
     settled_id = approved_claim(store, actor, rental_id, 62_500)
-    settle_claim(store, actor, settled_id)
+    settle_claim(store, actor, settled_id, taxable=True)
     open_claim(store, actor, rental_id, "DRILL-1", 5_000)
     rejected = open_claim(store, actor, rental_id, "GEN-1", 20_000)
     reject_claim(store, actor, int(rejected["id"]))
@@ -345,7 +345,7 @@ def test_huge_amounts_and_ids_are_typed_refusals(store: Store, actor: str, renta
         lambda: assess_claim(store, actor, huge, 100),
         lambda: approve_claim(store, actor, huge),
         lambda: reject_claim(store, actor, huge),
-        lambda: settle_claim(store, actor, huge),
+        lambda: settle_claim(store, actor, huge, taxable=True),
         lambda: get_claim(store, huge),
         lambda: list_claims(store, rental_id=huge),
     ):

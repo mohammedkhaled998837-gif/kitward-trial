@@ -81,7 +81,14 @@ def test_case1_deposit_refund_by_deposit_method_refused(tmp_path: Path) -> None:
     stale = stale_form(screen, f"{base}/refund-deposit", amount="1.00", method="cash")
     pay(screen, base, "50.00", "deposit")
     assert_refused(screen.submit(f"{base}/refund-deposit", stale))
-    assert_invoice(screen, base, "Paid 50.00 EGP", "Balance due 0.00 EGP")
+    # Sent invoice paid 0.00/due 50.00; since issue paid in full.
+    assert_invoice(
+        screen,
+        base,
+        "Paid 0.00 EGP",
+        "Balance due 50.00 EGP",
+        "paid 50.00 EGP in all, balance due now 0.00 EGP",
+    )
     assert refunds_of(screen) == [("refund", "cash", 5000)]
 
 
@@ -129,6 +136,15 @@ def test_case10_overdue_out_deposit_refused(tmp_path: Path) -> None:
     assert f'action="{base}/return"' in screen.get().text
 
     return_asset(screen, base, "2026-12-30T09:00", "0.00", cleaning="0.00")
-    assert_invoice(screen, base, "Total 75.00 EGP", "Balance due 55.00 EGP")
+    # Issued on return: total 75.00, paid 0.00, due 75.00 on the
+    # document; the 20.00 paid while out is since-issue money
+    # here, so today's balance due is 55.00.
+    assert_invoice(
+        screen,
+        base,
+        "Total 75.00 EGP",
+        "Balance due 75.00 EGP",
+        "paid 20.00 EGP in all, balance due now 55.00 EGP",
+    )
     pay_and_refund(screen, base, pay_amount="55.00", due=None)
-    assert_invoice(screen, base, "Balance due 0.00 EGP")
+    assert_invoice(screen, base, "Balance due 75.00 EGP", "balance due now 0.00 EGP")

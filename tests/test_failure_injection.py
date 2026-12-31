@@ -161,7 +161,7 @@ def test_claim_settle_abort_rolls_back_credit_and_status(seeded: Store) -> None:
     balance_before = ledger.customer_balance_cents(seeded, "CUST-1")
     abort_on_audit(seeded, "claim.settle")
     with pytest.raises(EnvironmentError_, match="injected failure"):
-        claims.settle_claim(seeded, "tester", int(claim["id"]))
+        claims.settle_claim(seeded, "tester", int(claim["id"]), taxable=True)
     # The negative damage credit was inserted before the audit row;
     # it must not survive the abort, and the claim stays approved.
     assert counts(seeded) == before
@@ -170,7 +170,7 @@ def test_claim_settle_abort_rolls_back_credit_and_status(seeded: Store) -> None:
     assert settled["settled_at"] is None
     assert ledger.customer_balance_cents(seeded, "CUST-1") == balance_before
     clear_fault(seeded)
-    result = claims.settle_claim(seeded, "tester", int(claim["id"]))
+    result = claims.settle_claim(seeded, "tester", int(claim["id"]), taxable=True)
     assert result["status"] == "settled"
     assert ledger.customer_balance_cents(seeded, "CUST-1") == balance_before - 62500
 

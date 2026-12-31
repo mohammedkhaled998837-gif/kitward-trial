@@ -45,6 +45,7 @@ from kitward.cli_dispatch_report_core import dispatch_report_core
 from kitward.cli_dispatch_report_support import Now as Now
 from kitward.cli_dispatch_report_support import Result, action_of, dispatch_pairs, report_pairs
 from kitward.cli_dispatch_service_plans import dispatch_service_plan as dispatch_service_plan
+from kitward.errors import ValidationError
 from kitward.store import Store
 from kitward.trend_registry import run_trend
 
@@ -61,7 +62,7 @@ _PAIRS = report_pairs(
     (
         operator_activity.operator_activity,
         operator_activity.operator_activity_rows,
-        "starts_at ends_at actor action entity",
+        "starts_at ends_at actor=actor_filter action=action_filter entity",
     ),
     (
         ("condition", "condition-rows"),
@@ -165,4 +166,6 @@ def dispatch_report(store: Store, _actor: str, args: argparse.Namespace, *, now:
         return asset_disposal.disposal_report(
             store, starts_at=args.starts_at, ends_at=args.ends_at
         ), 0
-    return asset_reports.asset_history(store, args.asset), 0
+    if action == "history":
+        return asset_reports.asset_history(store, args.asset), 0
+    raise ValidationError(f"unknown command {action}", code="bad_command")  # pragma: no cover

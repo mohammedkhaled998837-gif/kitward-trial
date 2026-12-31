@@ -341,8 +341,13 @@ def settle_damage_claim_cli(
     policy_ref: str,
     assessed: str,
     settled_at: str,
+    taxed: str = "yes",
 ) -> tuple[Any, Any, Any, Any]:
-    """Open, assess, approve and settle a claim; return every document."""
+    """Open, assess, approve and settle a claim; return every document.
+
+    ``taxed`` defaults to yes, the settlement's historical reading, so
+    scenarios written before the question was asked keep their numbers.
+    """
     claim = cli_ok(
         db,
         capsys,
@@ -362,7 +367,7 @@ def settle_damage_claim_cli(
     claim_id = str(claim["id"])
     assessed_doc = cli_ok(db, capsys, "claim", "assess", claim_id, "--assessed", assessed)
     approved = cli_ok(db, capsys, "claim", "approve", claim_id)
-    settled = cli_ok(db, capsys, "claim", "settle", claim_id, "--at", settled_at)
+    settled = cli_ok(db, capsys, "claim", "settle", claim_id, "--taxed", taxed, "--at", settled_at)
     return claim, assessed_doc, approved, settled
 
 

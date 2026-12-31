@@ -211,11 +211,12 @@ def dispatch_rental(store: Store, actor: str, args: argparse.Namespace, *, now: 
                 note=args.note,
                 event_at=args.at,
                 taxable=args.taxed == "yes",
+                separate=args.separate,
             ),
         ),
         "pay": (
             ledger.record_payment,
-            "* @customer @amount kind rental_id=rental method note event_at=at",
+            "* @customer @amount kind rental_id=rental method note event_at=at separate",
         ),
         "handover": (labels.rental_handover_sheet, "@id width"),
         "extend": (extensions.extend_rental, "* @id @new_due_at"),

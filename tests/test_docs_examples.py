@@ -47,9 +47,9 @@ def test_readme_quick_start_runs_end_to_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     commands = quick_start_commands()
-    # init, depot, category, asset, customer, create, confirm, checkout,
-    # return, balances: the whole first-run story must stay in the README.
-    assert len(commands) == 10
+    # init, shop set, depot, category, asset, customer, create, confirm,
+    # checkout, return, balances: the whole first-run story in the README.
+    assert len(commands) == 11
     database = str(tmp_path / "kitward.db")
     outputs: list[str] = []
     for command in commands:
@@ -58,23 +58,24 @@ def test_readme_quick_start_runs_end_to_end(
         outputs.append(capsys.readouterr().out)
 
     assert "integrity: ok" in outputs[0]
-    assert "code: MAIN" in outputs[1]
-    assert "code: DRILL-1" in outputs[3]
-    assert "daily_rate_cents: 25.00" in outputs[3]
+    assert "tax_percent: 10" in outputs[1]
+    assert "code: MAIN" in outputs[2]
+    assert "code: DRILL-1" in outputs[4]
+    assert "daily_rate_cents: 25.00" in outputs[4]
     # Two days at 25.00, deposit quoted separately at 100.00.
-    assert "status: draft" in outputs[5]
-    assert "quoted_cents: 50.00" in outputs[5]
-    assert "deposit_cents: 100.00" in outputs[5]
-    assert "status: confirmed" in outputs[6]
-    assert "status: out" in outputs[7]
-    assert "deposit_held_cents: 100.00" in outputs[7]
-    assert "status: returned" in outputs[8]
-    assert "late_days: 0" in outputs[8]
-    # On-time return: 50.00 owed, 100.00 deposit still held, not netted.
-    assert "customer_code=CUST-1" in outputs[9]
-    assert "charges_cents=50.00" in outputs[9]
-    assert "balance_cents=50.00" in outputs[9]
-    assert "deposit_held_cents=100.00" in outputs[9]
+    assert "status: draft" in outputs[6]
+    assert "quoted_cents: 50.00" in outputs[6]
+    assert "deposit_cents: 100.00" in outputs[6]
+    assert "status: confirmed" in outputs[7]
+    assert "status: out" in outputs[8]
+    assert "deposit_held_cents: 100.00" in outputs[8]
+    assert "status: returned" in outputs[9]
+    assert "late_days: 0" in outputs[9]
+    # On-time return: 50.00 rent + 5.00 tax owed, 100.00 deposit held.
+    assert "customer_code=CUST-1" in outputs[10]
+    assert "charges_cents=50.00" in outputs[10]
+    assert "balance_cents=55.00" in outputs[10]
+    assert "deposit_held_cents=100.00" in outputs[10]
 
 
 def run_json(capsys: pytest.CaptureFixture[str], database: Path, *argv: str) -> object:

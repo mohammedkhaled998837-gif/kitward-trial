@@ -141,7 +141,7 @@ def drive_to(
     approve_claim(store, ACTOR, claim_id)
     if status == "approved":
         return claim_id
-    settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT)
+    settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT, taxable=True)
     return claim_id
 
 
@@ -153,7 +153,7 @@ def claim_moves(
         "assess": lambda: assess_claim(store, ACTOR, claim_id, assessed),
         "approve": lambda: approve_claim(store, ACTOR, claim_id),
         "reject": lambda: reject_claim(store, ACTOR, claim_id, reason="no"),
-        "settle": lambda: settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT),
+        "settle": lambda: settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT, taxable=True),
     }
 
 
@@ -272,7 +272,7 @@ def test_settlement_money_law_to_the_cent(store: Store) -> None:
         assessed = (0, 1, claimed // 2, claimed, claimed + rng.randrange(1, 50_001))[case % 5]
         claim_id = drive_to(store, case, code, "approved", claimed=claimed, assessed=assessed)
         other_before = balance_cents(store, "CUST-2")
-        settled = settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT)
+        settled = settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT, taxable=True)
         expected_balance -= assessed
         assert balance_cents(store) == expected_balance
         assert balance_cents(store, "CUST-2") == other_before == 0
@@ -290,7 +290,7 @@ def test_settlement_money_law_to_the_cent(store: Store) -> None:
     asset = make_asset(store, world, "GEN-MAX")
     make_rental(store, world, 100, [asset])
     claim_id = drive_to(store, 100, "GEN-MAX", "approved", claimed=1, assessed=MAX_AMOUNT_CENTS)
-    settled = settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT)
+    settled = settle_claim(store, ACTOR, claim_id, settled_at=SETTLED_AT, taxable=True)
     assert settled["settlement_charge"]["amount_cents"] == -MAX_AMOUNT_CENTS
     assert balance_cents(store) == expected_balance - MAX_AMOUNT_CENTS
 
@@ -535,13 +535,13 @@ def test_validation_and_precedence_law(store: Store) -> None:
             store,
             ValidationError,
             "bad_time",
-            lambda bad=bad_time: settle_claim(store, ACTOR, 999, settled_at=bad),  # type: ignore[arg-type]
+            lambda bad=bad_time: settle_claim(store, ACTOR, 999, settled_at=bad, taxable=True),  # type: ignore[arg-type]
         )
         expect_refusal(
             store,
             ValidationError,
             "bad_time",
-            lambda bad=bad_time: settle_claim(store, ACTOR, claim_id, settled_at=bad),  # type: ignore[arg-type]
+            lambda bad=bad_time: settle_claim(store, ACTOR, claim_id, settled_at=bad, taxable=True),  # type: ignore[arg-type]
         )
     # An offset-less tzinfo is naive in effect: it slips the upfront
     # check, so an unknown claim reports not_found first, while the
@@ -552,20 +552,20 @@ def test_validation_and_precedence_law(store: Store) -> None:
         store,
         NotFoundError,
         "not_found",
-        lambda: settle_claim(store, ACTOR, 999, settled_at=offsetless),
+        lambda: settle_claim(store, ACTOR, 999, settled_at=offsetless, taxable=True),
     )
     expect_refusal(
         store,
         ValidationError,
         "bad_time",
-        lambda: settle_claim(store, ACTOR, claim_id, settled_at=offsetless),
+        lambda: settle_claim(store, ACTOR, claim_id, settled_at=offsetless, taxable=True),
     )
     assert get_claim(store, claim_id)["status"] == "approved"
     assert charges_for(store, 1) == []
     # An offset instant is stored as the same moment in UTC.
     offset = timezone(timedelta(hours=5, minutes=30))
     settled = settle_claim(
-        store, ACTOR, claim_id, settled_at=datetime(2026, 2, 1, 17, 30, tzinfo=offset)
+        store, ACTOR, claim_id, settled_at=datetime(2026, 2, 1, 17, 30, tzinfo=offset), taxable=True
     )
     assert settled["settled_at"] == "2026-02-01T12:00:00Z"
 

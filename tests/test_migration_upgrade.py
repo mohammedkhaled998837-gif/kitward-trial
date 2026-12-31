@@ -59,7 +59,12 @@ def test_branch_migration_11_database_upgrades_to_main(tmp_path: Path) -> None:
             )
         }
         depot = store.connection.execute("SELECT code FROM depots").fetchone()
-    assert versions == list(range(1, 24))
+    # 24 is rental_terms/rental_identity, the invoice freeze;
+    # 25 adds rental_invoice_issued, the sent invoice's issue instant.
+    assert versions == list(range(1, 26))
+    assert "rental_terms" in tables
+    assert "rental_identity" in tables
+    assert "rental_invoice_issued" in tables
     assert "rental_line_returns" in tables
     assert "deposit_instalment_plans" in tables
     assert depot is not None and depot[0] == "MAIN"

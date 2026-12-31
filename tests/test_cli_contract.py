@@ -25,6 +25,7 @@ from kitward.cli_parser import build_parser
 # the web screen groups; a new group must be added here deliberately.
 EXPECTED_COMMANDS = {
     "init",
+    "shop",
     "health",
     "metrics",
     "depot",

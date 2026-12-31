@@ -14,7 +14,8 @@ from typing import Any
 
 from kitward.deposit_balance import correction_releases_custody
 from kitward.errors import NotFoundError
-from kitward.ledger_rows import is_deposit_method, is_deposit_refund
+from kitward.ledger_rows import is_deposit_method, is_deposit_refund, rental_tax, taxable_cents
+from kitward.money import percent_of
 from kitward.reports import Instant, _instant_text, _window
 from kitward.store import Store
 from kitward.validation import require_code
@@ -75,7 +76,7 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
         """
         SELECT cu.code AS customer_code, cu.name AS name, rt.id AS rental_id,
                rt.due_at AS due_at, c.amount_cents AS amount_cents,
-               c.created_at AS at
+               c.taxable AS taxable, c.created_at AS at
         FROM charges c
         JOIN rentals rt ON rt.id = c.rental_id
         JOIN reservations r ON r.id = rt.reservation_id
@@ -184,6 +185,29 @@ def receivables_aging(store: Store, as_of: Instant) -> dict[str, Any]:
             int(row["rental_id"]),
             str(row["due_at"]),
             amount,
+            aging_moment,
+        )
+    # Tax is debt of its rental at the stored rate, aged with the
+    # newest taxable charge that carries it, so buckets sum to the
+    # one balance (charges plus tax less settlements) at as_of.
+    tax_by_rental: dict[int, list[dict[str, Any]]] = {}
+    for row in charge_rows:
+        tax_by_rental.setdefault(int(row["rental_id"]), []).append(row)
+    for taxed_rental_id, rows in tax_by_rental.items():
+        tax = rental_tax(store, taxed_rental_id, rows)
+        if int(tax["tax_cents"]) <= 0:
+            continue
+        taxable_rows = [row for row in rows if row["taxable"] is None or int(row["taxable"]) == 1]
+        latest = max(taxable_rows, key=lambda row: str(row["at"]))
+        due_moment, _ = _instant_text(latest["due_at"], field="due_at")
+        charge_moment, _ = _instant_text(latest["at"], field="created_at")
+        aging_moment = max(due_moment, charge_moment)
+        add_layer(
+            latest,
+            bucket_for(aging_moment),
+            taxed_rental_id,
+            str(latest["due_at"]),
+            int(tax["tax_cents"]),
             aging_moment,
         )
     for row in sale_rows:
@@ -366,6 +390,80 @@ def customer_statement(
         """,
         (int(customer["id"]),) * 4,
     )
+    # Tax lines: the tax each rental carries at its stored rate is
+    # part of the same balance, dated with the newest taxable
+    # charge it falls on. A window opening carries the tax on
+    # charges before it; the window line is only the change, so
+    # opening and closing both match the one balance.
+    tax_rows = store.fetch_all(
+        "SELECT c.rental_id AS rental_id, c.amount_cents AS amount_cents, "
+        "c.taxable AS taxable, c.created_at AS at, t.tax_percent AS tax_percent "
+        "FROM charges c JOIN rentals rt ON rt.id = c.rental_id "
+        "JOIN reservations r ON r.id = rt.reservation_id "
+        "LEFT JOIN rental_tax t ON t.rental_id = c.rental_id "
+        "WHERE r.customer_id = ? ORDER BY c.created_at, c.id",
+        (int(customer["id"]),),
+    )
+    by_rental: dict[int, list[dict[str, Any]]] = {}
+    for tax_row in tax_rows:
+        by_rental.setdefault(int(tax_row["rental_id"]), []).append(tax_row)
+    for rental_id, rental_rows in by_rental.items():
+        percent = rental_rows[0]["tax_percent"]
+        if percent is None:
+            continue
+
+        def tax_before(
+            bound: str | None,
+            rows: list[dict[str, Any]] = rental_rows,
+            rate: int = int(percent),
+        ) -> int:
+            taxable = taxable_cents(
+                [row for row in rows if bound is None or str(row["at"]) < bound]
+            )
+            return percent_of(taxable, rate) if taxable > 0 else 0
+
+        def latest_taxable(
+            bound: str | None,
+            floor: str | None = None,
+            rows: list[dict[str, Any]] = rental_rows,
+        ) -> str | None:
+            moments = [
+                str(row["at"])
+                for row in rows
+                if (row["taxable"] is None or int(row["taxable"]) == 1)
+                and (bound is None or str(row["at"]) < bound)
+                and (floor is None or str(row["at"]) >= floor)
+            ]
+            return max(moments) if moments else None
+
+        opening_tax = tax_before(start_text) if start_text is not None else 0
+        closing_tax = tax_before(end_text)
+        pieces = []
+        if start_text is not None and opening_tax:
+            at = latest_taxable(start_text)
+            if at is not None:
+                pieces.append((at, opening_tax))
+        delta = closing_tax - opening_tax
+        if delta:
+            at = latest_taxable(end_text, start_text) or latest_taxable(end_text)
+            if at is not None:
+                pieces.append((at, delta))
+        for at, amount in pieces:
+            rows.append(
+                {
+                    "at": at,
+                    "kind": "tax",
+                    "rental_id": rental_id,
+                    "amount_cents": amount,
+                    "balance_effect_cents": amount,
+                    "custody_effect_cents": 0,
+                    "note": f"tax {int(percent)}%",
+                    "method": "",
+                    "sort_group": 1,
+                    "source_id": 10**12 + rental_id,
+                }
+            )
+    rows.sort(key=lambda row: (str(row["at"]), int(row["sort_group"]), int(row["source_id"])))
     opening_balance = 0
     opening_custody = 0
     lines: list[dict[str, Any]] = []

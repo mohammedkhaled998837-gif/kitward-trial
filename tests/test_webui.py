@@ -829,6 +829,41 @@ def test_payment_prefilled_including_tax_until_zero(tmp_path: Path) -> None:
     ) == [(5500,)]
 
 
+def test_screen_tax_only_on_taxable_charges(tmp_path: Path) -> None:
+    # Hand numbers: charges 250.00 of which 200.00 taxable at 10%
+    # is tax 20.00 and 270.00 due -- on the rental header, the
+    # invoice, the payment form and the balances table alike, with
+    # no surface adding the tax a second time. The taxed rental
+    # starts at 50.00 taxable rent; add 150.00 taxed and 50.00 not.
+    from kitward.ledger import add_charge
+    from kitward.store import Store
+
+    screen, base = taxed_rental(tmp_path)
+    rental_id = rows(screen.db_path, "SELECT id FROM rentals")[0][0]
+    with Store.open(screen.db_path) as store:
+        add_charge(store, "operator", rental_id, "damage", 15_000, "taxed", taxable=True)
+        add_charge(store, "operator", rental_id, "other", 5_000, "untaxed", taxable=False)
+    home = screen.get()
+    assert "Charges 250.00 EGP, paid 0.00 EGP, balance due including tax 270.00 EGP" in home.text
+    assert "subtotal 250.00 EGP, tax 10% = 20.00 EGP" in home.text
+    assert "total 270.00 EGP" in home.text
+    assert form_fields(home.text, f"{base}/pay")["amount"] == "270.00"
+    # Balances table: charges 250.00, tax 20.00, paid 0.00, owed 270.00.
+    assert "<td>250.00 EGP</td><td>20.00 EGP</td>" in home.text
+    assert "<td>270.00 EGP</td>" in home.text
+    invoice = screen.get(f"{base}/invoice")
+    assert "Tax 10%: 20.00 EGP" in invoice.text
+    assert "Balance due 270.00 EGP" in invoice.text
+    # Paying the 270.00 leaves nothing due anywhere.
+    assert_ok(screen.post(f"{base}/pay", {"amount": "270.00", "method": "cash"}))
+    home = screen.get()
+    assert "balance due including tax 0.00 EGP" in home.text
+    assert f'action="{base}/pay"' not in home.text
+    assert "<td>250.00 EGP</td><td>20.00 EGP</td><td>270.00 EGP</td><td>0.00 EGP</td>" in home.text
+    invoice = screen.get(f"{base}/invoice")
+    assert "Balance due 0.00 EGP" in invoice.text
+
+
 def test_overpayment_refused_and_payment_correctable(tmp_path: Path) -> None:
     # Walk 9 stop: 999.00 against a small balance recorded at once,
     # with no confirmation and no correction path on the screen.

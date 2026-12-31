@@ -19,7 +19,6 @@ _CLAIMS: dict[str, Command] = {
     "assess": (claims.assess_claim, "* @id @assessed"),
     "approve": (claims.approve_claim, "* @id"),
     "reject": (claims.reject_claim, "* @id reason"),
-    "settle": (claims.settle_claim, "* @id settled_at=at"),
     "show": (claims.get_claim, "@id"),
     "list": (claims.list_claims, "rental_id=rental status"),
     "*": (claims.claim_summary, ""),
@@ -37,7 +36,22 @@ _DELIVERIES: dict[str, Command] = {
 
 
 def dispatch_claim(store: Store, actor: str, args: argparse.Namespace) -> Result:
-    return dispatch_commands(store, actor, args, _CLAIMS)
+    commands: dict[str, Command] = {
+        **_CLAIMS,
+        # --taxed yes|no is the mandatory explicit answer; the domain
+        # takes the boolean it records on the settlement charge.
+        "settle": (
+            claims.settle_claim,
+            lambda store, args: claims.settle_claim(
+                store,
+                actor,
+                args.id,
+                settled_at=args.at,
+                taxable=args.taxed == "yes",
+            ),
+        ),
+    }
+    return dispatch_commands(store, actor, args, commands)
 
 
 def dispatch_delivery(store: Store, actor: str, args: argparse.Namespace) -> Result:

@@ -50,9 +50,11 @@ from kitward.ledger_rows import (
     MAX_AMOUNT_CENTS,
     PAYMENT_KINDS,
     balance_for_customer_id,
+    customer_balance_detail,
     insert_charge,
     insert_payment,
     rental_row,
+    rental_tax,
     require_storable_cents,
     reservation_lines,
 )
@@ -72,8 +74,8 @@ from kitward.ledger_rows import payment_balance_effect as _payment_balance_effec
 from kitward.ledger_rows import refuse_forged_markers as _refuse_forged_markers
 from kitward.ledger_rows import require_rental_customer as _require_rental_customer
 from kitward.money import format_money
-from kitward.store import Store
-from kitward.timeparse import format_instant
+from kitward.store import Store, shop_date
+from kitward.timeparse import format_instant, parse_instant
 from kitward.validation import require_actor
 
 __all__ = [
@@ -94,6 +96,8 @@ __all__ = [
     "apply_deposit_to_balance",
     "balance_for_customer_id",
     "customer_balance_cents",
+    "customer_balance_detail",
+    "customer_balance_detail_by_code",
     "deposit_applied_positions",
     "insert_charge",
     "insert_payment",
@@ -121,21 +125,23 @@ def _refuse_backdated_rewrite(
     event_at: Any,
     taxable: bool | None,
 ) -> None:
-    """Refuse rewriting a cancelled charge back into its original month.
+    """Refuse rewriting a cancelled charge back before its cancellation.
 
-    Cancelling a charge on a later day and writing it again dated the
-    original day (different wording, a different kind, or a day earlier)
-    makes that month's report count both entries, while the cancellation
-    alone shows in the later month. The replacement belongs on the
-    cancellation day, so the difference shows only from then; the
-    refusal names that command with the new kind and wording. A charge
-    with no cancellation behind it -- a genuine second purchase the
-    same day -- is untouched, and once a replacement stands on or after
-    the cancellation day the cancellation is spent.
+    Cancelling a charge on a later day and writing the same amount
+    again dated any shop day before the cancellation -- different
+    wording, a different kind, taxed or not, the original day or a
+    day after it -- makes the earlier month count both entries while
+    the cancellation alone shows in the later month. The replacement
+    belongs on the cancellation day, so the difference shows only
+    from then; a genuinely separate purchase of the same amount is
+    recorded with ``separate=True`` (``--separate``), which the audit
+    names. Once a replacement stands on or after the cancellation
+    day the cancellation is spent.
     """
     if amount_cents <= 0 or not isinstance(event_at, datetime) or event_at.tzinfo is None:
         return
     event_text = format_instant(event_at)
+    event_day = shop_date(store, event_at)
     rows = store.fetch_all(
         "SELECT id, kind, amount_cents, created_at FROM charges WHERE rental_id = ? ORDER BY id",
         (rental_id,),
@@ -144,15 +150,12 @@ def _refuse_backdated_rewrite(
         if int(cancellation["amount_cents"]) != -amount_cents:
             continue
         cancelled_at = str(cancellation["created_at"])
-        if cancelled_at <= event_text:
+        if event_day >= shop_date(store, parse_instant(cancelled_at)):
             continue
         originals = [
             row
             for row in rows
-            if int(row["id"]) < int(cancellation["id"])
-            and int(row["amount_cents"]) == amount_cents
-            and row["kind"] == cancellation["kind"]
-            and event_text <= str(row["created_at"]) < cancelled_at
+            if int(row["id"]) < int(cancellation["id"]) and int(row["amount_cents"]) == amount_cents
         ]
         if not originals:
             continue
@@ -166,16 +169,115 @@ def _refuse_backdated_rewrite(
             continue
         original = originals[-1]
         taxed = taxable if taxable is not None else kind != "other"
+        command = (
+            f"rental charge {rental_id} --kind {kind} "
+            f"--amount {format_money(amount_cents)} "
+            f"--taxed {'yes' if taxed else 'no'}"
+        )
         raise ConflictError(
             f"a charge of {format_money(amount_cents)} dated {event_text} "
             f"would rewrite the {original['kind']} charge dated "
             f"{original['created_at']} that was cancelled on {cancelled_at}: "
             "that month's report would count both entries. Record the "
             "replacement on the cancellation day instead, so the "
-            f"difference shows only from then: rental charge {rental_id} "
-            f"--kind {kind} --amount {format_money(amount_cents)} "
-            f"--taxed {'yes' if taxed else 'no'} --at {cancelled_at} "
-            f"--note {shlex.quote(note)}; nothing was recorded",
+            f"difference shows only from then: {command} "
+            f"--at {cancelled_at} --note {shlex.quote(note)}; or, if this "
+            "is a genuinely separate purchase, record it as one: "
+            f"{command} --at {event_text} --note {shlex.quote(note)} "
+            "--separate; nothing was recorded",
+            code="backdated_rewrite",
+        )
+
+
+def _refuse_backdated_payment_rewrite(
+    store: Store,
+    customer_id: int,
+    customer_code: str,
+    rental_id: int | None,
+    amount_cents: int,
+    method: str,
+    note: str,
+    event_at: Any,
+) -> None:
+    """Refuse rewriting a corrected payment back before its correction.
+
+    The payment twin of :func:`_refuse_backdated_rewrite`: a payment
+    undone by an equal ordinary refund (a payment correction) and
+    written again dated any shop day before the correction makes the
+    earlier month count both payments. The replacement belongs on
+    the correction day; a genuinely separate payment of the same
+    amount is recorded with ``separate=True`` (``--separate``). The
+    scope is the customer, and the rental when both sides name one:
+    a payment recorded without a rental and rewritten with one (or
+    the other way round) is the same money, so either side naming no
+    rental stays in scope. Deposit custody rows are not corrections
+    and never trigger this.
+    """
+    if not isinstance(event_at, datetime) or event_at.tzinfo is None:
+        return
+    event_text = format_instant(event_at)
+    event_day = shop_date(store, event_at)
+    rows = store.fetch_all(
+        "SELECT id, kind, method, note, amount_cents, rental_id, created_at "
+        "FROM payments WHERE customer_id = ? ORDER BY id",
+        (customer_id,),
+    )
+
+    def in_scope(row: dict[str, Any]) -> bool:
+        return rental_id is None or row["rental_id"] is None or int(row["rental_id"]) == rental_id
+
+    for correction in reversed(rows):
+        if (
+            correction["kind"] != "refund"
+            or int(correction["amount_cents"]) != amount_cents
+            or _is_deposit_refund(correction["note"])
+            or _is_deposit_method(correction["method"])
+            or not in_scope(correction)
+        ):
+            continue
+        corrected_at = str(correction["created_at"])
+        if event_day >= shop_date(store, parse_instant(corrected_at)):
+            continue
+        originals = [
+            row
+            for row in rows
+            if int(row["id"]) < int(correction["id"])
+            and row["kind"] == "payment"
+            and int(row["amount_cents"]) == amount_cents
+            and in_scope(row)
+        ]
+        if not originals:
+            continue
+        replaced = any(
+            int(row["id"]) > int(correction["id"])
+            and row["kind"] == "payment"
+            and int(row["amount_cents"]) == amount_cents
+            and in_scope(row)
+            and str(row["created_at"]) >= corrected_at
+            for row in rows
+        )
+        if replaced:
+            continue
+        original = originals[-1]
+        command = (
+            f"rental pay --customer {shlex.quote(customer_code)} "
+            f"--amount {format_money(amount_cents)} --kind payment"
+        )
+        if rental_id is not None:
+            command += f" --rental {rental_id}"
+        if method:
+            command += f" --method {shlex.quote(method)}"
+        raise ConflictError(
+            f"a payment of {format_money(amount_cents)} dated {event_text} "
+            f"would rewrite the payment dated {original['created_at']} "
+            f"that was corrected on {corrected_at}: that month's report "
+            "would count both payments. Record the replacement on the "
+            "correction day instead, so the difference shows only from "
+            f"then: {command} --at {corrected_at} "
+            f"--note {shlex.quote(note)}; or, if this is a genuinely "
+            f"separate payment, record it as one: {command} "
+            f"--at {event_text} --note {shlex.quote(note)} --separate; "
+            "nothing was recorded",
             code="backdated_rewrite",
         )
 
@@ -189,6 +291,7 @@ def add_charge(
     note: str = "",
     event_at: Any = None,
     taxable: bool | None = None,
+    separate: bool = False,
 ) -> dict[str, Any]:
     """Add a charge to a rental. A negative amount is an explicit adjustment.
 
@@ -197,6 +300,10 @@ def add_charge(
     total and the correction shows where it was made. ``taxable`` is
     whether the addition carries tax, recorded with the charge so the
     invoice and the tax report agree on it; the command line asks.
+    ``separate`` records a genuinely separate purchase of an amount a
+    cancelled charge also carried, dated before the cancellation;
+    without it that rewrite is refused (see
+    :func:`_refuse_backdated_rewrite`) and the audit names it.
     """
     actor = require_actor(actor)
     rental_id = _checked_id(rental_id, field="rental_id")
@@ -207,12 +314,17 @@ def add_charge(
     note = _checked_optional_text(note, field="note")
     with store.transaction():
         rental_row(store, rental_id)
-        _refuse_backdated_rewrite(store, rental_id, kind, amount_cents, note, event_at, taxable)
+        if not separate:
+            _refuse_backdated_rewrite(store, rental_id, kind, amount_cents, note, event_at, taxable)
         charge = insert_charge(
             store, rental_id, kind, amount_cents, note, event_at=event_at, taxable=taxable
         )
         store.audit(
-            actor, "rental.charge", "rental", rental_id, f"{kind} {amount_cents} {note}".strip()
+            actor,
+            "rental.charge",
+            "rental",
+            rental_id,
+            f"{kind} {amount_cents} {note}{' separate' if separate else ''}".strip(),
         )
         return charge
 
@@ -227,11 +339,16 @@ def record_payment(
     method: str = "",
     note: str = "",
     event_at: Any = None,
+    separate: bool = False,
 ) -> dict[str, Any]:
     """Record money received, refunded or written off for a customer.
 
     Deposits are not recorded here; they are taken at checkout and handed
-    back through :func:`refund_deposit`.
+    back through :func:`refund_deposit`. ``separate`` records a
+    genuinely separate payment of an amount a corrected payment also
+    carried, dated before the correction; without it that rewrite is
+    refused (see :func:`_refuse_backdated_payment_rewrite`) and the
+    audit names it.
     """
     actor = require_actor(actor)
     kind = _checked_choice(kind, PAYMENT_KINDS, field="kind")
@@ -246,6 +363,17 @@ def record_payment(
         customer_id = int(customer["id"])
         if rental_id is not None:
             _require_rental_customer(store, rental_id, customer_id, customer["code"])
+        if kind == "payment" and not separate:
+            _refuse_backdated_payment_rewrite(
+                store,
+                customer_id,
+                str(customer["code"]),
+                rental_id,
+                amount_cents,
+                method,
+                note,
+                event_at,
+            )
         if kind == "payment" and _is_deposit_method(method):
             # A hand-recorded deposit payment spends custody money, so
             # it is capped at the deposit still refundable on this
@@ -374,18 +502,25 @@ def record_payment(
             "payment.record",
             "customer",
             customer_id,
-            f"{kind} {amount_cents} rental {rental_id}",
+            f"{kind} {amount_cents} rental {rental_id}{' separate' if separate else ''}",
         )
         return payment
 
 
+def customer_balance_detail_by_code(store: Store, customer_code: str) -> dict[str, Any]:
+    """The one balance for a customer code, with its tax part named."""
+    customer = _customer_row(store, customer_code)
+    detail = customer_balance_detail(store, int(customer["id"]))
+    return {"customer_code": customer["code"], **detail}
+
+
 def customer_balance_cents(store: Store, customer_code: str) -> int:
-    """What the customer owes: charges, less payments/writeoffs, plus refunds.
+    """What the customer owes, tax included at each rental's stored rate.
 
     Deposits held and deposit refunds are excluded; they are the
     customer's money in custody, not a payment against charges, and
-    handing a deposit back does not change the balance. Ordinary refunds
-    still increase it.
+    handing a deposit back does not change the balance. Ordinary
+    refunds still increase it.
     """
     customer = _customer_row(store, customer_code)
     return balance_for_customer_id(store, int(customer["id"]))
@@ -396,8 +531,11 @@ def rental_statement(store: Store, rental_id: int, as_of: datetime | None = None
 
     ``payments_cents`` is net of ordinary refunds and excludes deposits
     and deposit refunds alike, so ``balance_cents`` is exactly
-    ``charges_cents - payments_cents`` and refunding a deposit leaves
-    both figures unchanged.
+    ``charges_cents + tax_cents - payments_cents`` -- the tax the
+    rental carries at its stored rate, named by ``tax_status`` --
+    and refunding a deposit leaves every figure unchanged. The
+    invoice reads this same balance; it never adds tax a second
+    time.
 
     With ``as_of`` only charges, payments and deposit movements
     recorded at or before that moment count, so a document issued
@@ -429,9 +567,13 @@ def rental_statement(store: Store, rental_id: int, as_of: datetime | None = None
     statement["lines"] = reservation_lines(store, int(rental["reservation_id"]))
     statement["charges"] = charges
     statement["payments"] = payments
+    tax = rental_tax(store, rental_id, charges)
     statement["charges_cents"] = charges_cents
+    statement["tax_cents"] = tax["tax_cents"]
+    statement["tax_percent"] = tax["tax_percent"]
+    statement["tax_status"] = tax["tax_status"]
     statement["payments_cents"] = payments_cents
-    statement["balance_cents"] = charges_cents - payments_cents
+    statement["balance_cents"] = charges_cents + int(tax["tax_cents"]) - payments_cents
     refunded, applied, refundable, _cash, over_refunded = _deposit_position(
         store, rental_id, as_of=as_of_text
     )

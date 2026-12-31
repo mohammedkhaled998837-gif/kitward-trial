@@ -112,4 +112,12 @@ def test_same_bookings_file_cannot_record_the_booking_twice(screen: Screen) -> N
     hire_and_return(screen, "/reservations/1", "2026-03-10T09:00", "2026-03-12T09:00", "0.00")
     assert_charges(screen, ("rental", 5000))
     pay_and_refund(screen, "/reservations/1", due=None)
-    assert_invoice(screen, "/reservations/1", "Total 50.00", "Paid 50.00", "Balance due 0.00")
+    # Sent invoice paid 0.00/due 50.00; since issue paid in full.
+    assert_invoice(
+        screen,
+        "/reservations/1",
+        "Total 50.00",
+        "Paid 0.00",
+        "Balance due 50.00",
+        "paid 50.00 EGP in all, balance due now 0.00 EGP",
+    )

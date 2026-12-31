@@ -116,7 +116,15 @@ def register_report(sub: SubParsers, *, _instant: Callable[[str], datetime]) -> 
         ("deterioration-threshold", 10),
     )
     add(("booking-lead-time", "booking-lead-time-rows"), "window", "customer", "limit")
-    add(("operator-activity", "operator-activity-rows"), "window?", "actor", "action", "entity")
+    # The filters store apart from the global --actor identity and
+    # the report action itself, which they used to overwrite.
+    add(
+        ("operator-activity", "operator-activity-rows"),
+        "window?",
+        "actor>actor_filter",
+        "action>action_filter",
+        "entity",
+    )
     add(("revenue-by-category", "revenue-by-category-rows"), "window")
     add(("churn", "churn-rows"), "at", ("at-risk-days", 90), ("churned-days", 180))
     add(("downtime", "downtime-rows"), "window", "asset", "depot", "category")

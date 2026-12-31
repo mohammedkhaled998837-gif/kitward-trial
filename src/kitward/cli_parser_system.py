@@ -49,6 +49,7 @@ def register_system_ops(sub: SubParsers, *, _instant: Callable[[str], datetime])
         "@table",
         ("format", "choices", ["csv", "json"], "json"),
         ("out", "help", "write to this file instead of stdout"),
+        "flag:overwrite",
     )
     add(
         "import",
@@ -61,6 +62,23 @@ def register_system_ops(sub: SubParsers, *, _instant: Callable[[str], datetime])
     add("backup", "verified database backup", "@destination", "flag:overwrite")
     add("restore", "restore a verified backup", "@source", "@destination", "flag:overwrite")
     add("web", "counter screen on 127.0.0.1", ("port", 8767))
+
+    shop = sub.add_parser(
+        "shop", help="shop setup: name, timezone, currency, tax and terms"
+    ).add_subparsers(dest="action", required=True)
+    shop_set = shop.add_parser("set", help="save the shop setup; every value is required")
+    shop_set.add_argument("--name", required=True, help="shop name")
+    shop_set.add_argument("--timezone", required=True, help="IANA timezone, e.g. Africa/Cairo")
+    shop_set.add_argument("--currency", required=True, help="three-letter currency code, e.g. EGP")
+    shop_set.add_argument(
+        "--tax-percent", required=True, help="tax rate percent; no default, not set until entered"
+    )
+    shop_set.add_argument(
+        "--terms-days",
+        required=True,
+        help="payment terms in days; no default, not set until entered",
+    )
+    shop.add_parser("show", help="show the saved shop setup")
 
     audit = sub.add_parser("audit", help="audit trail").add_subparsers(dest="action", required=True)
     listing = audit.add_parser("list")

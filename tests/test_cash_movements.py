@@ -1,6 +1,6 @@
 """One cash function: drawer, cash report, statement, invoice, page agree.
 
-Shaaban's final batch, group C (items 9-11), run on 341bf4f: cash was
+Final batch, group C (items 9-11), run on 341bf4f: cash was
 counted from one of three tables (payments only), so a consumable cash
 sale and a deposit instalment never reached the drawer or the cash
 report, a manual deposit application inflated net cash and custody,

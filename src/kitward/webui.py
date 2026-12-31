@@ -29,7 +29,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -50,6 +50,7 @@ from kitward import (
     registry,
     registry_places,
     rentals,
+    turnaround,
     webui_pages,
     webui_trend,
 )
@@ -63,13 +64,18 @@ from kitward.errors import (
 )
 from kitward.money import format_money, parse_money
 from kitward.store import Store, utc_now
-from kitward.timeparse import format_instant
+from kitward.timeparse import format_instant, parse_instant
 
 __all__ = [
     "WebApp",
     "ensure_tables",
+    "freeze_rental_identity",
     "freeze_rental_tax",
+    "freeze_rental_terms",
+    "rental_identity",
     "rental_tax_percent",
+    "rental_terms_days",
+    "save_shop_settings",
     "serve",
     "shop_settings",
 ]
@@ -83,6 +89,7 @@ _RESERVATION = re.compile(
 )
 _IMPORT = re.compile(r"^/import/(customers|bookings)/(preview|apply)$")
 _CUSTOMER = re.compile(r"^/customers/([A-Za-z0-9._-]+)/(edit|block|unblock)$")
+_ASSET_READY = re.compile(r"^/assets/([A-Za-z0-9._-]+)/ready$")
 Form = Mapping[str, str]
 Files = Mapping[str, tuple[str, bytes]]
 _Result = TypeVar("_Result")
@@ -106,6 +113,28 @@ def ensure_tables(store: Store) -> None:
         "rental_id INTEGER PRIMARY KEY REFERENCES rentals(id), "
         "tax_percent INTEGER NOT NULL CHECK (tax_percent BETWEEN 0 AND 100), "
         "frozen_at TEXT NOT NULL)",
+        # The payment terms each rental's invoice was issued under,
+        # for the same reason: changing the shop terms afterwards
+        # must not move a due date already handed to the customer.
+        "CREATE TABLE IF NOT EXISTS rental_terms ("
+        "rental_id INTEGER PRIMARY KEY REFERENCES rentals(id), "
+        "terms_days INTEGER NOT NULL CHECK (terms_days BETWEEN 0 AND 365), "
+        "frozen_at TEXT NOT NULL)",
+        # The shop name and timezone that invoice was issued under:
+        # renaming or moving the shop must not reprint it as
+        # another shop's, due at another wall-clock time.
+        "CREATE TABLE IF NOT EXISTS rental_identity ("
+        "rental_id INTEGER PRIMARY KEY REFERENCES rentals(id), "
+        "shop_name TEXT NOT NULL, timezone TEXT NOT NULL, "
+        "frozen_at TEXT NOT NULL)",
+        # The instant each rental's invoice was first issued on the
+        # screen. A sent invoice is a document: money recorded after
+        # it was issued does not rewrite its figures, so reopening it
+        # rebuilds it at this instant, as the command does with the
+        # original --at. The day page balance stays today's.
+        "CREATE TABLE IF NOT EXISTS rental_invoice_issued ("
+        "rental_id INTEGER PRIMARY KEY REFERENCES rentals(id), "
+        "issued_at TEXT NOT NULL)",
     ):
         store.connection.execute(statement)
 
@@ -124,6 +153,113 @@ def rental_tax_percent(store: Store, rental_id: int, fallback: int) -> int:
     ensure_tables(store)
     row = store.fetch_one("SELECT tax_percent FROM rental_tax WHERE rental_id = ?", (rental_id,))
     return int(row["tax_percent"]) if row is not None else fallback
+
+
+def freeze_rental_terms(store: Store, rental_id: int, terms_days: int) -> None:
+    """Pin a rental's invoice to payment terms; the first pin wins."""
+    ensure_tables(store)
+    store.connection.execute(
+        "INSERT OR IGNORE INTO rental_terms(rental_id, terms_days, frozen_at) VALUES (?, ?, ?)",
+        (rental_id, terms_days, _now_text()),
+    )
+
+
+def rental_terms_days(store: Store, rental_id: int, fallback: int) -> int:
+    """The terms a rental's invoice carries: its frozen terms, else the shop's.
+
+    A frozen row that is not whole days is a read error by name:
+    int() would truncate a restored 14.5 to terms nobody froze.
+    """
+    ensure_tables(store)
+    row = store.fetch_one("SELECT terms_days FROM rental_terms WHERE rental_id = ?", (rental_id,))
+    if row is None:
+        return fallback
+    value = row["terms_days"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 365:
+        raise EnvironmentError_(
+            "stored terms_days is not a whole number the shop can read; "
+            "this is a read error, not an empty shop",
+            code="terms_read_failed",
+        )
+    return value
+
+
+def freeze_rental_identity(store: Store, rental_id: int, shop_name: str, tz_name: str) -> None:
+    """Pin a rental's invoice to a shop identity; the first pin wins."""
+    ensure_tables(store)
+    store.connection.execute(
+        "INSERT OR IGNORE INTO rental_identity(rental_id, shop_name, timezone, "
+        "frozen_at) VALUES (?, ?, ?, ?)",
+        (rental_id, shop_name, tz_name, _now_text()),
+    )
+
+
+def rental_identity(
+    store: Store, rental_id: int, fallback_name: str, fallback_tz: str
+) -> tuple[str, str]:
+    """The identity a rental's invoice carries: its frozen one, else the shop's."""
+    ensure_tables(store)
+    row = store.fetch_one(
+        "SELECT shop_name, timezone FROM rental_identity WHERE rental_id = ?",
+        (rental_id,),
+    )
+    if row is None:
+        return fallback_name, fallback_tz
+    shop_name, tz_name = str(row["shop_name"]), str(row["timezone"])
+    try:
+        ZoneInfo(tz_name)
+    except (KeyError, ValueError):
+        raise EnvironmentError_(
+            "stored rental identity is not a shop name and timezone "
+            "the shop can read; this is a read error, not an empty shop",
+            code="identity_read_failed",
+        ) from None
+    if not shop_name.strip():
+        raise EnvironmentError_(
+            "stored rental identity is not a shop name and timezone "
+            "the shop can read; this is a read error, not an empty shop",
+            code="identity_read_failed",
+        )
+    return shop_name, tz_name
+
+
+def invoice_issued_at(store: Store, rental_id: int) -> datetime | None:
+    """When a rental's invoice was issued; first opening issues it.
+
+    The invoice is issued on return, so opening it while the kit is
+    still out is a preview and records nothing. Once returned, the
+    first opening records the issue instant — never before the
+    return itself, whose charges the document carries — and that
+    instant wins from then on: later money (a correction, another
+    payment, the last deposit back) belongs to today's balance,
+    never to the document already handed to the customer.
+    """
+    ensure_tables(store)
+    row = store.fetch_one(
+        "SELECT issued_at FROM rental_invoice_issued WHERE rental_id = ?", (rental_id,)
+    )
+    if row is not None:
+        return parse_instant(str(row["issued_at"]), field="issued_at")
+    rental = store.fetch_one("SELECT status, returned_at FROM rentals WHERE id = ?", (rental_id,))
+    if rental is None or rental["status"] != "returned" or not rental["returned_at"]:
+        return None
+    # Returned outside this screen: opening the invoice issues it.
+    issued = max(utc_now(), parse_instant(str(rental["returned_at"]), field="returned_at"))
+    record_invoice_issued(store, rental_id, issued)
+    row = store.fetch_one(
+        "SELECT issued_at FROM rental_invoice_issued WHERE rental_id = ?", (rental_id,)
+    )
+    assert row is not None
+    return parse_instant(str(row["issued_at"]), field="issued_at")
+
+
+def record_invoice_issued(store: Store, rental_id: int, issued_at: datetime) -> None:
+    """Pin a rental's invoice issue instant; the first pin wins."""
+    ensure_tables(store)
+    store.connection.execute(
+        "INSERT OR IGNORE INTO rental_invoice_issued(rental_id, issued_at) VALUES (?, ?)",
+        (rental_id, format_instant(issued_at)),
+    )
 
 
 def shop_settings(store: Store) -> dict[str, Any] | None:
@@ -210,7 +346,14 @@ def _refuse_locked_setting(
         )
 
 
-def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
+def save_shop_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
+    """Save the shop setup; the one writer the screen and the CLI share.
+
+    Every value is required and none is defaulted: name, timezone,
+    currency, tax percent and payment terms are the shop's own, and
+    the locked-setting and pinning rules below guard recorded money
+    whichever door the change comes through.
+    """
     name = _required(form, "name", "shop name")
     tz_name = _required(form, "timezone", "timezone")
     try:
@@ -301,6 +444,22 @@ def _save_settings(store: Store, actor: str, form: Form) -> dict[str, Any]:
                 "INSERT OR IGNORE INTO rental_tax(rental_id, tax_percent, frozen_at) "
                 "SELECT id, ?, ? FROM rentals",
                 (int(previous["tax_percent"]), _now_text()),
+            )
+        if previous is not None and int(previous["terms_days"]) != terms:
+            # Same pin for the payment terms: an issued invoice keeps
+            # the due date the customer was given.
+            conn.execute(
+                "INSERT OR IGNORE INTO rental_terms(rental_id, terms_days, frozen_at) "
+                "SELECT id, ?, ? FROM rentals",
+                (int(previous["terms_days"]), _now_text()),
+            )
+        if previous is not None and (
+            str(previous["name"]) != name or str(previous["timezone"]) != tz_name
+        ):
+            conn.execute(
+                "INSERT OR IGNORE INTO rental_identity(rental_id, shop_name, "
+                "timezone, frozen_at) SELECT id, ?, ?, ? FROM rentals",
+                (str(previous["name"]), str(previous["timezone"]), _now_text()),
             )
         conn.execute(
             "INSERT INTO shop_settings(id, name, timezone, currency, tax_percent, terms_days, "
@@ -413,7 +572,14 @@ def _host_allowed(headers: Form, method: str = "GET") -> bool:
 
 
 def _moment(form: Form, label: str, zone: ZoneInfo) -> datetime:
-    """The form's datetime-local ``at`` in shop time; blank means now."""
+    """The form's datetime-local ``at`` in shop time; blank means now.
+
+    A written shop time that never occurs (the spring-forward gap,
+    or a whole skipped day) or occurs twice (the fall-back hour) is
+    refused by name: storing it under either offset would silently
+    move the money event. Writing the offset explicitly names the
+    instant exactly.
+    """
     text = form.get("at", "").strip()
     if not text:
         return datetime.now(zone)
@@ -421,7 +587,25 @@ def _moment(form: Form, label: str, zone: ZoneInfo) -> datetime:
         parsed = datetime.fromisoformat(text)
     except ValueError:
         raise ValidationError(f"{label} is not a date and time", code="bad_time") from None
-    return parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed.astimezone(zone)
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(zone)
+    first = parsed.replace(tzinfo=zone, fold=0)
+    second = parsed.replace(tzinfo=zone, fold=1)
+    if first.utcoffset() == second.utcoffset():
+        return first
+    occurs = [
+        candidate
+        for candidate in (first, second)
+        if candidate.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) == parsed
+    ]
+    if len(occurs) == 1:
+        return occurs[0]
+    raise ValidationError(
+        f"{label} {text} does not occur once in {zone} on the clock-change "
+        "day; nothing was recorded — write it with an explicit offset, "
+        f"for example {text}+02:00",
+        code="bad_time",
+    )
 
 
 def _day(form: Form, field: str, label: str) -> date:
@@ -626,18 +810,37 @@ class WebApp:
             "repair the database file, then reload."
         )
 
-    def _invoice(self, store: Store, settings: Mapping[str, Any], rental_id: int) -> dict[str, Any]:
-        """A rental's invoice at the rate it was issued at, not today's."""
+    def _invoice(
+        self,
+        store: Store,
+        settings: Mapping[str, Any],
+        rental_id: int,
+        issued_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """A rental's invoice at the rate it was issued at, not today's.
+
+        With ``issued_at`` (the invoice document itself) the figures
+        are the sent invoice's; without it (the balance due today)
+        the whole ledger counts, tax once, as the command reads it.
+        An unpinned rental is before tax, never taxed at today's
+        shop rate by fallback; terms are its frozen terms.
+        """
+        row = store.fetch_one(
+            "SELECT tax_percent FROM rental_tax WHERE rental_id = ?", (rental_id,)
+        )
         return invoices.build_invoice(
             store,
             rental_id,
-            tax_percent=rental_tax_percent(store, rental_id, _tax_percent(settings)),
-            payment_terms_days=int(settings["terms_days"]),
+            tax_percent=int(row["tax_percent"]) if row is not None else None,
+            issued_at=issued_at,
+            payment_terms_days=rental_terms_days(store, rental_id, int(settings["terms_days"])),
         )
 
     def _freeze_tax(self, store: Store, settings: Mapping[str, Any], rental_id: int) -> None:
-        """Pin a rental's invoice to the shop rate in force now."""
+        """Pin a rental's invoice to the shop figures in force now."""
         freeze_rental_tax(store, rental_id, _tax_percent(settings))
+        freeze_rental_terms(store, rental_id, int(settings["terms_days"]))
+        freeze_rental_identity(store, rental_id, str(settings["name"]), str(settings["timezone"]))
 
     def _write_customer(
         self,
@@ -829,7 +1032,7 @@ class WebApp:
         self, store: Store, route: str, form: Form, files: Files
     ) -> tuple[str, dict[str, Any] | None]:
         if route == "/setup":
-            saved = self._act(store, _save_settings, form)
+            saved = self._act(store, save_shop_settings, form)
             return (
                 f"Shop setup saved: {saved['name']} ({saved['timezone']}, "
                 f"{saved['currency']}, tax {saved['tax_percent']}%, payment terms "
@@ -900,6 +1103,24 @@ class WebApp:
             return self._create_booking(store, settings, form)
         if match := _CUSTOMER.match(route):
             return self._customer_action(store, settings, match.group(1), match.group(2), form)
+        if match := _ASSET_READY.match(route):
+            # A return queues the asset in turnaround and booking and
+            # checkout refuse it until marked ready; the screen that
+            # took the return must be able to clear it, or a
+            # screen-only shop can never rent a returned asset again.
+            moment = _moment(form, "ready at", ZoneInfo(str(settings["timezone"])))
+            if moment > utc_now():
+                raise ValidationError(
+                    f"ready time {moment.date().isoformat()} is after today; "
+                    "an asset is marked ready when the cleaning happened, "
+                    "not in advance",
+                    code="future_event",
+                )
+            ready = turnaround.mark_ready(store, self.actor, match.group(1), at=moment)
+            return (
+                f"Asset {ready['asset_code']} marked ready for rent again "
+                f"(in turnaround since {ready['queued_at']})."
+            )
         raise _no_route()
 
     def _customer_action(
@@ -1064,17 +1285,20 @@ class WebApp:
         if required is not None:
             self._require_rental_status(store, rental_id, *required)
         if action == "return":
+            returned_at = _moment(form, "returned at", zone)
             returned = act(
                 rentals.return_rental,
                 rental_id,
-                _moment(form, "returned at", zone),
+                returned_at,
                 damage_cents=_charge_field(form, "damage"),
                 cleaning_cents=_charge_field(form, "cleaning"),
                 note=form.get("note", ""),
             )
             # The invoice is issued on return; pin its tax rate even
-            # when the checkout happened outside this screen.
+            # when the checkout happened outside this screen, and pin
+            # the issue instant so later money cannot rewrite it.
             self._freeze_tax(store, settings, rental_id)
+            record_invoice_issued(store, rental_id, returned_at)
             extra = sum(int(c["amount_cents"]) for c in returned["charges_added"])
             return f"Rental {rental_id} returned" + (
                 f" with {_money(extra, settings)} of extra charges."
@@ -1188,9 +1412,6 @@ class WebApp:
                     code="nothing_paid",
                 )
         else:
-            # Money changing hands settles the invoice at today's rate if
-            # it was never pinned (checkout outside this screen).
-            self._freeze_tax(store, settings, rental_id)
             limit = self._due_cents(store, settings, rental_id)
             if limit <= 0:
                 raise StateError(
@@ -1245,34 +1466,59 @@ class WebApp:
     def _invoice_page(self, store: Store, reservation_id: int) -> str:
         settings = self._settings_or_refuse(store)
         rental_id = self._rental_for(store, reservation_id, {})
-        invoice = self._invoice(store, settings, rental_id)
+        issued_at = invoice_issued_at(store, rental_id)
+        if issued_at is not None:
+            # Issuing the document pins the shop figures it carries
+            # (first pin wins); a preview while out pins nothing.
+            self._freeze_tax(store, settings, rental_id)
+        invoice = self._invoice(store, settings, rental_id, issued_at=issued_at)
         esc, customer = html.escape, invoice["customer"]
-        issued = _shop_time(settings, invoice["issued_at"])
-        due = _shop_time(settings, invoice["due_date"])
+        shop_name, tz_name = rental_identity(
+            store, rental_id, str(settings["name"]), str(settings["timezone"])
+        )
+        issued = webui_pages.shop_time_text(invoice["issued_at"], tz_name)
+        due = webui_pages.shop_time_text(invoice["due_date"], tz_name)
         lines = "".join(
             f"<tr><td>{esc(str(line['label']))}</td><td>{line['count']}</td>"
             f"<td>{_row_money(line, 'amount_cents', settings)}</td></tr>"
             for line in invoice["lines"]
         )
-        totals = "".join(
-            f"{label} {_row_money(invoice, field, settings)}<br>"
-            for label, field in (
-                ("Subtotal", "subtotal_cents"),
-                (f"Tax {invoice['tax_percent']}%:", "tax_cents"),
-                ("Total", "total_cents"),
-                ("Paid", "payments_applied_cents"),
-            )
+        tax_line = (
+            f"Tax {invoice['tax_percent']}%: {_row_money(invoice, 'tax_cents', settings)}<br>"
+            if invoice["tax_percent"] is not None
+            else "Tax: not set (before tax)<br>"
         )
+        totals = (
+            f"Subtotal {_row_money(invoice, 'subtotal_cents', settings)}<br>"
+            + tax_line
+            + f"Total {_row_money(invoice, 'total_cents', settings)}<br>"
+            + f"Paid {_row_money(invoice, 'payments_applied_cents', settings)}<br>"
+        )
+        # Money recorded after the invoice was issued does not
+        # rewrite the document above; it is named separately, at
+        # today's balance due including tax, tax counted once.
+        current = self._invoice(store, settings, rental_id)
+        since = ""
+        if int(current["balance_due_cents"]) != int(invoice["balance_due_cents"]) or int(
+            current["payments_applied_cents"]
+        ) != int(invoice["payments_applied_cents"]):
+            since = (
+                f"<p>Since issue: paid "
+                f"{_row_money(current, 'payments_applied_cents', settings)} in all, "
+                f"balance due now "
+                f"{_row_money(current, 'balance_due_cents', settings)}.</p>"
+            )
         return _html_page(
             f"Invoice {invoice['invoice_number']}",
-            f"<h1>{esc(str(settings['name']))}</h1><h2>Invoice {esc(invoice['invoice_number'])}"
+            f"<h1>{esc(shop_name)}</h1><h2>Invoice {esc(invoice['invoice_number'])}"
             f"</h2><p>Customer: {esc(str(customer['code']))} ({esc(str(customer['name']))})"
             f"<br>Issued: {esc(issued)}<br>Due: {esc(due)} "
             f"({invoice['payment_terms_days']} days)</p>"
             f"<table><tr><th>Charge</th><th>Count</th><th>Amount</th></tr>{lines}</table>"
             f"<p>{totals}"
             f"<strong>Balance due {_row_money(invoice, 'balance_due_cents', settings)}"
-            '</strong></p><p><a href="/">Back to the rental day</a></p>',
+            f"</strong></p>{since}"
+            '<p><a href="/">Back to the rental day</a></p>',
         )
 
     def _import_preview(

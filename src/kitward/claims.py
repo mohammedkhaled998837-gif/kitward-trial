@@ -227,7 +227,11 @@ def reject_claim(store: Store, actor: str, claim_id: int, reason: str = "") -> d
 
 
 def settle_claim(
-    store: Store, actor: str, claim_id: int, settled_at: datetime | None = None
+    store: Store,
+    actor: str,
+    claim_id: int,
+    settled_at: datetime | None = None,
+    taxable: bool | None = None,
 ) -> dict[str, Any]:
     """Settle an approved claim, crediting the rental with the recovery.
 
@@ -238,6 +242,15 @@ def settle_claim(
     ``settlement_charge`` (``None`` when nothing was posted).
     ``settled_at`` defaults to now; pass it when recording a settlement
     after the fact.
+
+    ``taxable`` is mandatory and explicit: whether the settlement
+    credit carries tax, mirroring the tax treatment of the damage
+    charge it offsets. It is never assumed from the kind -- a credit
+    against untaxed damage compensation settled as taxable would
+    shrink the tax base below the rent. Anything but ``True`` or
+    ``False`` (including leaving it out) is refused ``bad_taxable``
+    before anything is written, zero assessment included, and the
+    answer is recorded in the audit detail.
     """
     actor = require_actor(actor)
     claim_id = _checked_id(claim_id, field="claim_id")
@@ -251,6 +264,12 @@ def settle_claim(
         # Stored instants have second precision; truncating would move
         # the settlement silently, so fractional seconds are refused.
         raise ValidationError("settled_at must not carry fractional seconds", code="bad_time")
+    if not isinstance(taxable, bool):
+        raise ValidationError(
+            "taxable must be stated as yes or no: whether the settlement "
+            "credit carries tax, mirroring the damage charge it offsets",
+            code="bad_taxable",
+        )
     settled = settled_at if settled_at is not None else utc_now()
     refuse_future_money_event(store, settled, event="settlement")
     with store.transaction():
@@ -265,6 +284,7 @@ def settle_claim(
                 -assessed_cents,
                 f"claim {claim_id} insurer settlement",
                 event_at=settled,
+                taxable=taxable,
             )
         store.connection.execute(
             "UPDATE claims SET status = 'settled', settled_at = ? WHERE id = ?",
@@ -276,7 +296,8 @@ def settle_claim(
             "claim",
             claim_id,
             f"rental {claim['rental_id']} asset {claim['asset_code']} "
-            f"assessed {assessed_cents} settled {format_instant(settled)}",
+            f"assessed {assessed_cents} settled {format_instant(settled)} "
+            f"taxed {'yes' if taxable else 'no'}",
         )
         result = _claim_row(store, claim_id)
         result["settlement_charge"] = charge
