@@ -282,6 +282,12 @@ def customer_damage_trend_report(call: support.TrendCall) -> Row:
         worsening,
         improving,
     )
+    for key in (
+        "fastest_worsening_customer",
+        "most_improving_customer",
+        "top_damage_customer",
+    ):
+        totals[key] = scoped.chosen_customer_name(totals[key], wanted)
     return scoped.damage_report(
         starts,
         ends,

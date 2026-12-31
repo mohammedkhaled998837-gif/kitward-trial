@@ -1136,8 +1136,8 @@ Run the reports over the same window and prove, in order:
     reserved asset reads on hand in one and unavailable in the
     other. Renewal buckets and cumulative cents reconcile to the
     fleet, growth compares equal windows only, forecast accuracy
-    carries no hindsight, and each working-capital-trend month's
-    flows explain its change exactly.
+    carries no hindsight, and each `report working-capital`
+    month's flows explain its change exactly.
 22. Category, depot and kit profitability net equals the revenue
     breakdown's for the same window, depot operating profit
     equals the waterfall's, and depreciation is the only modelled
@@ -1150,13 +1150,13 @@ Run the reports over the same window and prove, in order:
     exposure are the per-customer sums, and custody was never
     netted into either.
 24. Trend months sum to their window totals — profit, depot
-    revenue, lifetime increments, demand seconds — with partial
+    revenue, damage — with partial
     months flagged and silent months zero; lifecycle attributed
     plus unattributed equals every charge to the instant, and
     staffing and maintenance-budget figures rest on the caller
     mappings supplied, absent entries unrated or unbudgeted,
     never zero.
-25. Revenue-trend gross, credits and net equal revenue's for
+25. Revenue trend gross, credits and net equal revenue's for
     the same window in the asset, customer and category views,
     core plus friction plus other equals net, and kit-attributed
     may exceed the window only through overlapping components.
@@ -1171,24 +1171,23 @@ Run the reports over the same window and prove, in order:
     carries
     hire-time wear with no maintenance. A difference between
     views is a definition to align, not an error to chase.
-27. Demand-trend totals agree across asset, customer, depot,
-    kit and category views for the same window, and
-    utilisation-trend booked plus maintenance plus transfer
-    plus idle equals exposure in every depot, category and
-    asset month, with excluded assets counted beside.
-28. Booking-trend months follow creation, not hire: the
-    customer and depot totals count each booking once at whole
-    quoted value, asset and category quoted shares partition
-    the firm quoted total, and a booking created outside the
-    window never appears because its hire falls inside.
-29. Cancellation-trend rates read on the booking cohort with
-    drafts in the denominator, released days and lost quoted
-    value reconcile to the cancelled bookings, and
+27. `report demand-patterns` totals agree with the booked line
+    time for the same window, and the utilization trend's
+    booked plus maintenance plus transfer plus idle equals
+    exposure in every depot, category and asset month, with
+    excluded assets counted beside.
+28. `report booking-funnel` follows creation, not hire: each
+    booking counts once at whole quoted value, and a booking
+    created outside the window never appears because its hire
+    falls inside.
+29. `report booking-cancellations` rates read on the booking
+    cohort with drafts in the denominator, released days and
+    lost quoted value reconcile to the cancelled bookings, and
     `unknown_notice` is missing evidence, not short notice.
-30. Late-trend expected money is billable days at snapshotted
-    rates and charged money is the ledger's late charges;
-    variance is reported, never netted away, and still-out
-    rentals sit beside the rate, not inside it.
+30. `report late-returns` expected money is billable days at
+    snapshotted rates and charged money is the ledger's late
+    charges; variance is reported, never netted away, and
+    still-out rentals sit beside the rate, not inside it.
 
 Differences that are expected, and are not errors: monthly tax
 rounding against period tax; depot profit's gross against tax gross,

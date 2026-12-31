@@ -11,9 +11,12 @@ never disagree with the statement it was built from.
 Invoice numbers are deterministic: ``INV-<issued year>-<rental id>``
 with the rental id zero-padded to six digits, for example
 ``INV-2026-000123``. Rebuilding an invoice for the same rental in the
-same year yields the same number; the amounts reflect the ledger at
-build time, so an invoice rebuilt after new charges land is a revised
-document under the same number, not a new invoice.
+same year yields the same number. With ``issued_at`` given the amounts
+are the ledger as of that moment — charges, payments and deposit
+movements recorded later do not move a sent invoice's figures — so
+rebuilding it with its original issue instant reproduces the sent
+document; without it the amounts reflect the full ledger at build
+time.
 
 Money is integer cents throughout. Tax is charged on the charges
 recorded as taxed (an addition carries its tax or it does not; a late
@@ -164,7 +167,7 @@ def build_invoice(
         )
     issued = _require_aware(issued_at, field="issued_at") if issued_at is not None else utc_now()
 
-    statement = rental_statement(store, rental_id)
+    statement = rental_statement(store, rental_id, as_of=issued if issued_at is not None else None)
     lines = _grouped_lines(statement["charges"])
     subtotal_cents = int(statement["charges_cents"])
     taxable_cents = sum(

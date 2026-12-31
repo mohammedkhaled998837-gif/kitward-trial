@@ -188,8 +188,18 @@ def test_plan_remainder_and_negative_invoice(tmp_path: Path, capsys: Capsys) -> 
     assert code == 1
     assert status["arrears_cents"] == 3_334
 
-    # A goodwill adjustment outweighing charges: invoice tax floors at 0.
+    # A goodwill adjustment outweighing charges, entered untaxed: the
+    # 25.00 rent stays in the tax base, so tax is 2.50 on it.
     charge_rental_cli(db, capsys, rental_id, "other", "-200.00", note="Goodwill")
+    invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10")
+    assert invoice["subtotal_cents"] == -9_999
+    assert invoice["tax_cents"] == 250
+    assert invoice["total_cents"] == -9_749
+
+    # The same goodwill re-entered taxed carries its tax with it:
+    # the base goes negative and invoice tax floors at 0.
+    charge_rental_cli(db, capsys, rental_id, "other", "200.00", note="Goodwill re-entered")
+    charge_rental_cli(db, capsys, rental_id, "other", "-200.00", note="Goodwill", taxed="yes")
     invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10")
     assert invoice["subtotal_cents"] == -9_999
     assert invoice["tax_cents"] == 0

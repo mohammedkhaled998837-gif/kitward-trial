@@ -59,10 +59,17 @@ def test_closed_month_never_changes(db: str, capsys: Capsys) -> None:
     def statement(start: str, end: str) -> dict:
         return ok("report", "statement", "CUST-1", "--from", start, "--to", end)
 
-    def invoice_months(start: str, end: str) -> list[int]:
+    def revenue_months(start: str, end: str) -> list[int]:
+        # The closed month is read from the revenue trend, customer
+        # scope: December's 16000 never moves whatever January and
+        # February record afterwards.
         report = ok(
             "report",
-            "customer-invoice-trend",
+            "trend",
+            "--metric",
+            "revenue",
+            "--scope",
+            "customer",
             "--from",
             start,
             "--to",
@@ -70,12 +77,16 @@ def test_closed_month_never_changes(db: str, capsys: Capsys) -> None:
             "--customer",
             "CUST-1",
         )
-        return [month["total_cents"] for month in report["customers"][0]["months"]]
+        return [month["net_cents"] for month in report["customers"][0]["months"]]
 
-    def invoice_total(start: str, end: str) -> int:
+    def revenue_total(start: str, end: str) -> int:
         report = ok(
             "report",
-            "customer-invoice-trend",
+            "trend",
+            "--metric",
+            "revenue",
+            "--scope",
+            "customer",
             "--from",
             start,
             "--to",
@@ -83,7 +94,7 @@ def test_closed_month_never_changes(db: str, capsys: Capsys) -> None:
             "--customer",
             "CUST-1",
         )
-        return report["totals"]["total_cents"]
+        return report["totals"]["net_cents"]
 
     december = statement("2025-12-01T00:00:00Z", "2026-01-01T00:00:00Z")
     assert [line["amount_cents"] for line in december["lines"]] == [16000]
@@ -153,37 +164,38 @@ def test_closed_month_never_changes(db: str, capsys: Capsys) -> None:
     assert february["closing_balance_cents"] == 11900
 
     # Quarterly, annual and year-end readings of the same movements.
-    assert invoice_months("2025-12-01T00:00:00Z", "2026-03-01T00:00:00Z") == [
+    assert revenue_months("2025-12-01T00:00:00Z", "2026-03-01T00:00:00Z") == [
         16000,
         0,
         -4100,
     ]
-    assert invoice_total("2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z") == 16000
-    assert invoice_total("2026-01-01T00:00:00Z", "2026-04-01T00:00:00Z") == -4100
-    assert invoice_total("2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z") == 16000
-    assert invoice_total("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z") == -4100
+    assert revenue_total("2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z") == 16000
+    assert revenue_total("2026-01-01T00:00:00Z", "2026-04-01T00:00:00Z") == -4100
+    assert revenue_total("2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z") == 16000
+    assert revenue_total("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z") == -4100
     december = statement("2025-12-01T00:00:00Z", "2026-01-01T00:00:00Z")
     assert december["closing_balance_cents"] == 16000
-    for trend in (
-        "asset-invoice-trend",
-        "category-invoice-trend",
-        "depot-invoice-trend",
-        "kit-invoice-trend",
-    ):
+    for scope in ("asset", "category", "depot", "kit"):
         report = ok(
             "report",
-            trend,
+            "trend",
+            "--metric",
+            "revenue",
+            "--scope",
+            scope,
             "--from",
             "2025-12-01T00:00:00Z",
             "--to",
             "2026-03-01T00:00:00Z",
         )
-        key = "unkitted_total_cents" if trend == "kit-invoice-trend" else "total_cents"
+        # The asset scope names its fleet net net_revenue_cents; the
+        # kit scope's fleet net is the unkitted hire, no kit exists.
+        key = "net_revenue_cents" if scope == "asset" else "net_cents"
         assert [month[key] for month in report["fleet_months"]] == [
             16000,
             0,
             -4100,
-        ], trend
+        ], scope
 
     # A payment that really happened in January, recorded after the
     # February correction, is accepted on its true January date.

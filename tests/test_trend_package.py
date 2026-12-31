@@ -65,12 +65,12 @@ def test_source_readers_return_window_rows() -> None:
 
 def test_package_files_stay_under_600_lines() -> None:
     for path in PACKAGE.rglob("*.py"):
-        assert len(path.read_text().splitlines()) <= 600, path
+        assert len(path.read_text(encoding="utf-8").splitlines()) <= 600, path
 
 
 def test_package_imports_no_underscore_names() -> None:
     for path in PACKAGE.rglob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
@@ -88,17 +88,18 @@ def test_support_modules_define_no_unused_functions() -> None:
         *sorted((PACKAGE / "scopes").glob("*.py")),
     ]
     corpus = {
-        path: path.read_text() for path in [*root.glob("src/**/*.py"), *root.glob("tests/**/*.py")]
+        path: path.read_text(encoding="utf-8")
+        for path in [*root.glob("src/**/*.py"), *root.glob("tests/**/*.py")]
     }
     unused = []
     for path in support:
-        for node in ast.parse(path.read_text()).body:
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
             if isinstance(node, ast.FunctionDef):
                 pattern = re.compile(rf"\b{re.escape(node.name)}\b")
                 refs = sum(
                     len(pattern.findall(text)) for other, text in corpus.items() if other != path
                 )
-                internal = len(pattern.findall(path.read_text())) - 1
+                internal = len(pattern.findall(path.read_text(encoding="utf-8"))) - 1
                 if refs == 0 and internal == 0:
                     unused.append(f"{path.name}:{node.lineno} {node.name}")
     assert unused == []

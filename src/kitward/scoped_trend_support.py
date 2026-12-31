@@ -506,6 +506,13 @@ def select_entries(
     return selected, truncated
 
 
+def chosen_customer_name(name: Any, wanted: str | None) -> Any:
+    """A fleet customer name beside a chosen customer: the chosen
+    customer's own name, or None when the name is another customer's.
+    With no customer chosen the name stands as computed."""
+    return name if wanted is None or name == wanted else None
+
+
 def month_head(
     year: int,
     month: int,

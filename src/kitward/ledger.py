@@ -391,19 +391,30 @@ def customer_balance_cents(store: Store, customer_code: str) -> int:
     return balance_for_customer_id(store, int(customer["id"]))
 
 
-def rental_statement(store: Store, rental_id: int) -> dict[str, Any]:
+def rental_statement(store: Store, rental_id: int, as_of: datetime | None = None) -> dict[str, Any]:
     """Full statement for one rental: lines, charges, payments and totals.
 
     ``payments_cents`` is net of ordinary refunds and excludes deposits
     and deposit refunds alike, so ``balance_cents`` is exactly
     ``charges_cents - payments_cents`` and refunding a deposit leaves
     both figures unchanged.
+
+    With ``as_of`` only charges, payments and deposit movements
+    recorded at or before that moment count, so a document issued
+    then (an invoice rebuilt with its original ``issued_at``) keeps
+    its figures after later movements land. Without it the statement
+    is the full ledger, exactly as before.
     """
     rental_id = _checked_id(rental_id, field="rental_id")
     rental = rental_row(store, rental_id)
-    charges = store.fetch_all("SELECT * FROM charges WHERE rental_id = ? ORDER BY id", (rental_id,))
+    as_of_text = format_instant(as_of) if as_of is not None else None
+    charges = store.fetch_all(
+        "SELECT * FROM charges WHERE rental_id = ? AND (? IS NULL OR created_at <= ?) ORDER BY id",
+        (rental_id, as_of_text, as_of_text),
+    )
     payments = store.fetch_all(
-        "SELECT * FROM payments WHERE rental_id = ? ORDER BY id", (rental_id,)
+        "SELECT * FROM payments WHERE rental_id = ? AND (? IS NULL OR created_at <= ?) ORDER BY id",
+        (rental_id, as_of_text, as_of_text),
     )
     charges_cents = sum(int(charge["amount_cents"]) for charge in charges)
     # Net settlement is the negative of the balance effect: custody
@@ -413,13 +424,17 @@ def rental_statement(store: Store, rental_id: int) -> dict[str, Any]:
         for payment in payments
     )
     statement = dict(rental)
+    if as_of_text is not None and str(rental["checked_out_at"]) > as_of_text:
+        statement["deposit_held_cents"] = 0
     statement["lines"] = reservation_lines(store, int(rental["reservation_id"]))
     statement["charges"] = charges
     statement["payments"] = payments
     statement["charges_cents"] = charges_cents
     statement["payments_cents"] = payments_cents
     statement["balance_cents"] = charges_cents - payments_cents
-    refunded, applied, refundable, _cash, over_refunded = _deposit_position(store, rental_id)
+    refunded, applied, refundable, _cash, over_refunded = _deposit_position(
+        store, rental_id, as_of=as_of_text
+    )
     statement["deposit_refunded_cents"] = refunded
     statement["deposit_applied_cents"] = applied
     statement["deposit_remaining_cents"] = refundable
@@ -448,13 +463,15 @@ def deposit_applied_positions(store: Store) -> dict[int, tuple[int, int]]:
     return {rental_id: _applied_from_rows(rows) for rental_id, rows in by_rental.items()}
 
 
-def _deposit_position(store: Store, rental_id: int) -> tuple[int, int, int, int, int]:
+def _deposit_position(
+    store: Store, rental_id: int, as_of: str | None = None
+) -> tuple[int, int, int, int, int]:
     """(custody marker out, applied, refundable, cash back, over-refunded).
 
     Delegates to :func:`kitward.deposit_balance.deposit_balance`, the
     one computation every surface reads.
     """
-    balance = deposit_balance(store, rental_id)
+    balance = deposit_balance(store, rental_id, as_of=as_of)
     return (
         balance["custody_out_cents"] - balance["adjustment_cents"],
         balance["applied_cents"],

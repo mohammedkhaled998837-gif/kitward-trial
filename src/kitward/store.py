@@ -339,6 +339,22 @@ def shop_today(store: Store) -> date:
     return utc_now().astimezone(_shop_zone(store)).date()
 
 
+def money_event_at_or_today(store: Store, event_at: datetime) -> datetime:
+    """A scheduled money event's date: its own day, never after today.
+
+    A trip that already happened keeps its trip day, so its fee
+    lands in that month however late it is recorded; a trip still
+    to come is charged today, the day the money is recorded, at
+    the trip's own time of day in the shop timezone.
+    """
+    zone = _shop_zone(store)
+    local = event_at.astimezone(zone)
+    today = shop_today(store)
+    if local.date() <= today:
+        return event_at
+    return datetime.combine(today, local.timetz())
+
+
 def refuse_future_money_event(store: Store, event_at: datetime, *, event: str) -> None:
     """Refuse a money event dated after today in the shop timezone.
 

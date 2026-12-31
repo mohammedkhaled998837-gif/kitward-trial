@@ -4,24 +4,21 @@ Kitward is a single-file-database command-line tool for equipment rental
 operations. It is layered so that each rule has exactly one home and a
 change to a rule touches one module:
 
-Trend reports share one package, `trend`: `trend.sources` holds one
-reader per source (charges, payments, deposits, reservations,
-maintenance), `trend.scopes` one attribution function per scope,
-`trend.report` the month/trend/ranking/totals calculation once, and
-`trend.metrics` one file per metric (`trend.metrics.tax`,
-`trend.metrics.charge`, `trend.metrics.booking`,
-`trend.metrics.profit`, `trend.metrics.damage`,
-`trend.metrics.utilization`, `trend.metrics.late`,
-`trend.metrics.maintenance`, `trend.metrics.cancellation`,
-`trend.metrics.deposit`, `trend.metrics.payment`,
-`trend.metrics.discount`, `trend.metrics.demand`,
-`trend.metrics.balance`, `trend.metrics.insurance`,
-`trend.metrics.warranty`, `trend.metrics.revenue`,
-`trend.metrics.invoice`, `trend.metrics.profitability`,
-`trend.metrics.working_capital`, `trend.metrics.lifetime`) with only that metric's fields and meanings.
-Seven metric files are still over 600 lines (`balance`, `cancellation`,
-`demand`, `deposit`, `discount`, `late`, `maintenance`); every other
-file in the package is under 600 lines.
+Trend reports share one package, `trend`, behind one command,
+`report trend --metric M --scope S`, over four metrics: revenue,
+profit, utilization and damage. `trend.sources` holds one reader
+per source (`trend.sources.charges`, `trend.sources.payments`,
+`trend.sources.maintenance`), `trend.scopes` the attribution
+functions (`trend.scopes.asset`, `trend.scopes.customer`,
+`trend.scopes.cells`), `trend.report` the month/trend/ranking/totals
+calculation once, and `trend.metrics` one file per metric
+(`trend.metrics.revenue`, `trend.metrics.profit`,
+`trend.metrics.utilization`, `trend.metrics.damage`) with only that
+metric's fields and meanings; `trend.revenue_customer` holds the
+customer-scope revenue read. Every file in the package is under
+600 lines. The seventeen former metrics were removed; each topic
+keeps its ordinary report, and `trend_registry` refuses a removed
+metric by name.
 
 ```
 kitward.cli                 entry point, global options, infrastructure

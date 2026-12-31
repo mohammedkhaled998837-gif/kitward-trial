@@ -3,7 +3,7 @@
 Three stories the earlier suites do not cover: discount
 effectiveness comparing a full-price booking with a shallow
 discount; payment risk scoring a part-paid balance against its
-credit limit; and the working-capital trend explaining a month's
+credit limit; and the working-capital report explaining a month's
 movement from its recorded flows, beside category profitability
 on the same hire.
 """
@@ -199,7 +199,7 @@ def test_payment_risk_scores_part_paid_balance(
     assert later_row["expected_loss_cents"] == 885
 
 
-def test_working_capital_trend_explains_the_month(db: str, capsys: Capsys) -> None:
+def test_working_capital_report_explains_the_month(db: str, capsys: Capsys) -> None:
     seed_cli(db, capsys, credit_limit="100.00")
 
     # The same part-paid December hire: 50.00 billed, 20.00 cash,
@@ -222,20 +222,20 @@ def test_working_capital_trend_explains_the_month(db: str, capsys: Capsys) -> No
     # moves 0.00 to 30.00, and the flows explain it exactly:
     # billed 50.00 less settlements 20.00, less deposits taken
     # 100.00, plus deposit refunds 100.00, is 30.00.
-    trend = report_cli(
+    # The month-end position from report working-capital, its
+    # December flows from report cash-flow: the same hand numbers.
+    report = report_cli(
         db,
         capsys,
-        "trend",
-        "--metric",
         "working-capital",
-        "--scope",
-        "shop",
         "--at",
         "2026-12-31T23:59:59Z",
         "--months",
         "3",
+        "--trailing-days",
+        "31",
     )
-    points = {point["month"]: point for point in trend["points"]}
+    points = {point["as_of"][:7]: point for point in report["trend"]}
     assert points["2026-10"]["net_working_capital_cents"] == 0
     assert points["2026-11"]["net_working_capital_cents"] == 0
     december = points["2026-12"]
@@ -243,27 +243,42 @@ def test_working_capital_trend_explains_the_month(db: str, capsys: Capsys) -> No
     assert december["deposit_custody_held_cents"] == 0
     assert december["net_working_capital_cents"] == 3_000
     assert december["change_cents"] == 3_000
-    assert december["billed_net_cents"] == 5_000
-    assert december["cash_payments_cents"] == 2_000
-    assert december["settlements_cents"] == 2_000
-    assert december["deposits_taken_cents"] == 10_000
-    assert december["deposit_refunds_cents"] == 10_000
-    assert december["explained_change_cents"] == 3_000
-    assert december["unexplained_cents"] == 0
-    assert december["collection_percent"] == 40.0
-    assert december["receivables_days"] == 18.6
 
-    totals = trend["totals"]
-    assert totals["opening_net_working_capital_cents"] == 0
-    assert totals["closing_net_working_capital_cents"] == 3_000
-    assert totals["total_change_cents"] == 3_000
-    assert totals["direction"] == "improving"
-    assert totals["billed_net_cents"] == 5_000
-    assert totals["cash_payments_cents"] == 2_000
-    assert totals["deposits_taken_cents"] == 10_000
-    assert totals["deposit_refunds_cents"] == 10_000
-    assert totals["unexplained_cents"] == 0
-    assert totals["closing_receivables_cents"] == 3_000
+    flows = report_cli(
+        db,
+        capsys,
+        "cash-flow",
+        "--from",
+        "2026-12-01T00:00:00Z",
+        "--to",
+        "2027-01-01T00:00:00Z",
+    )["totals"]
+    assert flows["billed_net_cents"] == 5_000
+    assert flows["payments_in_cents"] == 2_000
+    assert flows["deposits_in_cents"] == 10_000
+    assert flows["deposit_refunds_out_cents"] == 10_000
+    # Billed less settlements, less deposits taken, plus deposit
+    # refunds explains December's whole 30.00 movement.
+    explained = (
+        flows["billed_net_cents"]
+        - flows["payments_in_cents"]
+        - flows["deposits_in_cents"]
+        + flows["deposit_refunds_out_cents"]
+    )
+    assert explained == 3_000
+    assert december["change_cents"] - explained == 0
+    assert flows["collection_percent"] == 40.0
+    assert report["totals"]["days_sales_outstanding"] == 18.6
+
+    totals = report["totals"]
+    assert points["2026-10"]["net_working_capital_cents"] == 0
+    assert totals["net_working_capital_cents"] == 3_000
+    assert (
+        totals["net_working_capital_cents"] - points["2026-10"]["net_working_capital_cents"]
+        == 3_000
+    )
+    assert totals["trailing_billed_net_cents"] == 5_000
+    assert totals["receivables_cents"] == 3_000
 
     # Category profitability reads the same hire by recording
     # instant: 50.00 of net revenue in TOOLS, no maintenance or

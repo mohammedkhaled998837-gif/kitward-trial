@@ -1042,22 +1042,21 @@ whoever operates it (see Install and Docker above).
 
 The duplication ceiling is 28.0% filtered duplicate lines over `src`
 and `tests` (`tools/duplication.py --max-filtered-percent 28.0`), and
-it is not met yet: measured on 2026-12-30 the release tree stands at
-31.9988% (64,282 of 200,889 filtered lines), so that CI gate fails
-honestly. The ceiling is not raised, no files are excluded, and lines
-are never packed or formatting suppressed to move the counter; the
-number sent is the real number after `ruff format`. It is stuck
-because most of what remains is the trend report families — 91
-reports behind 182 commands built from the same shapes. Unifying the
-shared data loaders and row builders yields roughly 1,500 lines of
-the roughly 7,600 that reaching 28.0% needs. A separate branch merges
-those reports into one `trend` command with metric and scope choices
-and every existing number preserved; rounds of real unification on
-that branch reached about 29.99% and then stalled (one round lowered
-the figure by 0.0045 points, the next raised it), so those rounds
-have stopped. Closing the rest of the gap means removing commands,
-which removes capability, and that is an owner decision that has not
-been taken; nothing has been removed to make the number smaller.
+it is met: measured on the release tree it stands at 27.8580%
+(47,260 of 169,646 filtered lines). The ceiling is not raised, no
+files are excluded, and lines are never packed or formatting
+suppressed to move the counter; the number sent is the real number
+after `ruff format`. It got there by merging the old trend report
+families into one `trend` command — `report trend --metric M
+--scope S` — and then keeping four monthly trend metrics, revenue,
+profit, utilization and damage, with every surviving number
+preserved. The other seventeen metrics (balance, booking,
+cancellation, charge, demand, deposit, discount, insurance,
+invoice, late, lifetime, maintenance, payment, profitability, tax,
+warranty and working-capital) were removed by the owner's decision
+because each topic already has an ordinary report; asking for a
+removed metric is refused by name, with the four remaining metrics
+and that ordinary report named in the refusal.
 
 See `CONTRIBUTING.md` for the rules of the codebase (integer cents, aware
 UTC times, one transaction and audit row per mutation, typed errors).

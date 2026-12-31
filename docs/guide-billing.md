@@ -815,7 +815,7 @@ customer never billed is unrated, never zero. Expected loss
 weights the balance owed by the exact score, and deposit
 custody is reported beside the score, never netted into it.
 
-`working-capital-trend` closes each of the last months with
+`report working-capital` closes each of the last months with
 the operating snapshot — receivables and over-refunded custody
 as current assets, deposit custody and customer credit as
 current liabilities — and explains every month's movement
@@ -845,7 +845,7 @@ part-paid — 50.00 billed, 20.00 cash, deposit refunded whole,
 **19.5**, the watch band: exposure 7.5 of 25, settlement
 speed 12 of 20 (60% not paid in cash), arrears and overdue
 nothing while the lot is current, expected loss **5.85**.
-And that December closes the working-capital trend with
+And that December closes the working-capital report with
 30.00 of receivables and no custody: net working capital
 moves 0.00 to 30.00, explained exactly by billed 50.00 less
 settlements 20.00, less deposits taken 100.00, plus deposit
@@ -862,7 +862,7 @@ back into the customer's hands:
 ```sh
 kitward --db kitward.db report revenue-growth \
     --from 2026-01-01T00:00:00Z --to 2027-01-01T00:00:00Z
-kitward --db kitward.db report customer-revenue-trend \
+kitward --db kitward.db report trend --metric revenue --scope customer \
     --from 2026-01-01T00:00:00Z --to 2027-01-01T00:00:00Z
 kitward --db kitward.db report customer-wallet
 ```
@@ -916,11 +916,11 @@ The profit trends cut the profit views above by UTC month, each
 stating its basis so the same cents reconcile across all of them:
 
 ```sh
-kitward --db kitward.db report depot-profit-trend \
+kitward --db kitward.db report trend --metric profit --scope depot \
     --from 2026-01-01T00:00:00Z --to 2027-01-01T00:00:00Z
-kitward --db kitward.db report customer-profit-trend \
+kitward --db kitward.db report trend --metric profit --scope customer \
     --from 2026-01-01T00:00:00Z --to 2027-01-01T00:00:00Z
-kitward --db kitward.db report asset-booking-trend \
+kitward --db kitward.db report booking-funnel \
     --from 2026-10-01T00:00:00Z --to 2027-01-01T00:00:00Z
 ```
 
@@ -942,16 +942,13 @@ compares the least-squares slope of monthly profit with mean
 absolute profit; fewer than two active months reads
 `insufficient_data`, never a verdict from one month.
 
-The booking trends read the order book instead of the ledger:
-bookings counted in the month the reservation was **created**,
-whatever its current status, with the status split beside the
-count so growth built on drafts or cancellations is visible.
-Booked time and quoted cents cover confirmed and fulfilled
-bookings only, quoted splitting evenly across lines. The asset,
-customer, depot, kit and category views share that basis; a kit
-booking is whole when it touches every component and partial
-otherwise. Trend is read on bookings per day of month exposure,
-so short and partial months are not punished.
+`report booking-funnel` reads the order book instead of the
+ledger: bookings counted in the window the reservation was
+**created** in, whatever its current status, with the status
+split beside the count so growth built on drafts or
+cancellations is visible. Booked time and quoted cents cover
+confirmed and fulfilled bookings only, quoted splitting evenly
+across lines.
 
 One ledger shows both. A generator at 100.00 and a drill at
 40.00 a day, hired together as a kit for two days, bill rental
@@ -972,51 +969,52 @@ depreciation. The kit trend reads 300.00 whole-kit and 40.00
 partial. And the order book behind it all is two bookings
 created in one month — the generator booked once carrying
 140.00 of quote, the drill twice carrying 180.00 — however the
-damage, credit and write-off later moved the billing.
+damage, credit and write-off later moved the billing; the
+booking funnel reads that same creation cohort.
 
-## Cancellation, late and damage trends
+## Cancellations, late returns and the damage trend
 
-Three trend families follow the friction in billing — bookings
-that never happened, returns that came back late, returns that
-came back damaged — each on a stated cohort so the rates have
-honest denominators:
+Three reports follow the friction in billing — bookings that
+never happened, returns that came back late, returns that came
+back damaged — each on a stated cohort so the rates have honest
+denominators. Cancellations and late returns are ordinary
+window reports; damage keeps a monthly trend:
 
 ```sh
-kitward --db kitward.db report customer-cancellation-trend \
+kitward --db kitward.db report booking-cancellations \
     --from 2026-10-01T00:00:00Z --to 2027-01-01T00:00:00Z
-kitward --db kitward.db report customer-late-trend \
+kitward --db kitward.db report late-returns \
     --from 2026-12-01T00:00:00Z --to 2027-03-01T00:00:00Z
-kitward --db kitward.db report customer-damage-trend \
+kitward --db kitward.db report trend --metric damage --scope customer \
     --from 2026-12-01T00:00:00Z --to 2027-03-01T00:00:00Z
 ```
 
-The cancellation trends read the order book by creation month,
-like the booking trends: lost is cancelled plus expired over
-every booking created in the window, drafts included in the
-denominator and shown beside it, so a rate cannot be flattered
-by leaving bookings unconfirmed. Quoted cents lost and the
-asset time released sit beside the rate, and notice is read
-from the cancellation audit row — a booking cancelled without
-one reads `unknown_notice`, never an invented figure. The late
-and damage trends read the returned cohort by return month
-instead: late is at least one billable day past due plus the
-two-hour grace, with within-grace and early returns counted
-beside the rate, and expected late money (billable days at
-each line's snapshotted rate) beside charged money, the
-variance reported rather than explained away. A return is
-damaged when its rental carries a positive damage charge,
-whenever recorded; gross, credits and net stay apart, and a
-later credit does not un-damage the return. Rentals still out
-past due, and damage already charged on rentals still out,
-sit beside those trends and never inside their rates. The
-cancellation and late families have asset, customer, depot,
-kit and category views on the same basis, and the damage
-views follow it too — line views count a multi-asset hire
-once per line and split its money evenly across the lines —
-and direction is read on the monthly rate over booked or
-returned months only: a month with no bookings or returns has
-no rate rather than zero, and fewer than three such months
-reads `insufficient_data`.
+`report booking-cancellations` reads the order book by
+creation window, like the booking funnel: lost is cancelled
+plus expired over every booking created in the window, drafts
+included in the denominator and shown beside it, so a rate
+cannot be flattered by leaving bookings unconfirmed. Quoted
+cents lost and the asset time released sit beside the rate,
+and notice is read from the cancellation audit row — a booking
+cancelled without one reads `unknown_notice`, never an
+invented figure. `report late-returns` and the damage trend
+read the returned cohort by return window or month instead:
+late is at least one billable day past due plus the two-hour
+grace, with within-grace and early returns counted beside the
+rate, and expected late money (billable days at each line's
+snapshotted rate) beside charged money, the variance reported
+rather than explained away. A return is damaged when its
+rental carries a positive damage charge, whenever recorded;
+gross, credits and net stay apart, and a later credit does
+not un-damage the return. Rentals still out past due, and
+damage already charged on rentals still out, sit beside those
+reports and never inside their rates. The damage trend has
+asset, customer, depot, kit and category scopes on the same
+basis — line scopes count a multi-asset hire once per line
+and split its money evenly across the lines — and its
+direction is read on the monthly rate over returned months
+only: a month with no returns has no rate rather than zero,
+and fewer than three such months reads `insufficient_data`.
 
 One ledger shows all three. A generator at 100.00 and a drill
 at 40.00 a day, hired together as a kit for two days, come back
@@ -1027,18 +1025,14 @@ credit and a 5.00 damage credit: 575.00 net, settled with
 alone for a day returns an hour late, inside grace. Behind
 them sit a confirmed generator booking the kit customer then
 cancelled, quoted 100.00, and a drill draft never confirmed.
-The customer cancellation trend reads four bookings created
-in the month, one cancelled — 25% — quoted 460.00 with 100.00
-cancelled and one asset-day released; the kit customer alone
-is one of two, the draft keeping the other customer's
-denominator honest. Per asset the kit booking counts on both
-lines, so five line-bookings carry the same cancellation.
-The late trend reads two December returns, one late: two late
-days, expected and charged both 280.00, the grace return
-beside the rate. Per asset, expected follows each line's rate
-— 200.00 and 80.00 — while the charged 280.00 splits evenly,
-so variance is −60.00 on the generator and +60.00 on the
-drill, zero in total. The damage trend reads one damaged
+The booking-cancellations report reads four bookings created
+in the window, one cancelled — 25% — quoted 460.00 with
+100.00 cancelled and one asset-day released; the kit customer
+alone is one of two, the draft keeping the other customer's
+denominator honest. The late-returns report reads two
+December returns, one late: two late days, expected and
+charged both 280.00, the grace return beside the rate. The
+damage trend reads one damaged
 return of two, gross 20.00, credits 5.00, net **15.00**; per
 asset the gross and credit split evenly, 10.00 and −2.50 a
 line, netting 7.50 each. The goodwill credit and the cleaning

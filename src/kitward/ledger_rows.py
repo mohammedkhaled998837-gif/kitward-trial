@@ -17,7 +17,7 @@ from typing import Any
 
 from kitward.errors import ConflictError, NotFoundError, ValidationError
 from kitward.money import format_money, require_cents
-from kitward.store import Store, coded_row, row_or_refuse, utc_now
+from kitward.store import Store, coded_row, refuse_future_money_event, row_or_refuse, utc_now
 from kitward.timeparse import format_instant
 from kitward.validation import MAX_ID as MAX_ID
 from kitward.validation import checked_choice as checked_choice
@@ -204,16 +204,18 @@ def customer_row(store: Store, customer_code: str) -> dict[str, Any]:
     )
 
 
-def _event_text(event_at: datetime | None) -> str:
-    """The movement's own instant; write time only when it is the event."""
+def _event_text(store: Store, event_at: datetime | None, *, event: str) -> str:
+    """The movement's own instant; write time only when it is the event.
+
+    A date handed in from outside is a money event that already
+    happened, so it refuses after today in the shop timezone here,
+    in the one row write every charge and payment passes through:
+    a payment, refund or charge dated tomorrow changes zero rows,
+    whichever command or screen recorded it.
+    """
     if event_at is None:
         return format_instant(utc_now())
-    if not isinstance(event_at, datetime) or event_at.tzinfo is None:
-        raise ValidationError(
-            "event_at must be an aware datetime with an explicit offset", code="bad_time"
-        )
-    if event_at.microsecond:
-        raise ValidationError("event_at must not carry fractional seconds", code="bad_time")
+    refuse_future_money_event(store, event_at, event=event)
     return format_instant(event_at)
 
 
@@ -261,7 +263,14 @@ def insert_charge(
         store,
         "INSERT INTO charges(rental_id, kind, amount_cents, note, created_at, taxable) "
         "VALUES (?, ?, ?, ?, ?, ?)",
-        (rental_id, kind, amount_cents, note, _event_text(event_at), int(taxable)),
+        (
+            rental_id,
+            kind,
+            amount_cents,
+            note,
+            _event_text(store, event_at, event="charge"),
+            int(taxable),
+        ),
         "SELECT * FROM charges WHERE id = ?",
     )
 
@@ -335,7 +344,7 @@ def insert_payment_row(
             amount_cents,
             method,
             note,
-            _event_text(event_at),
+            _event_text(store, event_at, event=kind),
         ),
         "SELECT p.*, c.code AS customer_code FROM payments p "
         "JOIN customers c ON c.id = p.customer_id WHERE p.id = ?",
@@ -393,11 +402,14 @@ def balance_for_customer_id(store: Store, customer_id: int) -> int:
     return total
 
 
-def deposit_refunded_cents(store: Store, rental_id: int) -> int:
+def deposit_refunded_cents(store: Store, rental_id: int, as_of: str | None = None) -> int:
     rental_id = checked_id(rental_id, field="rental_id")
     # Python sum for the same int64-overflow reason as the balance.
+    # ``as_of`` is a stored-instant text bound: refunds recorded after
+    # it do not count, so a document issued then keeps its figures.
     rows = store.fetch_all(
-        "SELECT note, amount_cents FROM payments WHERE rental_id = ? AND kind = 'refund'",
-        (rental_id,),
+        "SELECT note, amount_cents FROM payments WHERE rental_id = ? AND kind = 'refund' "
+        "AND (? IS NULL OR created_at <= ?)",
+        (rental_id, as_of, as_of),
     )
     return sum(int(row["amount_cents"]) for row in rows if is_deposit_refund(row["note"]))

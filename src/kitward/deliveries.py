@@ -56,7 +56,7 @@ from kitward.deliveries_lifecycle import (
 )
 from kitward.errors import ConflictError, StateError, ValidationError
 from kitward.ledger import insert_charge, rental_row
-from kitward.store import Store, utc_now
+from kitward.store import Store, money_event_at_or_today, utc_now
 from kitward.timeparse import format_instant, parse_instant
 from kitward.timeparse import require_day as _require_day
 from kitward.validation import require_actor, require_text
@@ -87,7 +87,10 @@ def schedule_delivery(
     """Schedule a delivery or collection against a rental that is out.
 
     See the module docstring for the timing and duplicate rules. A
-    positive ``fee_cents`` is charged to the rental immediately; the
+    positive ``fee_cents`` is charged to the rental immediately: a
+    trip already past keeps its trip day, and tomorrow's trip is
+    dated today, so scheduling it never records money before it
+    happens; the
     returned row carries that charge under ``charge`` (``None`` when the
     trip is free).
     """
@@ -156,7 +159,7 @@ def schedule_delivery(
                 "delivery",
                 fee_cents,
                 f"delivery {delivery_id} {kind} fee",
-                event_at=scheduled_at,
+                event_at=money_event_at_or_today(store, scheduled_at),
             )
         store.audit(
             actor,

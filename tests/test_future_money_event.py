@@ -34,7 +34,15 @@ from conftest import (
     seed_registry_fleet,
     unchanged,
 )
-from kitward import bookings, claims, deposit_instalments, ledger, rental_swap, rentals
+from kitward import (
+    bookings,
+    claims,
+    deliveries,
+    deposit_instalments,
+    ledger,
+    rental_swap,
+    rentals,
+)
 from kitward.errors import ValidationError
 from kitward.store import Store, shop_today
 
@@ -161,6 +169,123 @@ def test_deposit_instalment_tomorrow_refuses_and_today_lands(store: Store, actor
     )
     assert status["paid_on_account_cents"] == 7_500
     assert status["remaining_before_checkout_cents"] == 42_500
+
+
+def test_payment_refund_and_charge_after_today_refuse(store: Store, actor: str) -> None:
+    # Case 3 figures: a 25.00 payment, a 13.00 refund and a 3.00 charge
+    # dated 2027-01-15 were accepted and moved the balance; checkout
+    # alone refused. Hand figures: checkout today charges 200.00, so
+    # the balance is 200.00 before and after each future refusal.
+    # Paying 225.00 today overpays by 25.00 (balance -25.00); the
+    # future 13.00 refund refuses, refunding 13.00 today leaves
+    # -12.00, and a 3.00 charge today leaves -9.00.
+    seed_registry_fleet(store, actor, ["GEN-1"])
+    rental = rentals.checkout(store, actor, confirmed(store, actor), START)
+    future = datetime(2027, 1, 15, 10, 0, tzinfo=timezone.utc)
+    assert ledger.customer_balance_cents(store, "CUST-1") == 20_000
+    with (
+        unchanged(store, all_tables_snapshot),
+        raises_code(ValidationError, "future_money_event") as caught,
+    ):
+        ledger.record_payment(
+            store, actor, "CUST-1", 2_500, rental_id=rental["id"], event_at=future
+        )
+    assert "2027-01-15" in str(caught.value)
+    assert "2026-02-02" in str(caught.value)
+    assert ledger.customer_balance_cents(store, "CUST-1") == 20_000
+    with (
+        unchanged(store, all_tables_snapshot),
+        raises_code(ValidationError, "future_money_event") as caught,
+    ):
+        ledger.add_charge(store, actor, rental["id"], "other", 300, event_at=future, taxable=False)
+    assert "2027-01-15" in str(caught.value)
+    assert "2026-02-02" in str(caught.value)
+    assert ledger.customer_balance_cents(store, "CUST-1") == 20_000
+
+    ledger.record_payment(store, actor, "CUST-1", 22_500, rental_id=rental["id"], event_at=START)
+    assert ledger.customer_balance_cents(store, "CUST-1") == -2_500
+    with (
+        unchanged(store, all_tables_snapshot),
+        raises_code(ValidationError, "future_money_event") as caught,
+    ):
+        ledger.record_payment(
+            store,
+            actor,
+            "CUST-1",
+            1_300,
+            kind="refund",
+            rental_id=rental["id"],
+            event_at=future,
+        )
+    assert "2027-01-15" in str(caught.value)
+    assert "2026-02-02" in str(caught.value)
+    assert ledger.customer_balance_cents(store, "CUST-1") == -2_500
+
+    ledger.record_payment(
+        store, actor, "CUST-1", 1_300, kind="refund", rental_id=rental["id"], event_at=START
+    )
+    assert ledger.customer_balance_cents(store, "CUST-1") == -1_200
+    ledger.add_charge(store, actor, rental["id"], "other", 300, event_at=START, taxable=False)
+    assert ledger.customer_balance_cents(store, "CUST-1") == -900
+
+
+def test_scheduling_tomorrow_delivery_charges_fee_on_recording_day(
+    store: Store, actor: str
+) -> None:
+    # The fee is charged immediately when the job is scheduled, so
+    # its money date is today (pinned 2026-02-02), not tomorrow's
+    # trip: scheduling still works and the 27.50 fee lands on the
+    # 200.00 balance at once.
+    seed_registry_fleet(store, actor, ["GEN-1"])
+    rental = rentals.checkout(store, actor, confirmed(store, actor), START)
+    job = deliveries.schedule_delivery(
+        store, actor, rental["id"], "delivery", "Site", TOMORROW, fee_cents=2_750
+    )
+    assert job["status"] == "scheduled"
+    assert job["charge"]["amount_cents"] == 2_750
+    assert job["charge"]["created_at"][:10] == "2026-02-02"
+    assert job["scheduled_at"][:10] == "2026-02-03"
+    assert ledger.customer_balance_cents(store, "CUST-1") == 22_750
+
+
+def test_delivery_fee_keeps_past_trip_day_and_caps_tomorrow_at_today(
+    store: Store, actor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Today pinned to 1 March: yesterday's trip (28 February) keeps
+    # its February day, tomorrow's trip (2 March) is charged today,
+    # 1 March. Each fee is 27.50; the five-day hire at 100.00/day
+    # charges 500.00 at checkout, so the balance is 555.00.
+    monkeypatch.setattr("kitward.store.shop_today", lambda store: date(2026, 3, 1))
+    seed_registry_fleet(store, actor, ["GEN-1"])
+    start = datetime(2026, 2, 26, 9, 0, tzinfo=timezone.utc)
+    draft = bookings.create_reservation(
+        store, actor, "CUST-1", start, start + timedelta(days=5), asset_codes=["GEN-1"]
+    )
+    confirm_ok(store, actor, draft["id"])
+    rental = rentals.checkout(store, actor, int(draft["id"]), start)
+    yesterday = deliveries.schedule_delivery(
+        store,
+        actor,
+        rental["id"],
+        "delivery",
+        "Site",
+        datetime(2026, 2, 28, 10, 0, tzinfo=timezone.utc),
+        fee_cents=2_750,
+    )
+    tomorrow = deliveries.schedule_delivery(
+        store,
+        actor,
+        rental["id"],
+        "collection",
+        "Site",
+        datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc),
+        fee_cents=2_750,
+    )
+    assert yesterday["charge"]["amount_cents"] == 2_750
+    assert yesterday["charge"]["created_at"][:10] == "2026-02-28"
+    assert tomorrow["charge"]["amount_cents"] == 2_750
+    assert tomorrow["charge"]["created_at"][:10] == "2026-03-01"
+    assert ledger.customer_balance_cents(store, "CUST-1") == 55_500
 
 
 def test_future_booking_still_confirms(store: Store, actor: str) -> None:

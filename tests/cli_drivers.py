@@ -363,6 +363,7 @@ def charge_rental_cli(
     amount: str,
     *,
     note: str | None = None,
+    taxed: str | None = None,
 ) -> Any:
     """Add one charge to a rental through the CLI."""
     args = [
@@ -374,7 +375,7 @@ def charge_rental_cli(
         "--amount",
         amount,
         "--taxed",
-        "no" if kind == "other" else "yes",
+        taxed if taxed is not None else ("no" if kind == "other" else "yes"),
     ]
     return _run_with_options(db, capsys, args, [("--note", note)])
 

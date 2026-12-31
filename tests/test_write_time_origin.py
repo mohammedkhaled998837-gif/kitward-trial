@@ -7,7 +7,9 @@ Hand figures: GEN-1 is 100.00/day with a 500.00 deposit, GEN-2 is
 scheduled for 2026-02-03. Returning on 2026-02-05 is one late day at
 the swapped 150.00 rate, plus 10.00 damage and 5.00 cleaning. Every
 charge and deposit payment must be dated by its event above, however
-late the recording happens.
+late the recording happens. The delivery trip is already past by
+the recording day (the desk day, 2026-12-31, in the test world),
+so its fee keeps the trip day, 2026-02-03.
 """
 
 from __future__ import annotations
@@ -64,10 +66,12 @@ def test_movements_are_dated_by_their_event(store: Store) -> None:
             (rental_id,),
         )
     ]
-    assert charges == [
+    assert charges[:2] == [
         ("rental", 20000, "2026-02-02T09:00:00Z"),
         ("rental", 5000, "2026-02-03T09:00:00Z"),
-        ("delivery", 2750, "2026-02-03T10:00:00Z"),
+    ]
+    assert charges[2] == ("delivery", 2750, "2026-02-03T10:00:00Z")
+    assert charges[3:] == [
         ("late", 15000, "2026-02-05T09:00:00Z"),
         ("damage", 1000, "2026-02-05T09:00:00Z"),
         ("cleaning", 500, "2026-02-05T09:00:00Z"),

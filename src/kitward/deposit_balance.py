@@ -126,7 +126,7 @@ def _releasable_cents(store: Store, rental: dict[str, Any], held: int) -> int:
     return (2 * held * returned_weight + total_weight) // (2 * total_weight)
 
 
-def deposit_balance(store: Store, rental_id: int) -> dict[str, Any]:
+def deposit_balance(store: Store, rental_id: int, as_of: str | None = None) -> dict[str, Any]:
     """The deposit position of one rental, computed once for everyone.
 
     ``custody_out_cents`` is every cent that has left custody: cash
@@ -135,13 +135,21 @@ def deposit_balance(store: Store, rental_id: int) -> dict[str, Any]:
     still out at the returned lines' share less everything already
     out — applied money counts against that share first, so applying
     the returned line's 50.00 leaves 0 refundable, not another 50.00.
+
+    ``as_of`` is a stored-instant text bound: only custody movements
+    recorded at or before it count, and a rental checked out after it
+    held nothing yet, so a document issued then keeps its figures
+    after later movements land.
     """
     rental = rental_row(store, rental_id)
     held = int(rental["deposit_held_cents"])
-    custody_marker = deposit_refunded_cents(store, rental_id)
+    if as_of is not None and str(rental["checked_out_at"]) > as_of:
+        held = 0
+    custody_marker = deposit_refunded_cents(store, rental_id, as_of=as_of)
     rows = store.fetch_all(
-        "SELECT kind, method, note, amount_cents FROM payments WHERE rental_id = ? ORDER BY id",
-        (rental_id,),
+        "SELECT kind, method, note, amount_cents FROM payments WHERE rental_id = ? "
+        "AND (? IS NULL OR created_at <= ?) ORDER BY id",
+        (rental_id, as_of, as_of),
     )
     linked = sum(
         int(row["amount_cents"])
@@ -151,11 +159,17 @@ def deposit_balance(store: Store, rental_id: int) -> dict[str, Any]:
     applied, adjustment = applied_from_rows(rows)
     custody_out = custody_marker + adjustment
     remaining = max(held - custody_out, 0)
-    releasable = _releasable_cents(store, rental, held)
-    if rental["status"] == "returned":
-        refundable_now = remaining
+    returned = rental["status"] == "returned" and (
+        as_of is None or str(rental["returned_at"] or "") <= as_of
+    )
+    if returned:
+        releasable = held
+    elif rental["status"] == "returned":
+        # Returned after as_of: at that moment it was still out.
+        releasable = _releasable_cents(store, {**rental, "status": "out"}, held)
     else:
-        refundable_now = min(remaining, max(releasable - custody_out, 0))
+        releasable = _releasable_cents(store, rental, held)
+    refundable_now = remaining if returned else min(remaining, max(releasable - custody_out, 0))
     return {
         "rental_id": rental_id,
         "status": rental["status"],

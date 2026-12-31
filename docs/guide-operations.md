@@ -913,25 +913,30 @@ plan:
 
 ## Monthly trends: which way is it heading?
 
-The reports above judge a window or an instant. The trend family
-cuts the same records into UTC calendar months — zero-filled,
-partly covered months flagged `complete: false` and never scaled
-up, silent months real zeros — and fits an exact least-squares
-line, so direction is argued from the slope, not from two endpoints
-someone chose. Every trend has a `-rows` twin for CSV.
+The reports above judge a window or an instant. The trend
+command — `report trend --metric M --scope S` over the four
+metrics revenue, profit, utilization and damage — cuts the
+same records into UTC calendar months, zero-filled, partly
+covered months flagged `complete: false` and never scaled up,
+silent months real zeros, and fits an exact least-squares
+line, so direction is argued from the slope, not from two
+endpoints someone chose. `--rows` gives the CSV twin. Topics
+outside those four metrics keep their ordinary window reports:
+demand is `report demand-patterns`, the order book is
+`report booking-funnel`, and so on.
 
 Revenue trends read billed money, never cash and never custody:
 
 ```sh
-kitward --db kitward.db report asset-revenue-trend \
+kitward --db kitward.db report trend --metric revenue --scope asset \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report depot-revenue-trend \
+kitward --db kitward.db report trend --metric revenue --scope depot \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report category-revenue-trend \
+kitward --db kitward.db report trend --metric revenue --scope category \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report kit-revenue-trend \
+kitward --db kitward.db report trend --metric revenue --scope kit \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report customer-revenue-trend \
+kitward --db kitward.db report trend --metric revenue --scope customer \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
 ```
 
@@ -982,14 +987,14 @@ February workshop cost, and reading either month alone misleads.
 Utilisation trends read time rather than money:
 
 ```sh
-kitward --db kitward.db report asset-utilization-trend \
+kitward --db kitward.db report trend --metric utilization --scope asset \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report depot-utilization-trend \
+kitward --db kitward.db report trend --metric utilization --scope depot \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report category-utilization-trend \
+kitward --db kitward.db report trend --metric utilization --scope category \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report kit-utilization-trend
-kitward --db kitward.db report category-demand-trend \
+kitward --db kitward.db report trend --metric utilization-weekly --scope kit
+kitward --db kitward.db report demand-patterns \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
 ```
 
@@ -1006,49 +1011,48 @@ whole, partial and idle seconds partitioning each complete
 Monday-to-Monday week, so a kit increasingly broken up is visible
 before it stops going out whole.
 
-Demand trends read gross booked line time — overlaps counting in
-full, so an overbooked month can read above full — as a monthly
-rate, asset-days demanded per day, never raw seconds, so February
-and partial edge months are not punished for being short:
+`report demand-patterns` reads gross booked line time —
+overlaps counting in full, so an overbooked window can read
+above full — as a rate over the window, never raw seconds, so
+short windows are not punished for being short. The same
+command serves every cut of it; filters narrow it by category
+or depot:
 
 ```sh
-kitward --db kitward.db report asset-demand-trend \
+kitward --db kitward.db report demand-patterns \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report customer-demand-trend \
+kitward --db kitward.db report demand-patterns \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report depot-demand-trend \
+kitward --db kitward.db report demand-patterns \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report kit-demand-trend \
+kitward --db kitward.db report demand-patterns \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report category-demand-trend \
+kitward --db kitward.db report demand-patterns \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
 ```
 
-Every view totals the same demand seconds for a window — a kit
-counts its components' demand, shared components in every kit
-containing them, with distinct component demand beside the
-kit-attributed total — and share movement shows a customer, depot
-or category quietly doubling inside a flat fleet. Read demand,
-utilisation and profit together: demand rising while utilisation
-falls means the fleet grew faster than the work; utilisation
-rising while profit falls means the work is being bought too
-cheaply or the workshop is eating it.
+Read demand, utilisation and profit together: demand rising
+while utilisation falls means the fleet grew faster than the
+work; utilisation rising while profit falls means the work is
+being bought too cheaply or the workshop is eating it.
 
-Booking trends read the order book instead of the hire: a
-reservation counts in the month it was taken, whatever month the
-hire falls in and whatever became of it, so a drying-up order
-book shows before utilisation moves:
+`report booking-funnel` reads the order book instead of the
+hire: a reservation counts in the window it was taken, whatever
+window the hire falls in and whatever became of it, so a
+drying-up order book shows before utilisation moves. The same
+command serves every cut of it; filters narrow it by customer,
+depot or category:
 
 ```sh
-kitward --db kitward.db report asset-booking-trend \
+kitward --db kitward.db report booking-funnel \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report customer-booking-trend \
+kitward --db kitward.db report booking-funnel \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report depot-booking-trend \
+kitward --db kitward.db report booking-funnel \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report kit-booking-trend \
+kitward --db kitward.db report booking-funnel \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
-kitward --db kitward.db report category-booking-trend \
+kitward --db kitward.db report booking-funnel \
     --from 2026-10-01T00:00:00Z --to 2027-04-01T00:00:00Z
 ```
 
@@ -1056,12 +1060,12 @@ The status split sits beside every count, so conversion —
 confirmed and fulfilled over everything taken — and cancellation
 have an honest denominator, drafts included; only firm bookings
 carry booked time and quoted money, split across lines by the
-house rule. Direction is fitted on bookings per day, never raw
-counts. `report booking-cancellations` judges the same creation
-cohort by its loss rate: cancelled and expired over all bookings
-taken, with released asset-days, lost quoted value and notice
-timing beside it — notice read from the audit trail, and
-`unknown_notice` where no audit row proves it, never invented.
+house rule. `report booking-cancellations` judges the same
+creation cohort by its loss rate: cancelled and expired over
+all bookings taken, with released asset-days, lost quoted
+value and notice timing beside it — notice read from the audit
+trail, and `unknown_notice` where no audit row proves it,
+never invented.
 
 ## Month-end reconciliation
 

@@ -389,14 +389,16 @@ def revenue_trend_report(call: ts.TrendCall) -> dict[str, Any]:
         active = int(fm["active_customer_count"])
         fm["average_net_per_active_customer_cents"] = per(int(fm["net_cents"]), active)
         fm["active_customer_share_percent"] = pct(active, len(entries))
-        fm.update(_top(top_code, top_share, hhi))
+        fm.update(_top(sc.chosen_customer_name(top_code, wanted), top_share, hhi))
     top_gross, top_share, gross_hhi = _conc(
         {str(e["customer_code"]): int(e["gross_revenue_cents"]) for e in entries}
     )
     fleet_rolling = fleet_months[-1]["rolling_3m_net_cents"] if fleet_months else None
     t = report["totals"]
-    t["top_customer"] = entries[0]["customer_code"] if entries else None
-    t.update(_top(top_gross, top_share, gross_hhi))
+    t["top_customer"] = sc.chosen_customer_name(
+        entries[0]["customer_code"] if entries else None, wanted
+    )
+    t.update(_top(sc.chosen_customer_name(top_gross, wanted), top_share, gross_hhi))
     t["latest_rolling_3m_net_cents"] = fleet_rolling
     t["annualised_run_rate_cents"] = None if fleet_rolling is None else int(fleet_rolling) * 4
     selected, truncated = sc.select_entries(
