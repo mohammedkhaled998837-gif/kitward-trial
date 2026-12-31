@@ -97,7 +97,8 @@ def test_kit_bundle_preview_extension_and_invoice(db: str, capsys: Capsys) -> No
     assert statement["balance_cents"] == 0
     assert statement["deposit_refunded_cents"] == 16_000
 
-    invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10", at="2026-02-06T09:00:00Z")
+    # The extension and the payment are dated today, so is the invoice.
+    invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10")
     assert invoice["subtotal_cents"] == 12_000
     assert invoice["tax_cents"] == 1_200
     assert invoice["total_cents"] == 13_200

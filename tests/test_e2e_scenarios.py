@@ -220,9 +220,15 @@ def test_week_in_the_life(tmp_path: Path, capsys: Capsys) -> None:
     refund_deposit_cli(db, capsys, rental_id, "700.00")
     assert customer_balance_cli(db, capsys, "ACME")["balance_cents"] == 0
     assert balances_row_cli(db, capsys, "ACME")["deposit_held_cents"] == 0
-    # Rebuilt, the invoice shows the payment applied; only the
+    # The sent invoice, rebuilt at its own issue instant, keeps its
+    # figures: money that came later is not on it.
+    sent = show_invoice_cli(db, capsys, rental_id, tax_percent="10", at="2026-02-07T10:00:00Z")
+    assert sent["total_cents"] == 84_700
+    assert sent["payments_applied_cents"] == 0
+    assert sent["balance_due_cents"] == 84_700
+    # Issued today, the invoice shows the payment applied; only the
     # document-only tax remains as its balance due.
-    invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10", at="2026-02-07T10:00:00Z")
+    invoice = show_invoice_cli(db, capsys, rental_id, tax_percent="10")
     assert invoice["payments_applied_cents"] == 77_000
     assert invoice["balance_due_cents"] == 7_700
     assert invoice["ledger_balance_cents"] == 0

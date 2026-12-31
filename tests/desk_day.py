@@ -131,7 +131,11 @@ def _install_cash_drawer() -> None:
         return original_reconcile(store, day=day, tz=tz, opening_cents=opening_cents, counts=counts)
 
     cash_drawer._timezone = desk_timezone
-    cash_drawer.reconcile_cash_drawer = desk_reconcile
+    # Modules that imported the function by name before this install
+    # (test modules do, at collection) hold their own binding of it.
+    for module in list(sys.modules.values()):
+        if getattr(module, "reconcile_cash_drawer", None) is original_reconcile:
+            module.reconcile_cash_drawer = desk_reconcile  # type: ignore[attr-defined]
 
 
 def install() -> None:

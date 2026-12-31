@@ -201,10 +201,9 @@ def test_extension_late_return_invoice_and_tax_agree(db: str, capsys: Capsys) ->
 
     # The invoice models 10% tax on the 120.00 subtotal: 12.00 of
     # tax, 132.00 total, 60.00 applied, 72.00 due on the document
-    # while the ledger balance stays 60.00. Custody is separate.
-    invoice = show_invoice_cli(
-        db, capsys, str(rental_id), tax_percent="10", at="2026-02-06T12:00:00Z"
-    )
+    # while the ledger balance stays 60.00. Custody is separate. The
+    # extension and the payment are dated today, so is the invoice.
+    invoice = show_invoice_cli(db, capsys, str(rental_id), tax_percent="10")
     assert invoice["subtotal_cents"] == 12_000
     assert invoice["adjustments_cents"] == 0
     assert invoice["tax_cents"] == 1_200

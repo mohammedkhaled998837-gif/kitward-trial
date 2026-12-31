@@ -255,6 +255,8 @@ def test_deposit_settlement_and_invoice(db: str, capsys: Capsys) -> None:
     assert statement["deposit_held_cents"] == 10_000
     assert statement["deposit_refunded_cents"] == 6_500
 
+    # The money above was recorded without a date, so it is dated today
+    # and the invoice that carries it is issued today.
     invoice = ok(
         db,
         capsys,
@@ -263,8 +265,6 @@ def test_deposit_settlement_and_invoice(db: str, capsys: Capsys) -> None:
         str(rental["id"]),
         "--tax-percent",
         "10",
-        "--at",
-        "2026-01-09T09:00:00Z",
     )
     assert invoice["subtotal_cents"] == 9_500
     assert invoice["tax_cents"] == 950
